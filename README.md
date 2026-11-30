@@ -11,8 +11,8 @@ a imagem na tela.
 
 Toda a documentação é em português e vai passo a passo.
 
-> O projeto está em alfa. O emulador de NES já está completo e testado no computador, e o firmware da placa
-> compila, mas ainda não rodou numa placa de verdade.
+> O projeto está em alfa. O emulador de NES já está completo e testado no computador. O firmware já roda na placa,
+> com imagem, jogos do cartão SD e um controle USB, mas ainda devagar (de 13 a 20 quadros por segundo) e sem som.
 
 ## Do que você precisa
 
@@ -59,8 +59,8 @@ e o save dos jogos que têm bateria funciona.
 Na placa, cada quadro custa entre 4,2 e 4,7 milhões de instruções, com som. Os números e as contas estão em
 [`docs/performance-and-snes.md`](docs/performance-and-snes.md).
 
-O menu já está desenhado e simulado no computador, mas ainda não foi ligado ao firmware. Na placa ainda faltam
-som, cartão SD e PSRAM.
+O menu já está desenhado e simulado no computador, mas ainda não foi ligado ao firmware: a placa mostra uma lista
+simples dos jogos do cartão. Na placa ainda faltam som e PSRAM (sem ela, só abrem jogos de até 256 KB).
 
 Depois do NES vêm outros consoles, começando pelo Super Nintendo, sempre usando o Mesen2 como referência. O plano
 está em [`docs/consoles-roadmap.md`](docs/consoles-roadmap.md).
@@ -81,10 +81,27 @@ cargo xtask simulate                     # telas do menu em PNG
 ## Gravando na placa
 
 ```sh
-cargo xtask pack pacote.bin roms/*.nes           # junta os jogos num pacote
-picotool load -o 0x10800000 pacote.bin           # grava o pacote na flash
 cd board && cargo run --release                  # compila e grava o firmware (placa em modo BOOTSEL)
 ```
+
+Os jogos vão num cartão micro SD em FAT32, na pasta `nes/` ou na raiz. Para usar sem cartão, eles podem ir num
+pacote gravado na flash:
+
+```sh
+cargo xtask pack pacote.bin roms/*.nes           # junta os jogos num pacote
+picotool load -v pacote.bin -t bin -o 0x10800000 # grava o pacote na flash (placa em modo BOOTSEL)
+```
+
+Depois da primeira gravação a placa aparece no computador como porta serial, pela mesma USB:
+
+```sh
+(stty raw -echo; cat) < /dev/ttyACM0             # mostra o log do firmware
+stty -F /dev/ttyACM0 1200                        # reinicia em BOOTSEL, para gravar de novo sem o botão
+```
+
+O controle USB vai na outra porta, a "PIO-USB", com um adaptador OTG. Até agora foi testado um só, um 8BitDo SN30
+no modo de Xbox 360 (XInput); o código para controles HID comuns existe, mas ainda não viu nenhum. Aparelho de
+baixa velocidade não funciona nessa porta (ADR-013).
 
 Nenhum jogo vem junto com o projeto. Use só os que você tem direito de usar.
 

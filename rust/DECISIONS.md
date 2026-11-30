@@ -80,3 +80,45 @@ mesmo método do NES: referência fiel no PC, medição no M33, versão rápida 
 SNES, quando a placa chegar. Plano em `docs/consoles-roadmap.md`.
 Consequências: nada de snes9x ou outro núcleo pronto; o SNES é o maior trabalho da lista e roda na placa como modo
 experimental (pulo de quadros, sem SA-1 e SuperFX).
+
+## ADR-011: Console em `static`, religado no lugar
+Status: aceita (30/11/2026)
+Contexto: o `main` do firmware montava o console com `Nes::new` e o movia para o `static`. O compilador reservava
+313 KB de pilha para isso, e depois dos `static` a placa tinha 236 KB livres: abrir qualquer jogo escreveria por cima
+dos buffers de vídeo. O firmware nunca tinha rodado na placa, então ninguém viu.
+Decisão: o `nes-core` ganha `Nes::blank()` (constante: o console desligado), `Nes::restart(rom)` (liga no lugar,
+campo a campo) e `Nes::eject()` (solta a ROM). `Nes::new` passa a ser `blank` mais `restart`, então o PC e a placa
+andam pelo mesmo caminho. O firmware pinta a pilha livre no boot, põe a folga medida no log e usa o limite de pilha
+do M33 (`MSPLIM`) no fim dos `static`: estourar a pilha vira falha na hora.
+Consequências: `main` usa 2 KB de pilha. Quem acrescentar um campo ao console tem que zerá-lo em `restart` (a
+desestruturação exaustiva faz o compilador cobrar); `nes-core/tests/restart.rs` compara um console religado com um
+recém-criado.
+
+## ADR-012: Jogos do cartão SD na SRAM enquanto não há PSRAM
+Status: aceita (30/11/2026); muda a ADR-009, que dizia que não cabia
+Contexto: o usuário quer testar com os jogos do cartão antes de soldar a PSRAM.
+Decisão: `embedded-sdmmc` sobre o SPI1 programado direto nos registradores (a rp235x-hal 0.3 não tem os GPIO
+30-47), a 400 kHz para iniciar e 21 MHz depois. O jogo escolhido é copiado para um buffer de 256 KB mais o
+cabeçalho, na SRAM. Cabe porque o menu passou a desenhar na imagem do próprio console, sem uma tela só dele. Jogo
+maior mostra "jogo grande demais sem PSRAM". O pacote da flash continua valendo quando não há cartão.
+Consequências: sobram cerca de 25 KB de pilha (22 KB livres medidos com um jogo rodando). A lista tem os 64
+primeiros `.nes` da pasta `nes/` e da raiz, na ordem do cartão; a árvore de `docs/frontend-and-sd.md` fica para
+depois. Com a PSRAM o buffer sai da SRAM.
+
+## ADR-013: Controle USB pelo PIO, porte do Pico-PIO-USB
+Status: aceita (30/11/2026)
+Contexto: o usuário precisa de um controle ligado direto na placa para testar, e ela tem uma segunda USB-C nos GPIO
+28 e 29. O controlador USB do chip fica com a porta serial (log e gravação).
+Decisão: host USB de baixa e plena velocidade no PIO1, portando os três programas e a sequência das transações do
+Pico-PIO-USB (licença MIT, registrada em `LICENSE.md`). O que não depende de hardware (CRC, codificação dos pacotes,
+descritores, relatórios HID e XInput) fica em `rust/usb-core`, com testes; o resto em `board/src/usbh.rs`, com 5 KB
+de código na RAM para o que tem prazo de microssegundos. Um aparelho, sem hub.
+Consequências, todas vistas na placa:
+- O resistor R22 da Waveshare (2,2 k do D+ ao 3V3) deixa a porta vazia igual a um aparelho de plena velocidade
+  parado. Por isso ninguém conta como ligado pelo estado dos fios: a porta é sondada a cada 0,5 s (reset e um pedido),
+  e o controle é dado como tirado depois de 250 ms sem resposta. Pelo mesmo resistor, aparelho de baixa velocidade
+  não funciona nessa porta sem tirar o R22 (o firmware avisa no log).
+- A enumeração pede os nomes do aparelho (idiomas, fabricante, produto, série) e, no modo Xbox 360, acende a luz do
+  jogador, como um computador faz. Sem os nomes, o 8BitDo sai do modo Xbox meio segundo depois de configurado e
+  volta como controle de Switch, que só fala depois de uma conversa que o firmware não faz.
+- O autoteste do boot manda um pacote e o lê de volta; o resultado vai para o log.

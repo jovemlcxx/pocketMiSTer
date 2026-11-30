@@ -17,6 +17,27 @@ Na placa: com 1,0 a 1,5 ciclo por instrução, 60 quadros por segundo pedem de *
 roda a 252 MHz (o relógio que o DVI 640x480 pede), então deve ficar perto de 40 quadros por segundo: a próxima
 etapa é subir o relógio com outro modo de vídeo ou dividir a emulação entre os dois núcleos (`rust/MAP.md`).
 
+## Medido na placa (30/11/2026)
+
+Primeira medição com o firmware rodando de verdade: Waveshare RP2350-PiZero a 252 MHz, jogo lido do cartão para a
+SRAM, vídeo no núcleo 1, APU emulada e as amostras jogadas fora (ainda não há saída de som). O firmware cronometra
+só a emulação de cada quadro (`run_frame`), sem a espera pelo vídeo, e põe a média de 300 quadros no log da porta
+serial.
+
+| Jogo | Emulação por quadro | Quadros por segundo na tela |
+|---|---|---|
+| 1943 (jogando) | 36,7 ms | 20 |
+| 8 Eyes (abertura e começo do jogo) | 52 a 63 ms | 15 a 13 |
+
+A tela anda em passos de 1/60 s (o quadro pronto espera o próximo apagamento vertical), por isso 36,7 ms dão 20
+quadros por segundo, e não 27.
+
+É de 2,2 a 3,8 vezes o tempo de um quadro (16,7 ms), bem pior que os cerca de 40 quadros por segundo estimados
+acima. A 252 MHz, 36,7 ms são 9,2 milhões de ciclos. Se o 1943 custar o mesmo que os jogos medidos na bancada (de 4
+a 4,7 milhões de instruções por quadro), isso dá cerca de 2 ciclos por instrução, e não 1,0 a 1,5. A conta é
+aproximada: nenhum dos dois jogos passou pela bancada. A suspeita principal, ainda não medida, é o código rodando da
+flash: o `.text` do firmware tem 266 KB e o cache de XIP do chip tem 16 KB.
+
 ## Quais consoles cabem nesta placa (22/11/2026)
 
 ### O que foi medido: o custo do nosso NES por parte

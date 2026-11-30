@@ -37,3 +37,4 @@ A GPL garante o que importa para um projeto comunitário: ele nunca deixa de ser
 
 - `hardware/_fonts.svgfrag`: fontes IBM Plex Sans e Barlow Semi Condensed, SIL Open Font License 1.1.
 - `rust/nes-core/tests/roms/nestest.nes` e `nestest.log`: ROM de teste de CPU de kevtris, distribuída livremente para testar emuladores.
+- `rust/board/src/usbh.rs`: os programas do PIO e a sequência das transações USB são um porte do [Pico-PIO-USB](https://github.com/sekigon-gonnoc/Pico-PIO-USB), de sekigon-gonnoc, licença MIT ([`LICENSES/MIT-Pico-PIO-USB.txt`](LICENSES/MIT-Pico-PIO-USB.txt)).
