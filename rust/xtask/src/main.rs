@@ -7,6 +7,7 @@
 //!   clip rom saida INICIO   vídeo de 60 quadros 4:3 (precisa do ffmpeg)
 //!   esquema [pasta]         os dois SVGs do manual (hardware/)
 //!   pacote saida.bin roms   jogos para gravar na flash da placa (picotool load -o 0x10800000)
+//!   uf2 firmware.elf saida  firmware em UF2, para arrastar para a unidade da placa em BOOTSEL
 //!   simular [sd] [saida]    telas do frontend em PNG, em cada modo de vídeo
 //!   fundo imagem saida.fnd  papel de parede do menu (pocketmister/background.fnd no cartão)
 
@@ -16,6 +17,7 @@ mod pack;
 mod roms;
 mod schematic;
 mod simulate;
+mod uf2;
 
 use std::process::ExitCode;
 
@@ -32,9 +34,10 @@ fn main() -> ExitCode {
         Some("simulate") => simulate::simulate(rest),
         Some("background") => simulate::convert_background(rest),
         Some("backgrounds") => simulate::backgrounds(rest),
+        Some("uf2") => uf2::uf2(rest),
         _ => {
             eprintln!(
-                "uso: cargo xtask <nestest|blargg|identity|clip|schematic|pack|simulate|background|backgrounds> [args]"
+                "uso: cargo xtask <nestest|blargg|identity|clip|schematic|pack|simulate|background|backgrounds|uf2> [args]"
             );
             return ExitCode::from(2);
         }
