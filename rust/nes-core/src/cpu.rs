@@ -39,6 +39,30 @@ pub struct Cpu {
 }
 
 impl Cpu {
+    /// O mesmo valor de `Cpu::default()`, para montar um console em `const` (onde o `Default`
+    /// não pode ser chamado).
+    pub const BLANK: Cpu = Cpu {
+        pc: 0,
+        a: 0,
+        x: 0,
+        y: 0,
+        s: 0,
+        c: 0,
+        z_res: 0,
+        n_res: 0,
+        v: false,
+        i: false,
+        d: false,
+        jammed: false,
+        irq_line: false,
+        nmi_level: false,
+        need_nmi: false,
+        prev_need_nmi: false,
+        run_irq: false,
+        prev_run_irq: false,
+        cycles: 0,
+    };
+
     /// Fim de ciclo: amostra as linhas de interrupção. `nmi` é o nível atual da linha NMI.
     #[inline(always)]
     pub fn end_cycle(&mut self, nmi: bool) {
@@ -1134,5 +1158,15 @@ impl Cpu {
                 s.jammed = true
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Cpu;
+
+    #[test]
+    fn blank_is_default() {
+        assert_eq!(Cpu::BLANK, Cpu::default());
     }
 }

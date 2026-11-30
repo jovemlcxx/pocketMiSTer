@@ -346,7 +346,20 @@ pub struct Dma {
     pub sprite_page: u8,
 }
 
+// Os `BLANK` abaixo valem o mesmo que o `Default` de cada tipo (tudo zero). Existem porque o
+// `Default` não pode ser chamado em `const`, e o firmware guarda o console num `static` montado
+// por `Nes::blank()`. O teste `blank_is_default` confere um contra o outro.
+
 impl Dma {
+    pub const BLANK: Dma = Dma {
+        need_halt: false,
+        need_dummy_read: false,
+        dmc_running: false,
+        abort_dmc: false,
+        sprite: false,
+        sprite_page: 0,
+    };
+
     fn start_dmc(&mut self) {
         self.dmc_running = true;
         self.need_dummy_read = true;
@@ -376,6 +389,12 @@ struct Timer {
 }
 
 impl Timer {
+    const BLANK: Timer = Timer {
+        timer: 0,
+        period: 0,
+        prev: 0,
+    };
+
     #[inline(always)]
     fn run(&mut self, target: u32) -> bool {
         let n = target.wrapping_sub(self.prev) as i32;
@@ -402,6 +421,15 @@ struct Length {
 }
 
 impl Length {
+    const BLANK: Length = Length {
+        enabled: false,
+        halt: false,
+        new_halt: false,
+        counter: 0,
+        reload: 0,
+        previous: 0,
+    };
+
     fn load(&mut self, v: u8) -> bool {
         if self.enabled {
             self.reload = LENGTH_TABLE[usize::from(v & 0x1F)];
@@ -452,6 +480,14 @@ struct Envelope {
 }
 
 impl Envelope {
+    const BLANK: Envelope = Envelope {
+        constant: false,
+        volume: 0,
+        start: false,
+        divider: 0,
+        counter: 0,
+    };
+
     fn init(&mut self, v: u8) {
         self.constant = v & 0x10 != 0;
         self.volume = v & 0x0F;
@@ -504,6 +540,24 @@ struct Pulse {
 }
 
 impl Pulse {
+    const BLANK: Pulse = Pulse {
+        first: false,
+        timer: Timer::BLANK,
+        len: Length::BLANK,
+        env: Envelope::BLANK,
+        duty: 0,
+        pos: 0,
+        period: 0,
+        sweep_enabled: false,
+        sweep_negate: false,
+        sweep_period: 0,
+        sweep_shift: 0,
+        sweep_divider: 0,
+        sweep_reload: false,
+        target: 0,
+        out: 0,
+    };
+
     fn muted(&self) -> bool {
         self.period < 8 || (!self.sweep_negate && self.target > 0x7FF)
     }
@@ -599,6 +653,18 @@ struct Triangle {
 }
 
 impl Triangle {
+    const BLANK: Triangle = Triangle {
+        timer: Timer::BLANK,
+        len: Length::BLANK,
+        period: 0,
+        linear: 0,
+        linear_reload: 0,
+        linear_control: false,
+        linear_reload_flag: false,
+        pos: 0,
+        out: 0,
+    };
+
     fn run(&mut self, target: u32) {
         while self.timer.run(target) {
             if self.len.counter > 0 && self.linear > 0 {
@@ -653,6 +719,15 @@ struct Noise {
 }
 
 impl Noise {
+    const BLANK: Noise = Noise {
+        timer: Timer::BLANK,
+        len: Length::BLANK,
+        env: Envelope::BLANK,
+        shift: 0,
+        mode: false,
+        out: 0,
+    };
+
     fn update_output(&mut self) {
         self.out = if self.shift & 1 != 0 {
             0
@@ -712,6 +787,25 @@ struct Dmc {
 }
 
 impl Dmc {
+    const BLANK: Dmc = Dmc {
+        timer: Timer::BLANK,
+        sample_addr: 0,
+        sample_len: 0,
+        out: 0,
+        irq_enabled: false,
+        looping: false,
+        addr: 0,
+        bytes: 0,
+        buffer: 0,
+        buffer_empty: false,
+        shift: 0,
+        bits: 0,
+        silence: false,
+        need_to_run: false,
+        start_delay: 0,
+        disable_delay: 0,
+    };
+
     fn reset(&mut self, soft: bool, now: u32) {
         if !soft {
             // no reset o endereço e o tamanho da amostra continuam
@@ -838,19 +932,14 @@ pub struct Apu {
 }
 
 impl Apu {
-    /// APU ligada. `now` é o ciclo da primeira chamada de `exec` que virá.
-    pub fn new(now: u32) -> Self {
-        let mut a = Apu {
-            pulse: [
-                Pulse {
-                    first: true,
-                    ..Pulse::default()
-                },
-                Pulse::default(),
-            ],
-            tri: Triangle::default(),
-            noise: Noise::default(),
-            dmc: Dmc::default(),
+    /// APU desligada, com tudo zerado: o ponto de partida de [`Apu::new`], em `const` para o
+    /// console poder morar num `static` (ver `Nes::blank`).
+    pub const fn blank() -> Self {
+        Apu {
+            pulse: [Pulse::BLANK; 2],
+            tri: Triangle::BLANK,
+            noise: Noise::BLANK,
+            dmc: Dmc::BLANK,
             exp: Expansion::None,
             frame_irq: false,
             dmc_irq: false,
@@ -869,9 +958,27 @@ impl Apu {
             next_sample: 0,
             samples: [0; SAMPLE_BUF],
             nsamples: 0,
-        };
-        a.reset(false, now);
+        }
+    }
+
+    /// APU ligada. `now` é o ciclo da primeira chamada de `exec` que virá.
+    pub fn new(now: u32) -> Self {
+        let mut a = Self::blank();
+        a.power(now);
         a
+    }
+
+    /// O mesmo que `*self = Apu::new(now)`, no lugar: o valor zerado vem de uma constante, sem
+    /// montar outra APU (4 KB) na pilha.
+    pub fn restart(&mut self, now: u32) {
+        *self = const { Self::blank() };
+        self.power(now);
+    }
+
+    /// Liga uma APU zerada.
+    fn power(&mut self, now: u32) {
+        self.pulse[0].first = true;
+        self.reset(false, now);
     }
 
     /// Liga ou reinicia (`soft` = botão reset). `now` é o ciclo da próxima chamada de `exec`.
@@ -1277,5 +1384,23 @@ impl Apu {
             d.disable_delay = 3;
         }
         let _ = dma;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::{Dma, Dmc, Envelope, Length, Noise, Pulse, Timer, Triangle};
+    use std::format;
+
+    /// Os `BLANK` (para `const`) têm que valer o mesmo que o `Default` de cada tipo.
+    #[test]
+    fn blank_is_default() {
+        macro_rules! same {
+            ($($t:ty),*) => {
+                $(assert_eq!(format!("{:?}", <$t>::BLANK), format!("{:?}", <$t>::default()));)*
+            };
+        }
+        same!(Dma, Timer, Length, Envelope, Pulse, Triangle, Noise, Dmc);
     }
 }

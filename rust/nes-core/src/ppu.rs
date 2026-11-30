@@ -159,8 +159,128 @@ pub struct Ppu<'a> {
 }
 
 impl<'a> Ppu<'a> {
+    /// O mesmo que `*self = Ppu::new(chr_rom)`, escrito campo a campo: a PPU tem 96 KB, e a
+    /// atribuição inteira montaria uma cópia na pilha antes (na placa não cabe). O padrão sem
+    /// `..` faz o compilador cobrar aqui todo campo novo.
+    pub fn restart(&mut self, chr_rom: &'a [u8]) {
+        let Ppu {
+            ctrl,
+            mask,
+            status,
+            oam_addr,
+            v,
+            t,
+            fine_x,
+            w,
+            read_buf,
+            io_db,
+            db_stamp,
+            chr,
+            chr_page,
+            chr_writable,
+            nt,
+            a12_hook,
+            a12_rises,
+            a12,
+            dots,
+            a12_low_since,
+            next_event_dot,
+            event_valid,
+            palette,
+            scanline,
+            dot,
+            odd_frame,
+            frame,
+            nmi_out,
+            prevent_vbl,
+            rendering,
+            frame_done,
+            bg_lo,
+            bg_hi,
+            at_lo,
+            at_hi,
+            nt_byte,
+            at_byte,
+            pat_lo,
+            pat_hi,
+            spr_count,
+            spr_x,
+            spr_attr,
+            spr_lo,
+            spr_hi,
+            spr_addr,
+            spr0_in_line,
+            spr_line_ok,
+            spr_chunks,
+            chr_rom: rom,
+            chr_ram,
+            vram,
+            oam,
+            spr_line,
+            fb,
+        } = self;
+        for r in [
+            ctrl, mask, status, oam_addr, fine_x, read_buf, io_db, nt_byte, at_byte, pat_lo,
+            pat_hi, spr_count,
+        ] {
+            *r = 0;
+        }
+        for r in [v, t, dot, bg_lo, bg_hi, at_lo, at_hi] {
+            *r = 0;
+        }
+        for r in [
+            a12_rises,
+            dots,
+            a12_low_since,
+            next_event_dot,
+            frame,
+            spr_chunks,
+        ] {
+            *r = 0;
+        }
+        for r in [
+            w,
+            chr_writable,
+            a12_hook,
+            a12,
+            event_valid,
+            odd_frame,
+            nmi_out,
+            prevent_vbl,
+            rendering,
+            frame_done,
+            spr0_in_line,
+            spr_line_ok,
+        ] {
+            *r = false;
+        }
+        *scanline = 0;
+        db_stamp.fill(0);
+        chr.fill(0);
+        chr_page.fill(&NO_CHR);
+        nt.fill(0);
+        palette.fill(0);
+        spr_x.fill(0);
+        spr_attr.fill(0);
+        spr_lo.fill(0);
+        spr_hi.fill(0);
+        spr_addr.fill(0);
+        *rom = chr_rom;
+        chr_ram.fill(0);
+        vram.fill(0);
+        oam.fill(0);
+        spr_line.fill(0);
+        fb.as_flattened_mut().fill(0);
+    }
+
+    /// Solta a CHR-ROM do cartucho (ver `Nes::eject`).
+    pub fn eject(&mut self) {
+        self.chr_rom = &[];
+        self.chr_page.fill(&NO_CHR);
+    }
+
     /// PPU zerada (como o `static` do C) e ligada.
-    pub fn new(chr_rom: &'a [u8]) -> Self {
+    pub const fn new(chr_rom: &'a [u8]) -> Self {
         Ppu {
             ctrl: 0,
             mask: 0,
