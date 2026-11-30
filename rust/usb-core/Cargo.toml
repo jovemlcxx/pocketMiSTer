@@ -1,0 +1,9 @@
+[package]
+name = "usb-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+description = "A parte sem hardware do host USB do pocketMiSTer: CRCs, pacotes, descritores e os botões dos controles"
+
+[dependencies]
