@@ -68,8 +68,8 @@ O que o firmware faz por baixo do frontend. Cada parte é um módulo com uma res
 - **Cartão SD** por SPI1 (SCK 30, MOSI 31, MISO 40, CS 43), começando a 400 kHz e subindo para 21 MHz depois de
   iniciar (o divisor do relógio de 252 MHz não chega aos 25 MHz exatos). Nomes longos lidos pela tabela de LFN
   (`iterate_dir_lfn`).
-- **PSRAM de 8 MB** (CS no GPIO 47) é onde a ROM aberta mora. Sem PSRAM, só jogos que cabem na SRAM livre (até
-  256 KB, ADR-012) abrem do cartão, e o pacote da flash continua funcionando como hoje.
+- **PSRAM de 8 MB** (CS no GPIO 47) é onde a ROM aberta mora (feito em 30/11/2026, ADR-014). Sem PSRAM, só abrem
+  os jogos do pacote gravado na flash.
 - **Escrita no cartão só fora do quadro de emulação** (no menu, ao sair do jogo, ou num intervalo programado), para
   não atrasar um quadro.
 

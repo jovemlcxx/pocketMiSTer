@@ -2,16 +2,19 @@
 //!
 //! - Núcleo 0: menu e emulação (o `nes-core`, o mesmo dos testes do PC).
 //! - Núcleo 1: vídeo DVI 640x480 pelo PIO0 (`video.rs`).
-//! - Jogos: do cartão SD (`sd.rs`: pasta `nes/` ou a raiz). Sem cartão, do pacote gravado na
-//!   flash a 8 MB (`cargo xtask pack`, depois `picotool load pacote.bin -t bin -o 0x10800000`).
+//! - Jogos: do cartão SD (`sd.rs`: pasta `nes/` ou a raiz), abertos na PSRAM de 8 MB
+//!   (`psram.rs`). Sem cartão, do pacote gravado na flash a 8 MB (`cargo xtask pack`, depois
+//!   `picotool load pacote.bin -t bin -o 0x10800000`).
 //! - Controles: SNES nos pinos do pico-infonesPlus (`pads.rs`) e um controle USB na porta
 //!   PIO-USB (`usbh.rs`), que vale como controle 1.
 //! - Porta serial pela USB (`serial.rs`): log, botões de teste e reinício em BOOTSEL.
-//! - PSRAM de 8 MB (`psram.rs`): procurada e testada no boot; os jogos ainda não moram nela.
 //!
 //! Relógio de 252 MHz (10 x o pixel do 640x480). Ainda sem som (o DVI não leva áudio; HDMI com
-//! áudio é passo seguinte) e sem PSRAM: o jogo do cartão vai para a SRAM, onde cabem até 256 KB
-//! (`ROM_MAX`). Ver `rust/MAP.md`.
+//! áudio é passo seguinte). Ver `rust/MAP.md`.
+//!
+//! A emulação e o vídeo rodam da RAM (seção `.ramtext` do `memory.x`): a flash tem 16 KB de
+//! cache e o laço do console tem mais de 120 KB. Com ele na flash eram até 150 mil faltas de
+//! cache por quadro, a 0,4 us cada, e o vídeo, que disputava o mesmo cache, atrasava.
 #![no_std]
 #![no_main]
 
@@ -41,21 +44,40 @@ use serial::log;
 #[used]
 pub static IMAGE_DEF: hal::block::ImageDef = hal::block::ImageDef::secure_exe();
 
+// O cortex-m-rt chama `__pre_init` no começo do boot, antes de iniciar a RAM. Aqui ele copia da
+// flash para a RAM o código da seção `.ramtext` (`memory.x`). Em assembly porque nesse ponto
+// nenhum `static` existe ainda.
+core::arch::global_asm!(
+    ".section .text.__pre_init, \"ax\"",
+    ".global __pre_init",
+    ".type __pre_init, %function",
+    ".thumb_func",
+    "__pre_init:",
+    "    ldr r0, =__sramtext",
+    "    ldr r1, =__eramtext",
+    "    ldr r2, =__siramtext",
+    "0:",
+    "    cmp r0, r1",
+    "    bhs 1f",
+    "    ldm r2!, {{r3}}",
+    "    stm r0!, {{r3}}",
+    "    b 0b",
+    "1:",
+    "    bx lr",
+    ".pool",
+    ".size __pre_init, . - __pre_init",
+);
+
 const XTAL_HZ: u32 = 12_000_000;
 /// onde o pacote de jogos fica na flash mapeada (8 MB depois do começo)
 const PACK_ADDR: usize = 0x1080_0000;
 const PACK_MAX: usize = 8 << 20;
-/// Maior jogo que abre do cartão sem PSRAM: o cabeçalho iNES e 256 KB de PRG e CHR somadas. É o
-/// que sobra dos 512 KB de SRAM depois do console (110 KB) e do vídeo (106 KB).
-const ROM_MAX: usize = 16 + 256 * 1024;
 
 /// pilha do núcleo 1 (o tamanho é em palavras: 2048 = 8 KB)
 static CORE1_STACK: Stack<2048> = Stack::new();
 /// O console mora num `static` e é religado no lugar a cada jogo (`Nes::restart`): tem 110 KB, e
 /// montado na pilha não cabe. No menu, a imagem dele (`bus.ppu.fb`) serve de tela.
 static mut NES: Nes<'static> = Nes::blank();
-/// o jogo aberto do cartão
-static mut ROM: [u8; ROM_MAX] = [0; ROM_MAX];
 static mut GAMES: [sd::Game; sd::MAX_GAMES] = [sd::Game::EMPTY; sd::MAX_GAMES];
 
 type Delay = hal::Timer<hal::timer::CopyableTimer0>;
@@ -221,7 +243,7 @@ fn main() -> ! {
     };
 
     // antes do núcleo 1 ligar: a conversa com a PSRAM tira a flash do mapa de memória
-    psram::init(sys_hz, &timer);
+    let psram_len = psram::init(sys_hz);
 
     // núcleo 1: vídeo
     let mut mc = Multicore::new(&mut p.PSM, &mut p.PPB, &mut sio.fifo);
@@ -274,17 +296,30 @@ fn main() -> ! {
         let i = choose(fb, source, &names[..n], &mut pad1, &mut timer);
         let rom: &'static [u8] = match &card {
             Some(card) if on_card > 0 => {
+                if psram_len == 0 {
+                    notice(
+                        fb,
+                        &[
+                            names[i],
+                            "sem a PSRAM so abrem os",
+                            "jogos gravados na flash",
+                        ],
+                        &mut pad1,
+                        &mut timer,
+                    );
+                    continue;
+                }
                 menu::message(fb, &["abrindo", names[i]]);
                 show(fb);
-                // SAFETY: ROM só é usado pelo núcleo 0, aqui, e o console soltou o jogo anterior
-                // (`eject`) antes de voltar ao menu: nada mais aponta para este buffer.
-                let buf = unsafe { &mut *addr_of_mut!(ROM) };
+                // SAFETY: a PSRAM só é usada aqui, pelo núcleo 0, e o console soltou o jogo
+                // anterior (`eject`) antes de voltar ao menu: nada mais aponta para ela.
+                let buf = unsafe { psram::memory(psram_len) };
                 match card.load(&games[i], buf) {
                     Ok(len) => &buf[..len],
                     Err(e) => {
                         log!("sd: {} nao abriu ({:?})", names[i], e);
                         let why = match e {
-                            sd::LoadError::TooBig => "jogo grande demais sem PSRAM",
+                            sd::LoadError::TooBig => "jogo maior que a PSRAM",
                             sd::LoadError::Card => "erro de leitura no cartao",
                         };
                         notice(fb, &[names[i], why], &mut pad1, &mut timer);
@@ -419,6 +454,8 @@ fn play(
     let (mut frames, mut since, mut busy) = (0u32, timer.get_counter(), 0u64);
     // acessos à flash e faltas no cache dela durante a emulação, somados
     let (mut fetches, mut misses) = (0u64, 0u64);
+    // o que foi entregue ao jogo da última vez, para o log só contar as mudanças
+    let mut last_pad = [0u8; 2];
     loop {
         let s1 = read_pad1(pad1, timer);
         let s2 = pad2.read(timer);
@@ -431,6 +468,10 @@ fn play(
             return;
         }
         nes.bus.pad = [pads::to_nes(s1), pads::to_nes(s2)];
+        if nes.bus.pad != last_pad {
+            last_pad = nes.bus.pad;
+            log!("pad: {:02x} {:02x}", last_pad[0], last_pad[1]);
+        }
         let started = timer.get_counter();
         xip_clear();
         nes.run_frame();

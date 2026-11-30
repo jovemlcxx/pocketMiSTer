@@ -38,6 +38,43 @@ a 4,7 milhões de instruções por quadro), isso dá cerca de 2 ciclos por instr
 aproximada: nenhum dos dois jogos passou pela bancada. A suspeita principal, ainda não medida, é o código rodando da
 flash: o `.text` do firmware tem 266 KB e o cache de XIP do chip tem 16 KB.
 
+### A causa: o código rodando da flash
+
+Medido no mesmo dia, com os contadores de acesso e de acerto do cache de XIP (`XIP_CTRL.CTR_ACC` e `CTR_HIT`) em
+volta de cada `run_frame`. O laço do console, com tudo embutido, é uma função de 124 KB, e o cache tem 16 KB.
+
+| 8 Eyes | Emulação por quadro | Faltas de cache por quadro | Quadros por segundo |
+|---|---|---|---|
+| código na flash, cena leve | 31,8 ms | 21,7 mil | 29 |
+| código na flash, cena média | 42,5 ms | 49,3 mil | 21 |
+| código na flash, cena pesada | 81,9 ms | 151,2 mil | 11 |
+| código na RAM (ADR-014) | 23,2 a 30,3 ms | 14 a 268 | 30 |
+
+Entre as três medições com o código na flash, cada falta a mais custou 0,39 us (cerca de 98 ciclos a 252 MHz), e a
+reta leva a 23,4 ms com zero faltas. Foi o que deu com o código na RAM. É o que a bancada previa para um jogo de
+4,2 a 4,7 milhões de instruções por quadro a cerca de 1,3 ciclo por instrução (o 8 Eyes não passou pela bancada).
+
+A flash está em leitura de 4 fios (comando `0xEB` com prefixo a cada acesso, relógio dividido por 3, 84 MHz), como
+a ROM de boot a deixa. O jogo passou a ser lido da PSRAM pelo mesmo cache: são cerca de 70 mil acessos por quadro e
+menos de 300 faltas.
+
+Para 60 quadros por segundo o quadro tem que custar menos de 16,7 ms. Hoje custa de 23 a 30. Os caminhos, do mais
+seguro para o mais arriscado: baratear a emulação (a PPU é 55% do tempo, a 40 instruções por pixel, e a CPU 40%, a
+60 instruções por ciclo emulado), usar o tempo ocioso do núcleo 1 (pela conta do código o vídeo ocupa cerca de 30%
+dele; não foi medido) e subir o relógio com outro modo de vídeo (800x600 pede 400 MHz, 59% a mais).
+
+### PSRAM
+
+APS6404L-3SQR-SN soldada no lugar reservado, CS1 da QMI no GPIO 47. Identificação `0d 5d` (AP Memory, "known good
+die"), 8 MB. Relógio de 84 MHz (sistema / 3; o limite do chip a 3,3 V é 109 MHz). Atrasos de amostragem que leem
+certo nesta placa: 2 a 6 de 0 a 7; o firmware usa 4. Teste da memória inteira, palavra por palavra, pelas duas
+janelas: 0 erros.
+
+| 8 MB em sequência | Escrita | Leitura |
+|---|---|---|
+| sem cache (cada acesso vai ao chip) | 246 ms | 310 ms |
+| pelo cache de XIP | 884 ms | 298 ms |
+
 ## Quais consoles cabem nesta placa (22/11/2026)
 
 ### O que foi medido: o custo do nosso NES por parte

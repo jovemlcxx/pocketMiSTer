@@ -12,7 +12,6 @@
 //! uma rajada não cruze uma página de 1 KB; o CE# fica baixo por no máximo 8 us e alto por pelo
 //! menos 50 ns entre dois acessos.
 
-use crate::Delay;
 use crate::serial::log;
 use rp235x_hal::pac;
 
@@ -250,68 +249,34 @@ fn timing(sys_hz: u32, rxdelay: u32) -> u32 {
 
 /// O valor de teste da palavra `i`: diferente em cada endereço, para um endereço que cai em
 /// cima de outro aparecer como erro.
-#[inline(always)]
 const fn pattern(i: u32) -> u32 {
     (i ^ 0xA5A5_5A5A).wrapping_mul(0x9E37_79B1)
 }
 
-/// Resultado de uma conferência.
-#[derive(Clone, Copy, Default)]
-struct Check {
-    errors: u32,
-    /// primeiro erro: índice da palavra, o esperado e o lido
-    first: [u32; 3],
-    /// todos os bits que vieram errados em algum lugar
-    bits: u32,
-}
-
-/// Escreve o padrão em `words` palavras a partir de `base`. Na RAM, para o tempo medido ser o da
-/// PSRAM e não o de buscar este laço na flash.
+/// Escreve o padrão de teste em `words` palavras a partir de `base`.
 ///
 /// # Safety
 /// `base` aponta para `words` palavras que podem ser escritas.
-#[unsafe(link_section = ".data.psram_code")]
-#[inline(never)]
 unsafe fn fill(base: *mut u32, words: u32, flip: u32) {
-    let mut i = 0;
-    while i < words {
+    for i in 0..words {
         // SAFETY: dentro da faixa que quem chama garante.
         unsafe { base.add(i as usize).write_volatile(pattern(i) ^ flip) };
-        i += 1;
     }
 }
 
-/// Confere o que [`fill`] escreveu.
+/// Conta as palavras que não voltaram como [`fill`] escreveu.
 ///
 /// # Safety
-/// `base` aponta para `words` palavras que podem ser lidas, e `out` é válido.
-#[unsafe(link_section = ".data.psram_code")]
-#[inline(never)]
-unsafe fn verify(base: *const u32, words: u32, flip: u32, out: *mut Check) {
-    let (mut errors, mut bits) = (0u32, 0u32);
-    let mut i = 0;
-    while i < words {
-        let want = pattern(i) ^ flip;
-        // SAFETY: dentro da faixa que quem chama garante; `out` é dele.
-        unsafe {
-            let got = base.add(i as usize).read_volatile();
-            if got != want {
-                if errors == 0 {
-                    (*out).first[0] = i;
-                    (*out).first[1] = want;
-                    (*out).first[2] = got;
-                }
-                errors += 1;
-                bits |= got ^ want;
-            }
+/// `base` aponta para `words` palavras que podem ser lidas.
+unsafe fn mismatches(base: *const u32, words: u32, flip: u32) -> u32 {
+    let mut errors = 0;
+    for i in 0..words {
+        // SAFETY: dentro da faixa que quem chama garante.
+        if unsafe { base.add(i as usize).read_volatile() } != pattern(i) ^ flip {
+            errors += 1;
         }
-        i += 1;
     }
-    // SAFETY: como acima.
-    unsafe {
-        (*out).errors = errors;
-        (*out).bits = bits;
-    }
+    errors
 }
 
 /// Acha os atrasos de amostragem com que a leitura vem certa e devolve o do meio da maior faixa.
@@ -333,17 +298,14 @@ fn tune(sys_hz: u32, size: usize) -> ([bool; 8], Option<u32>) {
         cortex_m::interrupt::free(|_| unsafe { set_timing(timing(sys_hz, rxdelay as u32)) });
         let mut errors = 0;
         for b in 0..BLOCKS {
-            let mut check = Check::default();
             // SAFETY: como acima.
-            unsafe {
-                verify(
+            errors += unsafe {
+                mismatches(
                     (UNCACHED + b * step) as *const u32,
                     WORDS,
                     pattern(b as u32),
-                    &mut check,
-                );
-            }
-            errors += check.errors;
+                )
+            };
         }
         *good = errors == 0;
     }
@@ -362,52 +324,14 @@ fn tune(sys_hz: u32, size: usize) -> ([bool; 8], Option<u32>) {
     (ok, best)
 }
 
-/// Escreve e confere a memória inteira por uma das janelas; conta o resultado e os tempos no log.
-fn test(name: &str, base: usize, size: usize, flip: u32, timer: &Delay) -> bool {
-    let words = (size / 4) as u32;
-    let mut check = Check::default();
-    let t0 = timer.get_counter();
-    // SAFETY: a janela inteira é da PSRAM.
-    unsafe { fill(base as *mut u32, words, flip) };
-    let t1 = timer.get_counter();
-    crate::alive();
-    // SAFETY: como acima.
-    unsafe { verify(base as *const u32, words, flip, &mut check) };
-    let t2 = timer.get_counter();
-    crate::alive();
-    log!(
-        "psram: {}: {} erros em {} MB; escrita {} ms, leitura {} ms",
-        name,
-        check.errors,
-        size >> 20,
-        (t1 - t0).to_millis(),
-        (t2 - t1).to_millis()
-    );
-    if check.errors != 0 {
-        log!(
-            "psram: {}: primeiro erro em {:#08x}: esperado {:08x}, lido {:08x}; bits errados {:08x}",
-            name,
-            check.first[0] * 4,
-            check.first[1],
-            check.first[2],
-            check.bits
-        );
-        // cada linha de dados leva um bit de cada meio byte
-        for line in 0..4 {
-            if check.bits & (0x1111_1111 << line) != 0 {
-                log!("psram: {}: erro na linha de dados SIO{}", name, line);
-            }
-        }
-    }
-    check.errors == 0
-}
-
-/// Procura a PSRAM, liga o mapa de memória dela e a testa inteira; tudo vai para o log. Chamar
-/// antes de ligar o núcleo 1.
+/// Procura a PSRAM e liga o mapa de memória dela; o que achou vai para o log. Devolve o tamanho
+/// em bytes, ou 0 se ela não respondeu ou não leu certo. Chamar antes de ligar o núcleo 1.
 ///
-/// shortcut: o teste da memória inteira roda em todo boot (uns 3 s); quando os jogos forem para
-/// a PSRAM, fica só a sondagem e o teste passa a ser pedido pela porta serial.
-pub fn init(sys_hz: u32, timer: &Delay) {
+/// O acerto do atraso de leitura já é um teste da solda: escreve e relê blocos espalhados pela
+/// memória toda, e todo acesso usa o clock, o CE# e as quatro linhas de dados. O teste palavra
+/// por palavra dos 8 MB, pelas duas janelas, rodou na placa em 30/11/2026 (0 erros) e saiu do
+/// boot para ele não levar 2 s a mais.
+pub fn init(sys_hz: u32) -> usize {
     // SAFETY: o GPIO 47 é só deste módulo.
     unsafe {
         let p = pac::Peripherals::steal();
@@ -469,7 +393,7 @@ pub fn init(sys_hz: u32, timer: &Delay) {
     );
     if id[1] != KGD {
         log!("psram: nao respondeu (esperado 0d 5d no comeco do id)");
-        return;
+        return 0;
     }
     // os 3 bits altos do primeiro byte do EID dizem o tamanho
     let size: usize = match id[2] >> 5 {
@@ -484,31 +408,33 @@ pub fn init(sys_hz: u32, timer: &Delay) {
             *mark = b'+';
         }
     }
-    let rxdelay = best.unwrap_or(div);
+    let marks = core::str::from_utf8(&marks).unwrap_or("?");
+    let Some(rxdelay) = best else {
+        log!(
+            "psram: {} MB, mas nenhum atraso de leitura leu certo ({}); fica sem uso",
+            size >> 20,
+            marks
+        );
+        return 0;
+    };
     // SAFETY: como acima.
     cortex_m::interrupt::free(|_| unsafe { set_timing(timing(sys_hz, rxdelay)) });
     log!(
-        "psram: {} MB, clock {} MHz (sistema / {}); atrasos de leitura 0 a 7: {}; usando {}{}",
+        "psram: {} MB, clock {} MHz (sistema / {}); atrasos de leitura 0 a 7: {}; usando {}",
         size >> 20,
         sys_hz / div / 1_000_000,
         div,
-        core::str::from_utf8(&marks).unwrap_or("?"),
-        rxdelay,
-        if best.is_some() {
-            ""
-        } else {
-            " (nenhum leu certo)"
-        }
+        marks,
+        rxdelay
     );
-    crate::alive();
-    let direct_ok = test("sem cache", UNCACHED, size, 0, timer);
-    let cached_ok = test("com cache", BASE, size, !0, timer);
-    log!(
-        "psram: {}",
-        if direct_ok && cached_ok {
-            "teste completo passou"
-        } else {
-            "teste completo FALHOU"
-        }
-    );
+    size
+}
+
+/// A PSRAM como memória comum, pela janela com cache.
+///
+/// # Safety
+/// `len` é o que [`init`] devolveu, e só existe uma referência destas de cada vez.
+pub unsafe fn memory(len: usize) -> &'static mut [u8] {
+    // SAFETY: [`init`] deixou a janela mapeada para leitura e escrita com esse tamanho.
+    unsafe { core::slice::from_raw_parts_mut(BASE as *mut u8, len) }
 }

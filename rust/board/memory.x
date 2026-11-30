@@ -16,7 +16,29 @@ SECTIONS {
     } > FLASH
 } INSERT AFTER .vector_table;
 
-_stext = ADDR(.start_block) + SIZEOF(.start_block);
+/* Código que roda da RAM. A flash tem só 16 KB de cache e cada falta custa 0,4 us; o laço da
+   emulação tem mais de 120 KB, e o vídeo não pode esperar pela flash. Os nomes são os dos
+   símbolos do Rust: tudo do crate nes_core, o módulo video do firmware, os tratadores de
+   interrupção do vídeo e do controle USB e as cópias de memória. A imagem fica na flash, e o
+   `__pre_init` do main.rs a copia para cá no boot. */
+SECTIONS {
+    .ramtext : ALIGN(4)
+    {
+        __sramtext = .;
+        *(.text.*8nes_core*);
+        *(.text.*18pocketmister_board5video*);
+        *(.text.DMA_IRQ_0);
+        *(.text.TIMER0_IRQ_0);
+        *(.text.*8usb_core6packet*);
+        *(.text.*17compiler_builtins3mem*);
+        *(.text.__aeabi_mem* .text.memcmp);
+        . = ALIGN(4);
+        __eramtext = .;
+    } > RAM AT>FLASH
+} INSERT AFTER .start_block;
+
+__siramtext = LOADADDR(.ramtext);
+_stext = ALIGN(LOADADDR(.ramtext) + SIZEOF(.ramtext), ALIGNOF(.text));
 
 SECTIONS {
     .bi_entries : ALIGN(4)

@@ -95,7 +95,7 @@ desestruturação exaustiva faz o compilador cobrar); `nes-core/tests/restart.rs
 recém-criado.
 
 ## ADR-012: Jogos do cartão SD na SRAM enquanto não há PSRAM
-Status: aceita (30/11/2026); muda a ADR-009, que dizia que não cabia
+Status: substituída pela ADR-014 no mesmo dia, quando a PSRAM foi soldada (30/11/2026); mudava a ADR-009
 Contexto: o usuário quer testar com os jogos do cartão antes de soldar a PSRAM.
 Decisão: `embedded-sdmmc` sobre o SPI1 programado direto nos registradores (a rp235x-hal 0.3 não tem os GPIO
 30-47), a 400 kHz para iniciar e 21 MHz depois. O jogo escolhido é copiado para um buffer de 256 KB mais o
@@ -122,3 +122,21 @@ Consequências, todas vistas na placa:
   jogador, como um computador faz. Sem os nomes, o 8BitDo sai do modo Xbox meio segundo depois de configurado e
   volta como controle de Switch, que só fala depois de uma conversa que o firmware não faz.
 - O autoteste do boot manda um pacote e o lê de volta; o resultado vai para o log.
+
+## ADR-014: Jogos do cartão na PSRAM; emulação e vídeo rodando da RAM
+Status: aceita (30/11/2026); substitui a ADR-012
+Contexto: com a PSRAM soldada, o firmware a reconheceu (id `0d 5d`, 8 MB) e o teste dos 8 MB deu 0 erros. Na mesma
+bancada apareceu a causa da lentidão: o laço do console (`Nes::run_frame`, com tudo embutido) tem 124 KB e rodava da
+flash, que tem 16 KB de cache. No 8 Eyes eram de 21 mil a 151 mil faltas de cache por quadro, a 0,39 us cada. O vídeo
+(núcleo 1) disputava o mesmo cache, e a imagem falhava.
+Decisão:
+- O jogo aberto do cartão vai para a PSRAM (`psram.rs`), pela janela com cache. O buffer de 256 KB sai da SRAM. Sem
+  PSRAM, só abrem os jogos do pacote gravado na flash.
+- O código que não pode esperar pela flash roda da RAM: tudo do `nes-core`, o módulo `video`, os tratadores de
+  interrupção do vídeo e do controle USB e as cópias de memória. A escolha é feita no `memory.x`, pelo nome dos
+  símbolos (seção `.ramtext`), porque o `nes-core` não aceita `unsafe` e não pode levar o atributo de seção. O
+  `__pre_init` do `main.rs` copia essa seção da flash para a RAM no boot.
+- O atraso de leitura da PSRAM é medido a cada boot, e não fixo: nesta placa passaram 2 a 6, e o firmware usa 4.
+Consequências: a RAM fica com 177 KB de código, 117 KB de dados iniciados e 114 KB zerados; sobram 100 KB de pilha
+(eram 20). No 8 Eyes a emulação caiu de 32-82 ms para 23-30 ms por quadro, e a tela passou de 10-29 para 30 quadros
+por segundo, sem oscilar. Quem acrescentar um módulo com prazo curto precisa pôr o nome dele no `memory.x`.

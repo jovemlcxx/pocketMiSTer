@@ -12,7 +12,8 @@ a imagem na tela.
 Toda a documentação é em português e vai passo a passo.
 
 > O projeto está em alfa. O emulador de NES já está completo e testado no computador. O firmware já roda na placa,
-> com imagem, jogos do cartão SD e um controle USB, mas ainda devagar (de 13 a 20 quadros por segundo) e sem som.
+> com imagem, jogos do cartão SD e um controle USB, mas ainda devagar (30 quadros por segundo, metade da velocidade
+> certa) e sem som.
 
 ## Do que você precisa
 
@@ -60,7 +61,7 @@ Na placa, cada quadro custa entre 4,2 e 4,7 milhões de instruções, com som. O
 [`docs/performance-and-snes.md`](docs/performance-and-snes.md).
 
 O menu já está desenhado e simulado no computador, mas ainda não foi ligado ao firmware: a placa mostra uma lista
-simples dos jogos do cartão. Na placa ainda faltam som e PSRAM (sem ela, só abrem jogos de até 256 KB).
+simples dos jogos do cartão. Os jogos do cartão são abertos na PSRAM. Na placa ainda falta o som.
 
 Depois do NES vêm outros consoles, começando pelo Super Nintendo, sempre usando o Mesen2 como referência. O plano
 está em [`docs/consoles-roadmap.md`](docs/consoles-roadmap.md).
@@ -84,6 +85,16 @@ cargo xtask simulate                     # telas do menu em PNG
 cd board && cargo run --release                  # compila e grava o firmware (placa em modo BOOTSEL)
 ```
 
+Esse comando usa o `picotool`. Sem ele, dá para gravar arrastando um arquivo: com a placa em modo BOOTSEL ela
+aparece no computador como uma unidade chamada `RP2350`.
+
+```sh
+cd board && cargo build --release
+cd .. && cargo xtask uf2 board/target/thumbv8m.main-none-eabihf/release/pocketmister-board firmware.uf2
+```
+
+Copie o `firmware.uf2` para essa unidade. A placa reinicia sozinha quando a cópia termina.
+
 Os jogos vão num cartão micro SD em FAT32, na pasta `nes/` ou na raiz. Para usar sem cartão, eles podem ir num
 pacote gravado na flash:
 
@@ -92,7 +103,8 @@ cargo xtask pack pacote.bin roms/*.nes           # junta os jogos num pacote
 picotool load -v pacote.bin -t bin -o 0x10800000 # grava o pacote na flash (placa em modo BOOTSEL)
 ```
 
-Depois da primeira gravação a placa aparece no computador como porta serial, pela mesma USB:
+Depois da primeira gravação a placa aparece no computador como porta serial, pela mesma USB. O log é mostrado
+desde o começo a cada vez que a porta é aberta (no Windows, `COM` seguido de um número):
 
 ```sh
 (stty raw -echo; cat) < /dev/ttyACM0             # mostra o log do firmware
