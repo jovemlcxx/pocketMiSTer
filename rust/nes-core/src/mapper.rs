@@ -71,17 +71,15 @@ impl Mapper {
         matches!(id, 0 | 1 | 2 | 3 | 4 | 24 | 26 | 69)
     }
 
-    /// Mapper ligado (o `mapper_init` do C). A PPU recebe as páginas de CHR e de nomes e o
-    /// gancho de A12 (MMC3). `chr_ram_size` só vale quando a PPU não tem CHR-ROM.
-    pub fn new(
+    /// Os campos antes de ligar: a parte de [`Mapper::new`] que não depende da PPU, em `const`.
+    const fn raw(
         id: u8,
         prg_size: u32,
         chr_ram_size: u32,
         vertical_mirroring: bool,
         four_screen: bool,
-        ppu: &mut Ppu,
     ) -> Self {
-        let mut m = Mapper {
+        Mapper {
             id,
             prg_size,
             chr_ram_size,
@@ -111,7 +109,25 @@ impl Mapper {
             vrc_cycle_mode: false,
             vrc_enable_after_ack: false,
             has_cpu_cycle: matches!(id, 24 | 26 | 69),
-        };
+        }
+    }
+
+    /// Mapper sem cartucho: só ocupa o lugar num console ainda não ligado (`Nes::blank`).
+    pub const fn blank() -> Self {
+        Self::raw(0, 0, 0, false, false)
+    }
+
+    /// Mapper ligado (o `mapper_init` do C). A PPU recebe as páginas de CHR e de nomes e o
+    /// gancho de A12 (MMC3). `chr_ram_size` só vale quando a PPU não tem CHR-ROM.
+    pub fn new(
+        id: u8,
+        prg_size: u32,
+        chr_ram_size: u32,
+        vertical_mirroring: bool,
+        four_screen: bool,
+        ppu: &mut Ppu,
+    ) -> Self {
+        let mut m = Self::raw(id, prg_size, chr_ram_size, vertical_mirroring, four_screen);
         ppu.chr_writable = ppu.chr_rom.is_empty();
         ppu.a12_hook = false;
         m.mirroring(

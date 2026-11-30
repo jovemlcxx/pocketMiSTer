@@ -17,6 +17,9 @@ use crate::{Bus, Cpu, Ppu};
 const PPU_DIV: u32 = 4;
 const PPU_OFFSET: u32 = 1;
 
+/// página vazia para `prg_page` num console ainda sem cartucho ([`Nes::blank`])
+static NO_PRG: [u8; 0x800] = [0; 0x800];
+
 /// bits do controle, na ordem em que o NES lê
 pub mod pad {
     pub const A: u8 = 1;
@@ -509,8 +512,48 @@ impl<const R: bool> Bus for Board<'_, R> {
 }
 
 impl<'a, const R: bool> Nes<'a, R> {
+    /// Console desligado e sem cartucho: só serve de ponto de partida para [`Nes::restart`]. É
+    /// `const` para o firmware guardar o console num `static` sem montá-lo na pilha (são 110 KB,
+    /// e a placa tem 512 KB de RAM para tudo).
+    pub const fn blank() -> Self {
+        Nes {
+            cpu: Cpu::BLANK,
+            bus: Board {
+                master: 0,
+                sync_at: 0,
+                ppu_master: 0,
+                apu_next: 0,
+                map_next: 0,
+                map_prev: 0,
+                open_bus: 0,
+                has_cpu_cycle: false,
+                map_event: false,
+                pad: [0; 2],
+                pad_shift: [0; 2],
+                pad_strobe: false,
+                prg_page: [&NO_PRG; 16],
+                ram: [0; 0x800],
+                prg: &[],
+                map: Mapper::blank(),
+                dma: Dma::BLANK,
+                apu: Apu::blank(),
+                ppu: Ppu::new(&[]),
+                prg_ram: [0; 0x2000],
+            },
+            battery: false,
+        }
+    }
+
     /// Carrega uma imagem iNES (só lê o buffer, não copia a PRG nem a CHR) e liga o console.
     pub fn new(rom: &'a [u8]) -> Result<Self, LoadError> {
+        let mut nes = Self::blank();
+        nes.restart(rom)?;
+        Ok(nes)
+    }
+
+    /// Troca o cartucho e liga de novo, tudo no lugar: o estado fica igual ao de [`Nes::new`], sem
+    /// montar outro console na pilha. Se a imagem não serve, devolve o erro e não mexe em nada.
+    pub fn restart(&mut self, rom: &'a [u8]) -> Result<(), LoadError> {
         if rom.len() < 16 || &rom[..4] != b"NES\x1A" {
             return Err(LoadError::NotInes);
         }
@@ -533,49 +576,72 @@ impl<'a, const R: bool> Nes<'a, R> {
         let battery = rom[6] & 2 != 0;
         let four_screen = rom[6] & 8 != 0; // tratado como vertical por enquanto (precisa de 4 KB de VRAM)
 
-        let mut ppu = Ppu::new(&rom[off + prg..off + prg + chr]);
-        ppu.power();
+        self.bus.ppu.restart(&rom[off + prg..off + prg + chr]);
+        self.bus.ppu.power();
         let map = Mapper::new(
             id,
             prg as u32,
             chr_ram_size,
             vertical,
             four_screen,
-            &mut ppu,
+            &mut self.bus.ppu,
         );
         let prg = &rom[off..off + prg];
         // INFALLIBLE: a PRG tem pelo menos 16 KB (conferido acima)
         let first: &[u8; 0x800] = prg[..0x800].try_into().expect("PRG vazia");
-        let mut nes = Nes {
-            cpu: Cpu::default(),
-            bus: Board {
-                master: 0,
-                sync_at: 0,
-                ppu_master: 0,
-                apu_next: 0,
-                map_next: 0,
-                map_prev: 0,
-                open_bus: 0,
-                has_cpu_cycle: map.has_cpu_cycle,
-                map_event: false,
-                pad: [0; 2],
-                pad_shift: [0; 2],
-                pad_strobe: false,
-                prg_page: [first; 16],
-                ram: [0; 0x800],
-                prg,
-                map,
-                dma: Dma::default(),
-                apu: Apu::new(0),
-                ppu,
-                prg_ram: [0; 0x2000],
-            },
-            battery,
-        };
-        nes.bus.map_prg();
-        nes.bus.apu.set_mapper(id);
-        nes.start();
-        Ok(nes)
+        self.cpu = Cpu::BLANK;
+        // sem `..`: o compilador cobra aqui todo campo novo do barramento (a PPU já foi acima)
+        let Board {
+            master,
+            sync_at,
+            ppu_master,
+            apu_next,
+            map_next,
+            map_prev,
+            open_bus,
+            has_cpu_cycle,
+            map_event,
+            pad,
+            pad_shift,
+            pad_strobe,
+            prg_page,
+            ram,
+            prg: prg_rom,
+            map: mapper,
+            dma,
+            apu,
+            ppu: _,
+            prg_ram,
+        } = &mut self.bus;
+        for r in [master, sync_at, ppu_master, apu_next, map_next, map_prev] {
+            *r = 0;
+        }
+        *open_bus = 0;
+        *has_cpu_cycle = map.has_cpu_cycle;
+        *map_event = false;
+        *pad = [0; 2];
+        *pad_shift = [0; 2];
+        *pad_strobe = false;
+        prg_page.fill(first);
+        ram.fill(0);
+        *prg_rom = prg;
+        *mapper = map;
+        *dma = Dma::BLANK;
+        apu.restart(0);
+        prg_ram.fill(0);
+        self.battery = battery;
+        self.bus.map_prg();
+        self.bus.apu.set_mapper(id);
+        self.start();
+        Ok(())
+    }
+
+    /// Tira o cartucho: o console deixa de apontar para a imagem, e a plataforma pode reusar a
+    /// memória dela. Sem cartucho o console não roda; só [`Nes::restart`] o liga de novo.
+    pub fn eject(&mut self) {
+        self.bus.prg = &[];
+        self.bus.prg_page.fill(&NO_PRG);
+        self.bus.ppu.eject();
     }
 
     /// Partida do CPU depois de ligar ou do reset: como no Mesen, a APU roda um ciclo antes dos
