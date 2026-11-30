@@ -7,6 +7,7 @@
 //! - Controles: SNES nos pinos do pico-infonesPlus (`pads.rs`) e um controle USB na porta
 //!   PIO-USB (`usbh.rs`), que vale como controle 1.
 //! - Porta serial pela USB (`serial.rs`): log, botões de teste e reinício em BOOTSEL.
+//! - PSRAM de 8 MB (`psram.rs`): procurada e testada no boot; os jogos ainda não moram nela.
 //!
 //! Relógio de 252 MHz (10 x o pixel do 640x480). Ainda sem som (o DVI não leva áudio; HDMI com
 //! áudio é passo seguinte) e sem PSRAM: o jogo do cartão vai para a SRAM, onde cabem até 256 KB
@@ -16,6 +17,7 @@
 
 mod menu;
 mod pads;
+mod psram;
 mod sd;
 mod serial;
 mod usbh;
@@ -89,6 +91,27 @@ fn alive() {
             .load()
             .write(|w| w.bits(RESCUE_MS * 1000));
     }
+}
+
+/// Zera os contadores do cache da flash (XIP): acessos e acertos.
+fn xip_clear() {
+    // SAFETY: os dois contadores só são usados aqui e em `xip_misses`, pelo núcleo 0.
+    unsafe {
+        let xip = &*hal::pac::XIP_CTRL::ptr();
+        xip.ctr_acc().write(|w| w.bits(0));
+        xip.ctr_hit().write(|w| w.bits(0));
+    }
+}
+
+/// Acessos à flash desde [`xip_clear`] e quantos deles não estavam no cache. Cada falta é uma
+/// leitura na flash, que custa centenas de ciclos; os dois núcleos entram na conta.
+fn xip_misses() -> (u32, u32) {
+    // SAFETY: como em `xip_clear`.
+    let (acc, hit) = unsafe {
+        let xip = &*hal::pac::XIP_CTRL::ptr();
+        (xip.ctr_acc().read().bits(), xip.ctr_hit().read().bits())
+    };
+    (acc, acc.saturating_sub(hit))
 }
 
 /// Mostra um quadro (espera o apagamento vertical) e avisa que o laço principal está vivo.
@@ -196,6 +219,9 @@ fn main() -> ! {
         latch: pins.gpio11.into_push_pull_output(),
         data: pins.gpio12.into_pull_up_input(),
     };
+
+    // antes do núcleo 1 ligar: a conversa com a PSRAM tira a flash do mapa de memória
+    psram::init(sys_hz, &timer);
 
     // núcleo 1: vídeo
     let mut mc = Multicore::new(&mut p.PSM, &mut p.PPB, &mut sio.fifo);
@@ -391,6 +417,8 @@ fn play(
     let combo = pads::snes::SELECT | pads::snes::START;
     // `busy`: microssegundos gastos só na emulação (sem a espera pelo vídeo), para o log
     let (mut frames, mut since, mut busy) = (0u32, timer.get_counter(), 0u64);
+    // acessos à flash e faltas no cache dela durante a emulação, somados
+    let (mut fetches, mut misses) = (0u64, 0u64);
     loop {
         let s1 = read_pad1(pad1, timer);
         let s2 = pad2.read(timer);
@@ -404,10 +432,14 @@ fn play(
         }
         nes.bus.pad = [pads::to_nes(s1), pads::to_nes(s2)];
         let started = timer.get_counter();
+        xip_clear();
         nes.run_frame();
         // sem saída de som ainda: as amostras são descartadas para o buffer não encher
         let _ = nes.take_samples(&mut []);
+        let (acc, miss) = xip_misses();
         busy += (timer.get_counter() - started).to_micros();
+        fetches += u64::from(acc);
+        misses += u64::from(miss);
         show(&nes.bus.ppu.fb);
         frames += 1;
         if frames == 300 {
@@ -419,7 +451,13 @@ fn play(
                 busy / 300,
                 stack_free()
             );
+            log!(
+                "jogo: por quadro, {} acessos a flash e {} faltas no cache dela",
+                fetches / 300,
+                misses / 300
+            );
             (frames, since, busy) = (0, now, 0);
+            (fetches, misses) = (0, 0);
         }
     }
 }

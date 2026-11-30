@@ -4,7 +4,7 @@
 //!
 //! No PC a placa aparece como /dev/ttyACM*:
 //!
-//!   (stty raw -echo; cat) < /dev/ttyACM0                 lê o log (guardado até abrirem a porta)
+//!   (stty raw -echo; cat) < /dev/ttyACM0                 lê o log (repetido a cada vez que a porta abre)
 //!   stty -F /dev/ttyACM0 1200                            reinicia a placa em BOOTSEL
 //!   printf '\377\010\000' > /dev/ttyACM0                 aperta Start (0xFF, 7 bits baixos, 5 altos)
 //!
@@ -21,14 +21,63 @@ use usb_device::class_prelude::UsbBusAllocator;
 use usb_device::prelude::*;
 use usbd_serial::SerialPort;
 
-/// o log espera aqui até o PC ler; cheio, o que chega depois é descartado (fica o começo)
+/// O log fica guardado e é mostrado de novo a cada vez que o PC abre a porta. No Windows a porta
+/// é aberta sozinha por um instante quando a placa aparece (o sistema procura um mouse ou modem
+/// serial), e um log que saísse uma vez só era consumido ali, antes de alguém ler. Ficam
+/// guardados o começo (o que a placa disse ao ligar) e os bytes mais recentes do resto.
 const LOG_LEN: usize = 4096;
+/// quanto do começo do log nunca é apagado
+const HEAD_LEN: usize = 1536;
+/// o que sobra para os bytes mais recentes
+const TAIL_LEN: usize = LOG_LEN - HEAD_LEN;
 
 struct Ring {
     buf: [u8; LOG_LEN],
-    head: usize,
-    len: usize,
+    /// bytes escritos desde o boot
+    written: usize,
+    /// quantos deles já foram mandados (ou pulados) desde que a porta abriu
+    sent: usize,
 }
+
+impl Ring {
+    /// Onde mora o byte de número `pos`: o começo fica parado, o resto dá a volta.
+    const fn slot(pos: usize) -> usize {
+        if pos < HEAD_LEN {
+            pos
+        } else {
+            HEAD_LEN + (pos - HEAD_LEN) % TAIL_LEN
+        }
+    }
+
+    fn push(&mut self, b: u8) {
+        self.buf[Self::slot(self.written)] = b;
+        self.written += 1;
+    }
+
+    /// O próximo trecho a mandar, sem dar a volta no buffer; vazio quando não há mais nada.
+    fn pending(&mut self) -> &[u8] {
+        if self.sent >= HEAD_LEN {
+            // o que já foi escrito por cima não volta
+            self.sent = self.sent.max(self.written.saturating_sub(TAIL_LEN));
+        }
+        let (stop, wall) = if self.sent < HEAD_LEN {
+            (self.written.min(HEAD_LEN), HEAD_LEN)
+        } else {
+            (self.written, LOG_LEN)
+        };
+        let at = Self::slot(self.sent);
+        let n = (stop - self.sent).min(wall - at);
+        &self.buf[at..at + n]
+    }
+}
+
+// o começo não se mexe e o resto dá a volta dentro da sua parte
+const _: () = {
+    assert!(Ring::slot(HEAD_LEN - 1) == HEAD_LEN - 1);
+    assert!(Ring::slot(HEAD_LEN) == HEAD_LEN);
+    assert!(Ring::slot(LOG_LEN - 1) == LOG_LEN - 1);
+    assert!(Ring::slot(LOG_LEN) == HEAD_LEN);
+};
 
 struct Usb {
     dev: UsbDevice<'static, hal::usb::UsbBus>,
@@ -36,13 +85,15 @@ struct Usb {
     /// bytes já recebidos do quadro de botões em andamento (0 = esperando o 0xFF)
     rx_n: u8,
     rx_low: u8,
+    /// o PC estava com a porta aberta (DTR) da última vez
+    open: bool,
 }
 
 static USB: Mutex<RefCell<Option<Usb>>> = Mutex::new(RefCell::new(None));
 static LOG: Mutex<RefCell<Ring>> = Mutex::new(RefCell::new(Ring {
     buf: [0; LOG_LEN],
-    head: 0,
-    len: 0,
+    written: 0,
+    sent: 0,
 }));
 /// botões mandados pelo PC, no formato do controle de SNES (`pads::snes`)
 static TEST_PAD: AtomicU16 = AtomicU16::new(0);
@@ -81,6 +132,7 @@ pub fn init(
             port,
             rx_n: 0,
             rx_low: 0,
+            open: false,
         });
     });
     // SAFETY: o tratador só usa USB e LOG, que já estão prontos.
@@ -100,12 +152,7 @@ impl fmt::Write for Log {
         cortex_m::interrupt::free(|cs| {
             let mut log = LOG.borrow(cs).borrow_mut();
             for &b in s.as_bytes() {
-                if log.len == LOG_LEN {
-                    break;
-                }
-                let at = (log.head + log.len) % LOG_LEN;
-                log.buf[at] = b;
-                log.len += 1;
+                log.push(b);
             }
         });
         // quem manda os bytes é o tratador da USB
@@ -152,6 +199,7 @@ fn USBCTRL_IRQ() {
             port,
             rx_n,
             rx_low,
+            open,
         }) = usb.as_mut()
         else {
             return;
@@ -175,17 +223,25 @@ fn USBCTRL_IRQ() {
         }
         // Só com a porta aberta no PC (DTR). Antes disso os bytes parariam nos buffers da porta,
         // que o reset do barramento esvazia: o começo do log se perdia a cada boot.
-        if !port.dtr() {
+        let dtr = port.dtr();
+        let mut log = LOG.borrow(cs).borrow_mut();
+        if dtr && !*open {
+            // a porta acabou de abrir: o log sai de novo desde o começo
+            log.sent = 0;
+        }
+        *open = dtr;
+        if !dtr {
             return;
         }
-        let mut log = LOG.borrow(cs).borrow_mut();
-        while log.len > 0 {
-            let end = (log.head + log.len).min(LOG_LEN);
-            let Ok(n @ 1..) = port.write(&log.buf[log.head..end]) else {
+        loop {
+            let chunk = log.pending();
+            if chunk.is_empty() {
+                break;
+            }
+            let Ok(n @ 1..) = port.write(chunk) else {
                 break;
             };
-            log.head = (log.head + n) % LOG_LEN;
-            log.len -= n;
+            log.sent += n;
         }
     });
 }
