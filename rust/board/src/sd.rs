@@ -1,0 +1,336 @@
+//! Cartão micro SD da placa por SPI1: SCK no GPIO 30, MOSI no 31, MISO no 40 e CS no 43 (esquema
+//! da Waveshare). A rp235x-hal 0.3 não tem os GPIO 30-47 da RP2350B, então o SPI1 e os pinos são
+//! programados direto nos registradores, como o vídeo. FAT16/FAT32 pela `embedded-sdmmc`.
+//!
+//! Os jogos vêm de `nes/` (`docs/frontend-and-sd.md`) e, por comodidade, da raiz do cartão.
+//!
+//! shortcut: lista só os primeiros `MAX_GAMES` jogos, na ordem do cartão e sem subpastas; o
+//! catálogo ordenado com índice em cache entra com o frontend (item 12 do mapa).
+
+use crate::serial::log;
+use core::convert::Infallible;
+use core::ops::ControlFlow;
+use embedded_hal::delay::DelayNs;
+use embedded_hal::spi::{ErrorType, Operation, SpiDevice};
+use embedded_sdmmc::{
+    BlockDevice, Directory, LfnBuffer, Mode, SdCard, ShortFileName, TimeSource, Timestamp,
+    VolumeIdx, VolumeManager,
+};
+use interface::catalog::{self, System};
+use rp235x_hal::pac;
+
+const PIN_SCK: usize = 30;
+const PIN_MOSI: usize = 31;
+const PIN_MISO: usize = 40;
+const PIN_CS: usize = 43;
+/// o CS no banco alto do SIO (GPIO 32-47)
+const CS_BIT: u32 = 1 << (PIN_CS - 32);
+
+pub const MAX_GAMES: usize = 64;
+/// o menu mostra 30 colunas; o resto do nome não é guardado
+pub const NAME_LEN: usize = 40;
+
+/// Tira o SPI1 do reset. Chamar antes do núcleo 1 ligar: ele mexe no mesmo registrador.
+pub fn unreset(resets: &pac::RESETS) {
+    resets.reset().modify(|_, w| w.spi1().clear_bit());
+    while resets.reset_done().read().spi1().bit_is_clear() {}
+}
+
+/// O SPI1 nos pinos do cartão, com o CS: é o "dispositivo SPI" que a `embedded-sdmmc` espera.
+pub struct Spi<D> {
+    peri_hz: u32,
+    delay: D,
+}
+
+impl<D: DelayNs> Spi<D> {
+    /// Liga o SPI1 a 400 kHz e manda os 74 pulsos de clock com o CS solto que o cartão pede antes
+    /// do primeiro comando. O SPI1 já tem que estar fora do reset ([`unreset`]).
+    fn new(peri_hz: u32, delay: D) -> Self {
+        // SAFETY: o SPI1 e os GPIO 30, 31, 40 e 43 são só deste módulo, e o CS é mexido pelos
+        // registradores atômicos de set/clear do SIO.
+        unsafe {
+            let p = pac::Peripherals::steal();
+            // (pino, função: 1 = SPI, 5 = SIO, entrada com pull-up)
+            for (gpio, func, input) in [
+                (PIN_SCK, 1, false),
+                (PIN_MOSI, 1, false),
+                (PIN_MISO, 1, true),
+                (PIN_CS, 5, false),
+            ] {
+                p.PADS_BANK0.gpio(gpio).write(|w| {
+                    w.ie()
+                        .bit(input)
+                        .pue()
+                        .bit(input)
+                        .pde()
+                        .clear_bit()
+                        .od()
+                        .clear_bit()
+                        .iso()
+                        .clear_bit()
+                });
+                p.IO_BANK0
+                    .gpio(gpio)
+                    .gpio_ctrl()
+                    .write(|w| w.funcsel().bits(func));
+            }
+            p.SIO.gpio_hi_out_set().write(|w| w.bits(CS_BIT));
+            p.SIO.gpio_hi_oe_set().write(|w| w.bits(CS_BIT));
+            p.SPI1.sspcr1().write(|w| w.bits(0));
+        }
+        let mut spi = Spi { peri_hz, delay };
+        spi.set_baud(400_000);
+        // SAFETY: como acima.
+        unsafe {
+            pac::Peripherals::steal()
+                .SPI1
+                .sspcr1()
+                .write(|w| w.bits(1 << 1))
+        }; // SSE
+        for _ in 0..10 {
+            spi.xfer(0xFF);
+        }
+        spi
+    }
+
+    /// Clock mais próximo de `hz` sem passar: clk_peri / (pré-divisor par x (1 + SCR)), a conta
+    /// do pico-sdk. Quadros de 8 bits, modo 0.
+    fn set_baud(&mut self, hz: u32) {
+        let f = u64::from(self.peri_hz);
+        let mut prescale = 2u64;
+        while prescale < 254 && f >= prescale * 256 * u64::from(hz) {
+            prescale += 2;
+        }
+        let mut postdiv = 256u64;
+        while postdiv > 1 && f / (prescale * (postdiv - 1)) <= u64::from(hz) {
+            postdiv -= 1;
+        }
+        // SAFETY: o SPI1 é só deste módulo.
+        unsafe {
+            let spi = pac::Peripherals::steal().SPI1;
+            spi.sspcpsr().write(|w| w.bits(prescale as u32));
+            spi.sspcr0()
+                .write(|w| w.bits((((postdiv - 1) as u32) << 8) | 7));
+        }
+    }
+
+    #[inline(always)]
+    fn xfer(&mut self, out: u8) -> u8 {
+        // SAFETY: o SPI1 é só deste módulo.
+        unsafe {
+            let spi = pac::Peripherals::steal().SPI1;
+            spi.sspdr().write(|w| w.bits(u32::from(out)));
+            while spi.sspsr().read().rne().bit_is_clear() {}
+            spi.sspdr().read().bits() as u8
+        }
+    }
+
+    fn select(&mut self, on: bool) {
+        // SAFETY: registradores atômicos de set/clear; o bit do CS é só deste módulo.
+        unsafe {
+            let sio = pac::Peripherals::steal().SIO;
+            if on {
+                sio.gpio_hi_out_clr().write(|w| w.bits(CS_BIT));
+            } else {
+                sio.gpio_hi_out_set().write(|w| w.bits(CS_BIT));
+            }
+        }
+    }
+}
+
+impl<D> ErrorType for Spi<D> {
+    type Error = Infallible;
+}
+
+impl<D: DelayNs> SpiDevice for Spi<D> {
+    fn transaction(&mut self, operations: &mut [Operation<'_, u8>]) -> Result<(), Infallible> {
+        self.select(true);
+        for op in operations {
+            match op {
+                // o cartão quer o MOSI em 1 enquanto responde
+                Operation::Read(buf) => buf.iter_mut().for_each(|b| *b = self.xfer(0xFF)),
+                Operation::Write(buf) => buf.iter().for_each(|&b| {
+                    self.xfer(b);
+                }),
+                Operation::Transfer(read, write) => {
+                    for i in 0..read.len().max(write.len()) {
+                        let v = self.xfer(write.get(i).copied().unwrap_or(0xFF));
+                        if let Some(r) = read.get_mut(i) {
+                            *r = v;
+                        }
+                    }
+                }
+                Operation::TransferInPlace(buf) => buf.iter_mut().for_each(|b| *b = self.xfer(*b)),
+                Operation::DelayNs(ns) => self.delay.delay_ns(*ns),
+            }
+        }
+        self.select(false);
+        Ok(())
+    }
+}
+
+/// A placa não tem relógio: os arquivos só são lidos, e a data não entra em nada.
+pub struct Clock;
+
+impl TimeSource for Clock {
+    fn get_timestamp(&self) -> Timestamp {
+        Timestamp {
+            year_since_1970: 56,
+            zero_indexed_month: 0,
+            zero_indexed_day: 0,
+            hours: 0,
+            minutes: 0,
+            seconds: 0,
+        }
+    }
+}
+
+/// Um jogo do cartão: o nome para a tela e o nome 8.3 para abrir o arquivo.
+#[derive(Clone)]
+pub struct Game {
+    name: [u8; NAME_LEN],
+    len: u8,
+    short: Option<ShortFileName>,
+    pub size: u32,
+    in_folder: bool,
+}
+
+impl Game {
+    pub const EMPTY: Game = Game {
+        name: [0; NAME_LEN],
+        len: 0,
+        short: None,
+        size: 0,
+        in_folder: false,
+    };
+
+    pub fn name(&self) -> &str {
+        core::str::from_utf8(&self.name[..usize::from(self.len)]).unwrap_or("?")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadError {
+    /// o jogo não cabe na memória reservada
+    TooBig,
+    /// o cartão não respondeu ou o arquivo sumiu
+    Card,
+}
+
+type Sd<D> = SdCard<Spi<D>, D>;
+
+pub struct Card<D: DelayNs> {
+    volumes: VolumeManager<Sd<D>, Clock>,
+}
+
+impl<D: DelayNs + Copy> Card<D> {
+    /// Inicia o cartão e confere se a primeira partição é FAT. `None` sem cartão ou sem FAT (o
+    /// motivo vai para o log).
+    pub fn open(peri_hz: u32, delay: D) -> Option<Self> {
+        let sd = SdCard::new(Spi::new(peri_hz, delay), delay);
+        match sd.num_bytes() {
+            Ok(n) => log!("sd: cartao de {} MB", n >> 20),
+            Err(e) => {
+                log!("sd: sem cartao ({:?})", e);
+                return None;
+            }
+        }
+        // iniciado a 400 kHz; daqui em diante a 21 MHz (o divisor não chega aos 25 MHz exatos)
+        sd.spi(|spi| spi.set_baud(25_000_000));
+        let volumes = VolumeManager::new(sd, Clock);
+        if let Err(e) = volumes.open_volume(VolumeIdx(0)) {
+            log!("sd: a primeira particao nao e FAT16/FAT32 ({:?})", e);
+            return None;
+        }
+        Some(Card { volumes })
+    }
+
+    /// Enche `games` com os jogos de `nes/` e da raiz; devolve quantos achou.
+    pub fn list(&self, games: &mut [Game; MAX_GAMES]) -> usize {
+        let Ok(volume) = self.volumes.open_volume(VolumeIdx(0)) else {
+            return 0;
+        };
+        let Ok(root) = volume.open_root_dir() else {
+            return 0;
+        };
+        let mut n = 0;
+        if let Ok(folder) = root.open_dir(System::Nes.folder()) {
+            n = scan(&folder, true, games, n);
+        }
+        scan(&root, false, games, n)
+    }
+
+    /// Lê o jogo inteiro para `buf` e devolve o tamanho.
+    pub fn load(&self, game: &Game, buf: &mut [u8]) -> Result<usize, LoadError> {
+        let size = game.size as usize;
+        if size > buf.len() {
+            return Err(LoadError::TooBig);
+        }
+        let short = game.short.as_ref().ok_or(LoadError::Card)?;
+        let card = |_| LoadError::Card;
+        let volume = self.volumes.open_volume(VolumeIdx(0)).map_err(card)?;
+        let root = volume.open_root_dir().map_err(card)?;
+        let folder;
+        let dir = if game.in_folder {
+            folder = root.open_dir(System::Nes.folder()).map_err(card)?;
+            &folder
+        } else {
+            &root
+        };
+        let file = dir.open_file_in_dir(short, Mode::ReadOnly).map_err(card)?;
+        let mut got = 0;
+        while got < size {
+            match file.read(&mut buf[got..size]) {
+                Ok(0) | Err(_) => return Err(LoadError::Card),
+                Ok(n) => got += n,
+            }
+        }
+        Ok(size)
+    }
+}
+
+/// Acrescenta a `games`, a partir da posição `n`, os jogos de NES de uma pasta.
+fn scan<B: BlockDevice>(
+    dir: &Directory<'_, B, Clock, 4, 4, 1>,
+    in_folder: bool,
+    games: &mut [Game; MAX_GAMES],
+    mut n: usize,
+) -> usize {
+    let mut storage = [0u8; 256];
+    let mut lfn = LfnBuffer::new(&mut storage);
+    let _ = dir.iterate_dir_lfn(&mut lfn, |entry, long| {
+        if n >= MAX_GAMES {
+            return ControlFlow::Break(());
+        }
+        let a = entry.attributes;
+        if a.is_directory() || a.is_volume() || a.is_hidden() {
+            return ControlFlow::Continue(());
+        }
+        // o nome longo, se o arquivo tem um; senão o 8.3 (BASE.EXT)
+        let mut short = [0u8; 12];
+        let name = match long {
+            Some(long) => long,
+            None => {
+                let (base, ext) = (entry.name.base_name(), entry.name.extension());
+                short[..base.len()].copy_from_slice(base);
+                short[base.len()] = b'.';
+                short[base.len() + 1..base.len() + 1 + ext.len()].copy_from_slice(ext);
+                core::str::from_utf8(&short[..base.len() + 1 + ext.len()]).unwrap_or("")
+            }
+        };
+        if !catalog::accepts(System::Nes, name) {
+            return ControlFlow::Continue(());
+        }
+        let shown = catalog::display_name(System::Nes, name, false);
+        let shown = &shown[..shown.floor_char_boundary(NAME_LEN)];
+        let game = &mut games[n];
+        game.name[..shown.len()].copy_from_slice(shown.as_bytes());
+        game.len = shown.len() as u8;
+        game.short = Some(entry.name);
+        game.size = entry.size;
+        game.in_folder = in_folder;
+        n += 1;
+        ControlFlow::Continue(())
+    });
+    n
+}

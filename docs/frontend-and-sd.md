@@ -1,8 +1,9 @@
 # Cartão SD, backend e frontend
 
-Escopo traçado em 22/11/2026, para guiar o trabalho daqui em diante. Nada disto está implementado ainda: o firmware
-atual (`rust/board`) só lê o pacote de jogos gravado na flash (ADR-009). Onde há uma decisão, ela vem com o porquê;
-dá para mudar depois sem refazer o resto.
+Escopo traçado em 22/11/2026, para guiar o trabalho daqui em diante. Em 30/11/2026 entrou a primeira parte
+(ADR-012): o firmware (`rust/board`) lê o cartão e mostra numa lista simples os jogos de NES da pasta `nes/` e da
+raiz; sem cartão, vale o pacote gravado na flash (ADR-009). O resto continua por fazer. Onde há uma decisão, ela vem
+com o porquê; dá para mudar depois sem refazer o resto.
 
 ## 1. Árvore do cartão SD
 
@@ -64,10 +65,11 @@ O que o firmware faz por baixo do frontend. Cada parte é um módulo com uma res
 
 ### 2.1 Armazenamento
 
-- **Cartão SD** por SPI1 (SCK 30, MOSI 31, MISO 40, CS 43), começando a 400 kHz e subindo para 25 MHz depois de
-  iniciar. Nomes longos lidos pela tabela de LFN (`iterate_dir_lfn`).
+- **Cartão SD** por SPI1 (SCK 30, MOSI 31, MISO 40, CS 43), começando a 400 kHz e subindo para 21 MHz depois de
+  iniciar (o divisor do relógio de 252 MHz não chega aos 25 MHz exatos). Nomes longos lidos pela tabela de LFN
+  (`iterate_dir_lfn`).
 - **PSRAM de 8 MB** (CS no GPIO 47) é onde a ROM aberta mora. Sem PSRAM, só jogos que cabem na SRAM livre (até
-  ~128 KB) abrem do cartão, e o pacote da flash continua funcionando como hoje.
+  256 KB, ADR-012) abrem do cartão, e o pacote da flash continua funcionando como hoje.
 - **Escrita no cartão só fora do quadro de emulação** (no menu, ao sair do jogo, ou num intervalo programado), para
   não atrasar um quadro.
 
@@ -205,8 +207,10 @@ rust/
 
 ## 5. Ordem de trabalho
 
-1. Primeiro teste do firmware atual na placa (vídeo, controles, pacote).
-2. Cartão SD: leitura, árvore criada no boot, catálogo, lista na tela no lugar do pacote.
+1. Primeiro teste do firmware atual na placa (vídeo, controles, pacote). Feito em 30/11/2026, com um controle USB;
+   os conectores de SNES ainda não estão na placa.
+2. Cartão SD: leitura, árvore criada no boot, catálogo, lista na tela no lugar do pacote. Em 30/11/2026: leitura e
+   lista simples; faltam a árvore e o catálogo.
 3. PSRAM: abrir jogos grandes do cartão.
 4. Saves de bateria no cartão.
 5. Crate `interface` e simulador; telas no estilo MiSTer (item 12) e menu do jogo (item 13).
