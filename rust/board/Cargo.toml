@@ -14,6 +14,11 @@ cortex-m-rt = "0.7"
 embedded-hal = "1"
 panic-halt = "1"
 font8x8 = { version = "0.3", default-features = false }
+interface = { path = "../interface" }
+usb-core = { path = "../usb-core" }
+usb-device = "0.3"
+usbd-serial = "0.2"
+embedded-sdmmc = { version = "0.10", default-features = false }
 
 [profile.release]
 opt-level = 3
