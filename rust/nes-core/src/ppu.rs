@@ -89,6 +89,36 @@ fn inc_y_of(mut v: u16) -> u16 {
     (v & !0x03E0) | (y << 5)
 }
 
+/// Os pixels de sprite de um bloco por cima do fundo que já está em `out`. `solid` tem um bit
+/// por pixel do fundo que não é transparente (o bit 7 é o da esquerda). Devolve se o sprite 0
+/// acertou o fundo (não vale na última coluna da tela).
+#[inline(never)]
+fn overlay_sprites(
+    out: &mut [u8; 8],
+    sprites: &[u8; 8],
+    palette: &[u8; 32],
+    grey: u8,
+    solid: u8,
+    last_column: bool,
+) -> bool {
+    let mut hit = false;
+    for (k, (o, &sp)) in out.iter_mut().zip(sprites).enumerate() {
+        if sp & 3 == 0 {
+            continue;
+        }
+        let on_bg = solid & (0x80 >> k) != 0;
+        if sp & 0x40 != 0 && on_bg && !(last_column && k == 7) {
+            hit = true;
+        }
+        // o sprite só fica atrás de fundo que não é transparente
+        if !(on_bg && sp & 0x20 != 0) {
+            // com cor, o índice nunca cai nos espelhos $3F10/14/18/1C
+            *o = palette[usize::from(0x10 | (sp & 0x0F))] & grey;
+        }
+    }
+    hit
+}
+
 #[inline(always)]
 fn pal_index(a: u16) -> usize {
     let i = a & 0x1F;
@@ -188,9 +218,16 @@ pub struct Ppu<'a> {
     pub chr_rom: &'a [u8],
     pub chr_ram: [u8; 0x8000],
     pub vram: [u8; 0x800],
+    /// mudar só pelo registrador $2004, ou avisar com [`Ppu::oam_changed`]
     pub oam: [u8; 256],
     /// sprites da linha por pixel: cor 0-1, paleta 2-3, atrás 5, sprite 0 bit 6
     pub spr_line: [u8; 256],
+    /// Para cada linha visível, os sprites da OAM que a cobrem (bit i = sprite i), para sprites
+    /// de `spr_rows_h` linhas. [`Ppu::spr_rows_ready`] a refaz quando a OAM ou a altura mudam: a
+    /// avaliação de sprites e a previsão de A12 olham só os sprites da linha, em vez dos 64.
+    spr_rows: [u64; H],
+    /// 0 = por fazer
+    spr_rows_h: u8,
     /// A cor final (já com o modo cinza) de 4 pixels de fundo de uma vez, por atributo: o índice
     /// junta 4 bits do plano alto e 4 do baixo. Vale para a paleta e o cinza guardados em
     /// `lut_pal` e `lut_grey`; [`Ppu::bg_lut_ready`] a refaz quando eles mudam.
@@ -264,6 +301,8 @@ impl<'a> Ppu<'a> {
             vram,
             oam,
             spr_line,
+            spr_rows,
+            spr_rows_h,
             bg_lut,
             lut_pal,
             lut_grey,
@@ -322,6 +361,8 @@ impl<'a> Ppu<'a> {
         vram.fill(0);
         oam.fill(0);
         spr_line.fill(0);
+        spr_rows.fill(0);
+        *spr_rows_h = 0;
         bg_lut.as_flattened_mut().fill(0);
         lut_pal.fill(0);
         *lut_grey = 0;
@@ -392,6 +433,8 @@ impl<'a> Ppu<'a> {
             spr_line: [0; 256],
             spr_line_ok: false,
             spr_chunks: 0,
+            spr_rows: [0; H],
+            spr_rows_h: 0,
             bg_lut: [[0; 256]; 4],
             lut_pal: [0; 16],
             lut_grey: 0,
@@ -438,6 +481,13 @@ impl<'a> Ppu<'a> {
     /// Subidas de A12 desde a última chamada (o MMC3 conta uma linha por subida).
     pub fn take_a12_rises(&mut self) -> u32 {
         core::mem::take(&mut self.a12_rises)
+    }
+
+    /// No vblank, depois do ponto em que a flag sobe: até a linha de pré-render nada externo
+    /// acontece, e o próximo evento é o fim do vblank.
+    pub fn in_vblank(&self) -> bool {
+        let sl = i32::from(self.scanline);
+        (241..PRE_LINE).contains(&sl) && !(sl == 241 && self.dot <= 1)
     }
 
     #[inline(always)]
@@ -574,6 +624,40 @@ impl<'a> Ppu<'a> {
         (u16::from(self.ctrl & 0x10) << 8) | (u16::from(self.nt_byte) << 4) | (self.v >> 12)
     }
 
+    /// A OAM foi escrita: o índice de sprites por linha tem que ser refeito.
+    pub fn oam_changed(&mut self) {
+        self.spr_rows_h = 0;
+    }
+
+    /// Deixa `spr_rows` valendo para a OAM de agora e sprites de `h` linhas.
+    fn spr_rows_ready(&mut self, h: u8) {
+        if self.spr_rows_h == h {
+            return;
+        }
+        self.spr_rows_h = h;
+        self.spr_rows.fill(0);
+        for (i, e) in self.oam.as_chunks::<4>().0.iter().enumerate() {
+            // o sprite cobre as linhas y a y+h-1 (as que existem na tela)
+            let y = usize::from(e[0]);
+            let end = (y + usize::from(h)).min(H);
+            if y < end {
+                for row in &mut self.spr_rows[y..end] {
+                    *row |= 1 << i;
+                }
+            }
+        }
+    }
+
+    /// Os sprites que cobrem a linha `line`, um bit por sprite (`spr_rows` tem que estar em dia).
+    #[inline(always)]
+    fn sprites_on(&self, line: i32) -> u64 {
+        if (0..H as i32).contains(&line) {
+            self.spr_rows[line as usize]
+        } else {
+            0
+        }
+    }
+
     /// Avaliação de sprites no ponto 257 da linha `line`: escolhe os da linha seguinte e busca
     /// os padrões.
     fn eval_sprites(&mut self, line: i32) {
@@ -581,17 +665,15 @@ impl<'a> Ppu<'a> {
         self.spr_count = 0;
         self.spr0_in_line = false;
         self.spr_line_ok = false;
-        // 1ª passada só lê a OAM: os até 9 sprites que cobrem a linha (o 9º só liga o overflow)
+        // os até 9 sprites que cobrem a linha, na ordem da OAM (o 9º só liga o overflow)
+        self.spr_rows_ready(h as u8);
         let mut hits = [0u8; 9];
         let mut nh = 0;
-        for (i, e) in self.oam.as_chunks::<4>().0.iter().enumerate() {
-            if (line.wrapping_sub(i32::from(e[0])) as u32) < h {
-                hits[nh] = i as u8;
-                nh += 1;
-                if nh == hits.len() {
-                    break;
-                }
-            }
+        let mut on_line = self.sprites_on(line);
+        while on_line != 0 && nh < hits.len() {
+            hits[nh] = on_line.trailing_zeros() as u8;
+            nh += 1;
+            on_line &= on_line - 1;
         }
         if nh == hits.len() {
             self.status |= 0x20;
@@ -912,6 +994,7 @@ impl<'a> Ppu<'a> {
             3 => self.oam_addr = v,
             4 => {
                 self.oam[usize::from(self.oam_addr)] = v;
+                self.oam_changed();
                 self.oam_addr = self.oam_addr.wrapping_add(1);
                 self.event_valid = false;
             }
@@ -968,19 +1051,18 @@ impl<'a> Ppu<'a> {
         if self.ctrl & 0x20 == 0 {
             return if self.ctrl & 0x08 != 0 { 0xFF } else { 0x00 };
         }
+        // os 8 primeiros sprites da linha, na ordem da OAM (`dots_to_event` deixou o índice em
+        // dia para sprites de 16 linhas)
         let mut bits = 0u8;
         let mut n = 0;
-        for e in self.oam.as_chunks::<4>().0.iter() {
-            if !(0..16).contains(&(line - i32::from(e[0]))) {
-                continue;
-            }
-            if e[1] & 1 != 0 {
+        let mut on_line = self.sprites_on(line);
+        while on_line != 0 && n < 8 {
+            let i = on_line.trailing_zeros() as usize;
+            if self.oam[i * 4 + 1] & 1 != 0 {
                 bits |= 1 << n;
             }
             n += 1;
-            if n >= 8 {
-                break;
-            }
+            on_line &= on_line - 1;
         }
         while n < 8 {
             bits |= 1 << n; // buscas vazias: tile $FF
@@ -1134,6 +1216,9 @@ impl<'a> Ppu<'a> {
             .dots_until(241, 1)
             .min(self.dots_until(PRE_LINE, 1))
             .min(limit); // vblank, fim do vblank
+        if self.ctrl & 0x20 != 0 {
+            self.spr_rows_ready(16); // para `predict_spr_a12`
+        }
         let a = self.next_a12_event(k);
         let res = if a != 0 { a } else { k };
         self.next_event_dot = self.dots.wrapping_add(res);
@@ -1212,8 +1297,8 @@ impl<'a> Ppu<'a> {
         true
     }
 
-    /// Executa `count` blocos de 8 pontos de linha visível com renderização estável: os trechos
-    /// só de fundo vão pelo laço enxuto ([`Ppu::bg_run`]) e o resto pixel a pixel.
+    /// Executa `count` blocos de 8 pontos de linha visível com renderização estável: com o
+    /// fundo ligado vão pelo laço enxuto ([`Ppu::bg_run`]) e o resto pixel a pixel.
     fn fast_chunks(&mut self, count: u32) {
         let mask = self.mask;
         let grey = if mask & 0x01 != 0 { 0x30 } else { 0x3F };
@@ -1229,13 +1314,26 @@ impl<'a> Ppu<'a> {
         let mut left = count;
         while left != 0 {
             let chunk = (u32::from(self.dot) - 1) >> 3;
-            // quantos blocos seguidos, a partir deste, são só de fundo
-            let n = if lut_ok && (chunk != 0 || mask & 0x02 != 0) {
-                (busy >> chunk).trailing_zeros().min(left)
-            } else {
+            // O fundo sai pela tabela, a não ser no bloco 0 quando ele é cortado na borda. Os
+            // blocos vão em trechos seguidos sem sprite ou seguidos com sprite, para o laço só
+            // de fundo não pagar pelos sprites.
+            let ahead = busy >> chunk;
+            let with_sprites = ahead & 1 != 0;
+            let n = if !(lut_ok && (chunk != 0 || mask & 0x02 != 0)) {
                 0
+            } else if with_sprites {
+                (!ahead).trailing_zeros().min(left)
+            } else {
+                ahead.trailing_zeros().min(left)
             };
-            if n != 0 && self.bg_run(n) {
+            let done = if n == 0 {
+                false
+            } else if with_sprites {
+                self.bg_run::<true>(n)
+            } else {
+                self.bg_run::<false>(n)
+            };
+            if done {
                 left -= n;
             } else {
                 self.slow_chunks(1);
@@ -1244,7 +1342,8 @@ impl<'a> Ppu<'a> {
         }
     }
 
-    /// `n` blocos seguidos só de fundo, 4 pixels por consulta a `bg_lut`. Devolve `false`, sem
+    /// `n` blocos seguidos com o fundo ligado, 4 pixels por consulta a `bg_lut`; com `SPRITES`,
+    /// os sprites de cada bloco entram por cima do fundo já desenhado. Devolve `false`, sem
     /// mexer em nada, se os atributos não valem para o tile inteiro (só logo depois de a
     /// renderização ligar no meio da linha).
     ///
@@ -1253,8 +1352,9 @@ impl<'a> Ppu<'a> {
     /// 15-fx a 8-fx da janela, e a janela do bloco seguinte é a mesma andada de um tile, com o
     /// tile buscado neste bloco entrando por baixo. É o que dão os deslocamentos de 1 bit por
     /// ponto de [`Ppu::step`].
-    fn bg_run(&mut self, n: u32) -> bool {
+    fn bg_run<const SPRITES: bool>(&mut self, n: u32) -> bool {
         let d = u32::from(self.dot);
+        let grey = if self.mask & 0x01 != 0 { 0x30 } else { 0x3F };
         let whole = |bits: u8, bit: u8| if bits & bit != 0 { 0xFFu16 } else { 0 };
         let (w_lo, w_hi, w_alo, w_ahi) = if d != 1 {
             (
@@ -1300,6 +1400,13 @@ impl<'a> Ppu<'a> {
             }
             out[..4].copy_from_slice(&p0.to_le_bytes());
             out[4..].copy_from_slice(&p1.to_le_bytes());
+            if SPRITES {
+                let sprites = &self.spr_line.as_chunks::<8>().0[first + i];
+                let last_column = first + i == 31;
+                if overlay_sprites(out, sprites, &self.palette, grey, c_lo | c_hi, last_column) {
+                    self.status |= 0x40; // sprite 0
+                }
+            }
 
             // busca do tile seguinte: nome, atributo e os dois planos do padrão
             let table = usize::from(self.nt[usize::from(v >> 10) & 3]);
