@@ -3,7 +3,8 @@
 //! Porte de `firmware/src/nes/cpu6502_impl.h`, acesso por acesso.
 
 /// O que o CPU enxerga. Cada chamada é um ciclo: o barramento faz o acesso, conta o ciclo
-/// (`cpu.cycles`) e no fim dele chama [`Cpu::end_cycle`] com o nível da linha NMI.
+/// (`cpu.cycles`) e no fim dele chama [`Cpu::end_cycle`] com o nível da linha NMI. O barramento
+/// pode pular essa chamada nos ciclos em que ela não mudaria nada (ver [`Cpu::due`]).
 pub trait Bus {
     fn read(&mut self, cpu: &mut Cpu, addr: u16) -> u8;
     fn write(&mut self, cpu: &mut Cpu, addr: u16, v: u8);
@@ -36,6 +37,10 @@ pub struct Cpu {
     pub run_irq: bool,
     pub prev_run_irq: bool,
     pub cycles: u32,
+    /// Do barramento: antes do ciclo de número `due` ele não precisa conferir eventos nem
+    /// amostrar as interrupções, porque nada mudaria (ver `Board::plan`). O CPU o traz para
+    /// agora quando mexe no I, que entra na amostragem.
+    pub due: u32,
 }
 
 impl Cpu {
@@ -61,6 +66,7 @@ impl Cpu {
         run_irq: false,
         prev_run_irq: false,
         cycles: 0,
+        due: 0,
     };
 
     /// Fim de ciclo: amostra as linhas de interrupção. `nmi` é o nível atual da linha NMI.
@@ -90,9 +96,17 @@ impl Cpu {
         self.n_res = p & 0x80;
         self.v = p & 0x40 != 0;
         self.d = p & 0x08 != 0;
-        self.i = p & 0x04 != 0;
+        self.set_i(p & 0x04 != 0);
         self.z_res = u8::from(p & 0x02 == 0);
         self.c = p & 1;
+    }
+
+    /// Muda o I. A amostragem das interrupções depende dele, então o barramento volta a fazê-la
+    /// já no próximo ciclo.
+    #[inline(always)]
+    fn set_i(&mut self, i: bool) {
+        self.i = i;
+        self.due = self.cycles;
     }
 
     /// Reset: 5 ciclos antes do vetor, depois o vetor em $FFFC.
@@ -293,7 +307,7 @@ impl Cpu {
             vector = 0xFFFA;
         }
         self.push(b, self.get_p(brk));
-        self.i = true;
+        self.set_i(true);
         let lo = u16::from(self.rd(b, vector));
         self.pc = lo | u16::from(self.rd(b, vector + 1)) << 8;
     }
@@ -722,8 +736,8 @@ impl Cpu {
             // ---------- flags ----------
             0x18 => implied!(s.c = 0),
             0x38 => implied!(s.c = 1),
-            0x58 => implied!(s.i = false),
-            0x78 => implied!(s.i = true),
+            0x58 => implied!(s.set_i(false)),
+            0x78 => implied!(s.set_i(true)),
             0xB8 => implied!(s.v = false),
             0xD8 => implied!(s.d = false),
             0xF8 => implied!(s.d = true),

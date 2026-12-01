@@ -457,8 +457,9 @@ fn play(
     // o que foi entregue ao jogo da última vez, para o log só contar as mudanças
     let mut last_pad = [0u8; 2];
     loop {
-        let s1 = read_pad1(pad1, timer);
-        let s2 = pad2.read(timer);
+        let (s1, s2) = pads::read_both(pad1, pad2, timer);
+        // controle 1: o do conector, o da porta USB e os botões de teste da porta serial
+        let s1 = s1 | usbh::pad() | serial::test_pad();
         exit_hold = if s1 & combo == combo {
             exit_hold + 1
         } else {

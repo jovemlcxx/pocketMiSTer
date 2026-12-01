@@ -80,10 +80,33 @@ fn fast_ppu_matches_reference() {
             a.set_chr(slot, o);
             b.set_chr(slot, o);
         }
+        // pontos que a PPU rápida deixou para depois numa leitura de $2002
+        let mut pending = 0u32;
         for k in 0..OPERATIONS {
             let r = rng.next() % 100;
+            if (50..57).contains(&r) {
+                // leitura de $2002 como o sistema faz: a rápida pode deixar pontos para depois
+                // (inclusive de uma leitura para a outra), mas o que a leitura devolve tem que
+                // ser igual; o estado é comparado quando ela fica em dia, na próxima operação
+                let n = 1 + rng.next() % if r < 54 { 40 } else { 300 };
+                for _ in 0..n {
+                    a.step();
+                }
+                let total = pending + n;
+                let ran = b.run_for_status(total);
+                pending = total - ran;
+                assert_eq!(
+                    a.read_reg(2),
+                    b.read_reg(2),
+                    "semente {seed}, op {k}: $2002 com {pending} pontos adiados"
+                );
+                continue;
+            }
+            b.run(pending);
+            pending = 0;
             if r < 50 {
-                let n = 1 + rng.next() % 700;
+                // avanços grandes e avanços de poucos pontos, como entre dois acessos do CPU
+                let n = 1 + rng.next() % if r < 30 { 700 } else { 24 };
                 for _ in 0..n {
                     a.step();
                 }

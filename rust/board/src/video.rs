@@ -371,13 +371,19 @@ pub fn run() -> ! {
     }
 }
 
+/// Quantas linhas depois do começo do apagamento a cópia ainda pode começar. O núcleo 1 só volta
+/// a ler `DISPLAY` na linha 520, e a cópia leva umas 9 linhas.
+const COPY_LATE: u32 = 28;
+
 /// Espera o começo do apagamento vertical (linha 480) e copia `fb` para a tela. Chamado pelo
-/// núcleo 0 uma vez por quadro; a cópia (61 KB) acaba bem antes da linha 520.
+/// núcleo 0 uma vez por quadro; a cópia (61 KB) acaba antes da linha 520. Um quadro que chega
+/// até [`COPY_LATE`] linhas atrasado (0,9 ms) ainda entra neste apagamento, em vez de esperar o
+/// próximo e cair para metade da velocidade.
 pub fn copy_frame(fb: &[[u8; W]; H]) {
     let now = LINE.load(Ordering::Acquire);
     let f = now / V_TOTAL;
     let mut target = f * V_TOTAL + V_ACTIVE;
-    if now >= target {
+    if now >= target + COPY_LATE {
         target += V_TOTAL;
     }
     while (LINE.load(Ordering::Acquire).wrapping_sub(target) as i32) < 0 {}
