@@ -57,8 +57,12 @@ impl LoadError {
 /// pequenos cabem no imediato das instruções de carga do M33.
 #[repr(C)]
 pub struct Board<'a, const REFERENCIA: bool = false> {
-    /// relógio-mestre NTSC: 12 ticks por ciclo de CPU, 4 por ponto da PPU
+    /// Relógio-mestre NTSC: 12 ticks por ciclo de CPU, 4 por ponto da PPU. Só está em dia
+    /// dentro de um ciclo completo e no fim do quadro: os ciclos que fazem só o acesso não o
+    /// tocam, e [`Board::sync_master`] o refaz de `tick0` quando alguém vai usá-lo.
     pub master: u32,
+    /// o relógio-mestre vale sempre `tick0 + 12 x ciclos do CPU`
+    tick0: u32,
     /// tempo-mestre do próximo evento da PPU (vblank, A12)
     pub sync_at: u32,
     pub ppu_master: u32,
@@ -153,6 +157,12 @@ impl<'a, const R: bool> Board<'a, R> {
         }
     }
 
+    /// Põe o relógio-mestre em dia para `cycles` ciclos de CPU já feitos.
+    #[inline(always)]
+    fn sync_master(&mut self, cycles: u32) {
+        self.master = self.tick0.wrapping_add(cycles.wrapping_mul(12));
+    }
+
     #[inline(never)]
     fn cycle_slow(&mut self, c: u32) {
         if self.master >= self.sync_at {
@@ -239,9 +249,24 @@ impl<'a, const R: bool> Board<'a, R> {
         self.master = self.master.wrapping_sub(ticks);
     }
 
+    /// Como `catch_up_at(5)`, para a leitura de $2002: a PPU pode deixar para depois os pontos
+    /// que não mudam o que a leitura devolve (ver [`Ppu::run_for_status`]).
+    fn catch_up_for_status(&mut self) {
+        let t = self.master.wrapping_add(5).wrapping_sub(PPU_OFFSET);
+        if self.ppu_master + PPU_DIV <= t {
+            let ran = self.ppu.run_for_status((t - self.ppu_master) >> 2);
+            self.ppu_master += ran * PPU_DIV;
+        }
+        self.drain_a12();
+    }
+
     fn io_read(&mut self, cpu: &mut Cpu, addr: u16) -> u8 {
         if addr < 0x4000 {
-            self.catch_up_at(5);
+            if !R && addr & 7 == 2 {
+                self.catch_up_for_status();
+            } else {
+                self.catch_up_at(5);
+            }
             let v = self.ppu.read_reg(addr);
             if addr & 7 == 7 {
                 self.ppu_sync();
@@ -486,20 +511,26 @@ impl<'a, const R: bool> Board<'a, R> {
     }
 }
 
-impl<const R: bool> Bus for Board<'_, R> {
-    #[inline(always)]
-    fn read(&mut self, cpu: &mut Cpu, addr: u16) -> u8 {
+impl<const R: bool> Board<'_, R> {
+    /// Um ciclo de leitura com todas as conferências: DMA, APU, o acesso, PPU, mapper e
+    /// interrupções.
+    #[inline(never)]
+    fn read_cycle(&mut self, cpu: &mut Cpu, addr: u16) -> u8 {
+        self.sync_master(cpu.cycles);
         if self.dma.need_halt {
             self.process_pending_dma(cpu, addr);
         }
         self.start_cycle(cpu);
         let v = self.raw_read(cpu, addr);
         self.cycle_end(cpu);
+        self.plan(cpu);
         v
     }
 
-    #[inline(always)]
-    fn write(&mut self, cpu: &mut Cpu, addr: u16, v: u8) {
+    /// Um ciclo de escrita com todas as conferências.
+    #[inline(never)]
+    fn write_cycle(&mut self, cpu: &mut Cpu, addr: u16, v: u8) {
+        self.sync_master(cpu.cycles);
         self.start_cycle(cpu);
         self.open_bus = v;
         if addr < 0x2000 {
@@ -508,6 +539,77 @@ impl<const R: bool> Bus for Board<'_, R> {
             self.write_slow(cpu, addr, v);
         }
         self.cycle_end(cpu);
+        self.plan(cpu);
+    }
+
+    /// Depois de um ciclo completo: até que ciclo o barramento pode fazer só o acesso
+    /// (`Cpu::due`). Os ciclos pulados são os em que nada do que [`Board::read_cycle`] confere
+    /// aconteceria, desde que o acesso seja à RAM ou à ROM (um registrador pode mudar tudo isto):
+    ///
+    /// - DMA: nenhum pedido de parada;
+    /// - APU: ainda não chegou o ciclo em que ela precisa rodar (`apu_next`);
+    /// - PPU: o relógio-mestre ainda não alcançou o próximo evento (`sync_at`);
+    /// - mapper: a IRQ prevista ainda não venceu (`map_next`);
+    /// - interrupções: [`Cpu::end_cycle`] deixaria tudo como está. É o caso com as flags de
+    ///   pedido baixas, a linha NMI no nível já visto e a linha IRQ baixa ou barrada pelo I. As
+    ///   linhas só mudam em ciclo completo, e o CPU avisa quando mexe no I.
+    fn plan(&mut self, cpu: &mut Cpu) {
+        let done = cpu.cycles;
+        let quiet = !(cpu.need_nmi || cpu.prev_need_nmi || cpu.run_irq || cpu.prev_run_irq)
+            && cpu.nmi_level == self.ppu.nmi_out
+            && (!cpu.irq_line || cpu.i);
+        if R || !quiet || self.dma.need_halt {
+            // o próximo ciclo também é completo
+            cpu.due = done;
+            return;
+        }
+        // o 1º fim de ciclo com o relógio-mestre em `sync_at` ou depois (12 ticks por ciclo)
+        let ahead = if self.sync_at > self.master {
+            (self.sync_at - self.master).div_ceil(12)
+        } else {
+            1
+        };
+        let mut due = done.wrapping_add(ahead);
+        if self.map_event && (self.map_next.wrapping_sub(due) as i32) < 0 {
+            due = self.map_next;
+        }
+        if (self.apu_next.wrapping_sub(due) as i32) < 0 {
+            due = self.apu_next;
+        }
+        cpu.due = due;
+    }
+}
+
+impl<const R: bool> Bus for Board<'_, R> {
+    #[inline(always)]
+    fn read(&mut self, cpu: &mut Cpu, addr: u16) -> u8 {
+        let c = cpu.cycles.wrapping_add(1);
+        // ciclo sem nada a conferir e memória comum: só o acesso e a contagem
+        if (c.wrapping_sub(cpu.due) as i32) < 0 {
+            let v = if addr >= 0x8000 {
+                self.prg_page[usize::from(addr >> 11) & 15][usize::from(addr & 0x7FF)]
+            } else if addr < 0x2000 {
+                self.ram[usize::from(addr & 0x7FF)]
+            } else {
+                return self.read_cycle(cpu, addr);
+            };
+            self.open_bus = v;
+            cpu.cycles = c;
+            return v;
+        }
+        self.read_cycle(cpu, addr)
+    }
+
+    #[inline(always)]
+    fn write(&mut self, cpu: &mut Cpu, addr: u16, v: u8) {
+        let c = cpu.cycles.wrapping_add(1);
+        if (c.wrapping_sub(cpu.due) as i32) < 0 && addr < 0x2000 {
+            self.open_bus = v;
+            self.ram[usize::from(addr & 0x7FF)] = v;
+            cpu.cycles = c;
+            return;
+        }
+        self.write_cycle(cpu, addr, v);
     }
 }
 
@@ -520,6 +622,7 @@ impl<'a, const R: bool> Nes<'a, R> {
             cpu: Cpu::BLANK,
             bus: Board {
                 master: 0,
+                tick0: 0,
                 sync_at: 0,
                 ppu_master: 0,
                 apu_next: 0,
@@ -593,6 +696,7 @@ impl<'a, const R: bool> Nes<'a, R> {
         // sem `..`: o compilador cobra aqui todo campo novo do barramento (a PPU já foi acima)
         let Board {
             master,
+            tick0,
             sync_at,
             ppu_master,
             apu_next,
@@ -613,7 +717,9 @@ impl<'a, const R: bool> Nes<'a, R> {
             ppu: _,
             prg_ram,
         } = &mut self.bus;
-        for r in [master, sync_at, ppu_master, apu_next, map_next, map_prev] {
+        for r in [
+            master, tick0, sync_at, ppu_master, apu_next, map_next, map_prev,
+        ] {
             *r = 0;
         }
         *open_bus = 0;
@@ -664,7 +770,10 @@ impl<'a, const R: bool> Nes<'a, R> {
             self.cpu.get_p(false),
         );
         let b = &mut self.bus;
-        // o contador de ciclos recomeça do 0: os contadores do mapper ficam em dia antes
+        // o contador de ciclos recomeça do 0 e o relógio-mestre segue de onde está
+        b.sync_master(self.cpu.cycles);
+        b.tick0 = b.master;
+        // os contadores do mapper ficam em dia antes
         b.map_catch_up(self.cpu.cycles);
         b.map_prev = 0;
         b.map_catch_up(0);
@@ -692,6 +801,7 @@ impl<'a, const R: bool> Nes<'a, R> {
     /// Uma instrução.
     pub fn step(&mut self) {
         self.cpu.step(&mut self.bus);
+        self.bus.sync_master(self.cpu.cycles);
     }
 
     /// Até a PPU terminar um quadro.
@@ -706,9 +816,13 @@ impl<'a, const R: bool> Nes<'a, R> {
         b.apu.catch_up(c, &mut b.dma);
         b.apu_after(&mut self.cpu, c);
         let b = &mut self.bus;
+        b.sync_master(c);
         let base = b.ppu_master;
         b.master = b.master.wrapping_sub(base);
+        b.tick0 = b.tick0.wrapping_sub(base);
         b.ppu_master = 0;
         b.sync_at = b.sync_at.wrapping_sub(base);
+        // a APU acabou de andar: o próximo ciclo confere tudo e refaz o plano
+        self.cpu.due = self.cpu.cycles;
     }
 }

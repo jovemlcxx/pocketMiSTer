@@ -49,6 +49,47 @@ impl<C: OutputPin, L: OutputPin, D: InputPin> Pad<C, L, D> {
     }
 }
 
+/// Lê os dois controles ao mesmo tempo, com os mesmos pulsos de [`Pad::read`] (cada controle
+/// tem os seus pinos). Leva o tempo de ler um só, 0,2 ms: é o que o jogo gasta por quadro aqui.
+pub fn read_both<C1, L1, D1, C2, L2, D2>(
+    one: &mut Pad<C1, L1, D1>,
+    two: &mut Pad<C2, L2, D2>,
+    delay: &mut impl DelayNs,
+) -> (u16, u16)
+where
+    C1: OutputPin,
+    L1: OutputPin,
+    D1: InputPin,
+    C2: OutputPin,
+    L2: OutputPin,
+    D2: InputPin,
+{
+    let _ = one.clock.set_high();
+    let _ = two.clock.set_high();
+    let _ = one.latch.set_high();
+    let _ = two.latch.set_high();
+    delay.delay_us(12);
+    let _ = one.latch.set_low();
+    let _ = two.latch.set_low();
+    delay.delay_us(6);
+    let (mut a, mut b) = (0u16, 0u16);
+    for i in 0..16 {
+        if one.data.is_low().unwrap_or(false) {
+            a |= 1 << i;
+        }
+        if two.data.is_low().unwrap_or(false) {
+            b |= 1 << i;
+        }
+        let _ = one.clock.set_low();
+        let _ = two.clock.set_low();
+        delay.delay_us(6);
+        let _ = one.clock.set_high();
+        let _ = two.clock.set_high();
+        delay.delay_us(6);
+    }
+    (a, b)
+}
+
 /// SNES -> NES: A e X viram A, B e Y viram B; o resto é direto.
 pub fn to_nes(s: u16) -> u8 {
     let mut n = 0;

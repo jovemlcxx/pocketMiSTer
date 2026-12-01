@@ -52,6 +52,43 @@ const CHUNK_START: [i32; 42] = [
     329,
 ];
 
+/// Para cada rolagem fina (0-7), os pixels do bloco que ainda são do tile que está saindo: um
+/// byte 0xFF por pixel, os pixels 0-3 na primeira palavra e os 4-7 na segunda (o pixel mais à
+/// esquerda no byte mais baixo).
+const BLEND: [(u32, u32); 8] = [
+    (0xFFFF_FFFF, 0xFFFF_FFFF),
+    (0xFFFF_FFFF, 0x00FF_FFFF),
+    (0xFFFF_FFFF, 0x0000_FFFF),
+    (0xFFFF_FFFF, 0x0000_00FF),
+    (0xFFFF_FFFF, 0),
+    (0x00FF_FFFF, 0),
+    (0x0000_FFFF, 0),
+    (0x0000_00FF, 0),
+];
+
+/// quantas vezes por quadro a tabela de cores do fundo pode ser refeita; passou disso (paleta
+/// trocada linha a linha), o resto do quadro sai pixel a pixel
+const LUT_BUILDS_PER_FRAME: u8 = 4;
+
+/// O incremento de Y do "loopy" sobre um valor de `v` (ver [`Ppu::inc_y`]).
+#[inline(always)]
+fn inc_y_of(mut v: u16) -> u16 {
+    if v & 0x7000 != 0x7000 {
+        return v + 0x1000;
+    }
+    v &= !0x7000;
+    let mut y = (v & 0x03E0) >> 5;
+    if y == 29 {
+        y = 0;
+        v ^= 0x0800;
+    } else if y == 31 {
+        y = 0;
+    } else {
+        y += 1;
+    }
+    (v & !0x03E0) | (y << 5)
+}
+
 #[inline(always)]
 fn pal_index(a: u16) -> usize {
     let i = a & 0x1F;
@@ -154,6 +191,16 @@ pub struct Ppu<'a> {
     pub oam: [u8; 256],
     /// sprites da linha por pixel: cor 0-1, paleta 2-3, atrás 5, sprite 0 bit 6
     pub spr_line: [u8; 256],
+    /// A cor final (já com o modo cinza) de 4 pixels de fundo de uma vez, por atributo: o índice
+    /// junta 4 bits do plano alto e 4 do baixo. Vale para a paleta e o cinza guardados em
+    /// `lut_pal` e `lut_grey`; [`Ppu::bg_lut_ready`] a refaz quando eles mudam.
+    bg_lut: [[u32; 256]; 4],
+    lut_pal: [u8; 16],
+    /// 0 = tabela por fazer
+    lut_grey: u8,
+    /// quantas vezes a tabela foi refeita no quadro `lut_frame`
+    lut_builds: u8,
+    lut_frame: u32,
     /// índice de cor 0-63 por pixel
     pub fb: [[u8; W]; H],
 }
@@ -217,6 +264,11 @@ impl<'a> Ppu<'a> {
             vram,
             oam,
             spr_line,
+            bg_lut,
+            lut_pal,
+            lut_grey,
+            lut_builds,
+            lut_frame,
             fb,
         } = self;
         for r in [
@@ -270,6 +322,11 @@ impl<'a> Ppu<'a> {
         vram.fill(0);
         oam.fill(0);
         spr_line.fill(0);
+        bg_lut.as_flattened_mut().fill(0);
+        lut_pal.fill(0);
+        *lut_grey = 0;
+        *lut_builds = 0;
+        *lut_frame = 0;
         fb.as_flattened_mut().fill(0);
     }
 
@@ -335,6 +392,11 @@ impl<'a> Ppu<'a> {
             spr_line: [0; 256],
             spr_line_ok: false,
             spr_chunks: 0,
+            bg_lut: [[0; 256]; 4],
+            lut_pal: [0; 16],
+            lut_grey: 0,
+            lut_builds: 0,
+            lut_frame: 0,
             fb: [[0; W]; H],
         }
     }
@@ -459,21 +521,7 @@ impl<'a> Ppu<'a> {
         }
     }
     fn inc_y(&mut self) {
-        if self.v & 0x7000 != 0x7000 {
-            self.v += 0x1000;
-            return;
-        }
-        self.v &= !0x7000;
-        let mut y = (self.v & 0x03E0) >> 5;
-        if y == 29 {
-            y = 0;
-            self.v ^= 0x0800;
-        } else if y == 31 {
-            y = 0;
-        } else {
-            y += 1;
-        }
-        self.v = (self.v & !0x03E0) | (y << 5);
+        self.v = inc_y_of(self.v);
     }
     #[inline(always)]
     fn copy_x(&mut self) {
@@ -1121,8 +1169,205 @@ impl<'a> Ppu<'a> {
         self.inc_x();
     }
 
-    /// Executa `count` blocos de 8 pontos de linha visível com renderização estável.
+    /// Deixa `bg_lut` valendo para a paleta de agora e o modo cinza `grey`. Devolve `false` se
+    /// ela já foi refeita vezes demais neste quadro: aí quem chama desenha pixel a pixel.
+    fn bg_lut_ready(&mut self, grey: u8) -> bool {
+        // as 16 cores do fundo comparadas como um número só (sem chamada de comparação de memória)
+        let now = u128::from_le_bytes(self.palette.as_chunks::<16>().0[0]);
+        if self.lut_grey == grey && u128::from_le_bytes(self.lut_pal) == now {
+            return true;
+        }
+        if self.lut_frame != self.frame {
+            self.lut_frame = self.frame;
+            self.lut_builds = 0;
+        }
+        if self.lut_builds >= LUT_BUILDS_PER_FRAME {
+            return false;
+        }
+        self.lut_builds += 1;
+        self.lut_grey = grey;
+        self.lut_pal.copy_from_slice(&self.palette[..16]);
+        let pal = self.lut_pal;
+        for (att, table) in self.bg_lut.iter_mut().enumerate() {
+            // a cor 0 de qualquer atributo é a de fundo
+            let col = [
+                pal[0] & grey,
+                pal[att * 4 + 1] & grey,
+                pal[att * 4 + 2] & grey,
+                pal[att * 4 + 3] & grey,
+            ];
+            // dois pixels de cada vez: `k` são 2 bits do plano alto e 2 do baixo
+            let mut pair = [0u16; 16];
+            for (k, p) in pair.iter_mut().enumerate() {
+                let left = ((k >> 2) & 2) | ((k >> 1) & 1);
+                let right = ((k >> 1) & 2) | (k & 1);
+                *p = u16::from(col[left]) | u16::from(col[right]) << 8;
+            }
+            for (key, entry) in table.iter_mut().enumerate() {
+                let left = ((key >> 4) & 0xC) | ((key >> 2) & 3);
+                let right = ((key >> 2) & 0xC) | (key & 3);
+                *entry = u32::from(pair[left]) | u32::from(pair[right]) << 16;
+            }
+        }
+        true
+    }
+
+    /// Executa `count` blocos de 8 pontos de linha visível com renderização estável: os trechos
+    /// só de fundo vão pelo laço enxuto ([`Ppu::bg_run`]) e o resto pixel a pixel.
     fn fast_chunks(&mut self, count: u32) {
+        let mask = self.mask;
+        let grey = if mask & 0x01 != 0 { 0x30 } else { 0x3F };
+        let lut_ok = mask & 0x08 != 0 && self.bg_lut_ready(grey);
+        // blocos com sprite à vista; o bloco 0 não conta se os sprites são cortados na borda
+        let busy = if mask & 0x10 == 0 {
+            0
+        } else if mask & 0x04 == 0 {
+            self.spr_chunks & !1
+        } else {
+            self.spr_chunks
+        };
+        let mut left = count;
+        while left != 0 {
+            let chunk = (u32::from(self.dot) - 1) >> 3;
+            // quantos blocos seguidos, a partir deste, são só de fundo
+            let n = if lut_ok && (chunk != 0 || mask & 0x02 != 0) {
+                (busy >> chunk).trailing_zeros().min(left)
+            } else {
+                0
+            };
+            if n != 0 && self.bg_run(n) {
+                left -= n;
+            } else {
+                self.slow_chunks(1);
+                left -= 1;
+            }
+        }
+    }
+
+    /// `n` blocos seguidos só de fundo, 4 pixels por consulta a `bg_lut`. Devolve `false`, sem
+    /// mexer em nada, se os atributos não valem para o tile inteiro (só logo depois de a
+    /// renderização ligar no meio da linha).
+    ///
+    /// Cada registrador de deslocamento do fundo é tratado como uma janela de dois tiles: o byte
+    /// alto é o tile que está saindo e o baixo o seguinte. Os 8 pixels do bloco são os bits
+    /// 15-fx a 8-fx da janela, e a janela do bloco seguinte é a mesma andada de um tile, com o
+    /// tile buscado neste bloco entrando por baixo. É o que dão os deslocamentos de 1 bit por
+    /// ponto de [`Ppu::step`].
+    fn bg_run(&mut self, n: u32) -> bool {
+        let d = u32::from(self.dot);
+        let whole = |bits: u8, bit: u8| if bits & bit != 0 { 0xFFu16 } else { 0 };
+        let (w_lo, w_hi, w_alo, w_ahi) = if d != 1 {
+            (
+                ((self.bg_lo << 1) & 0xFF00) | u16::from(self.pat_lo),
+                ((self.bg_hi << 1) & 0xFF00) | u16::from(self.pat_hi),
+                ((self.at_lo << 1) & 0xFF00) | whole(self.at_byte, 1),
+                ((self.at_hi << 1) & 0xFF00) | whole(self.at_byte, 2),
+            )
+        } else {
+            (self.bg_lo, self.bg_hi, self.at_lo, self.at_hi)
+        };
+        // cada byte das janelas de atributo tem que ser 0x00 ou 0xFF
+        if ((w_alo ^ (w_alo >> 1)) | (w_ahi ^ (w_ahi >> 1))) & 0x7F7F != 0 {
+            return false;
+        }
+        let fx = u32::from(self.fine_x);
+        // as duas janelas de padrão numa palavra (plano alto em cima) e o atributo de cada tile
+        let mut w = u32::from(w_hi) << 16 | u32::from(w_lo);
+        let mut a = usize::from(((w_ahi >> 14) & 2) | (w_alo >> 15));
+        let mut b = usize::from((w_ahi & 2) | (w_alo & 1));
+        let mut v = self.v;
+        let bg_high = self.ctrl & 0x10 != 0;
+        // base dos padrões do fundo com a linha do tile (não muda no meio da linha)
+        let pat_base = (usize::from(self.ctrl & 0x10) << 8) | usize::from(v >> 12);
+        let (mut nt_byte, mut at_byte, mut pat_lo, mut pat_hi) =
+            (self.nt_byte, self.at_byte, self.pat_lo, self.pat_hi);
+
+        let first = ((d - 1) >> 3) as usize;
+        let row =
+            &mut self.fb[self.scanline as usize].as_chunks_mut::<8>().0[first..first + n as usize];
+        let last = row.len().wrapping_sub(1);
+        for (i, out) in row.iter_mut().enumerate() {
+            let c_lo = (((w & 0xFFFF) << fx) >> 8) as u8;
+            let c_hi = (((w >> 16) << fx) >> 8) as u8;
+            let k0 = usize::from((c_hi & 0xF0) | (c_lo >> 4));
+            let k1 = usize::from(((c_hi & 0x0F) << 4) | (c_lo & 0x0F));
+            let (mut p0, mut p1) = (self.bg_lut[a & 3][k0], self.bg_lut[a & 3][k1]);
+            if a != b {
+                // o bloco pega pixels de dois tiles com atributos diferentes
+                let (m0, m1) = BLEND[(fx & 7) as usize];
+                p0 = (p0 & m0) | (self.bg_lut[b & 3][k0] & !m0);
+                p1 = (p1 & m1) | (self.bg_lut[b & 3][k1] & !m1);
+            }
+            out[..4].copy_from_slice(&p0.to_le_bytes());
+            out[4..].copy_from_slice(&p1.to_le_bytes());
+
+            // busca do tile seguinte: nome, atributo e os dois planos do padrão
+            let table = usize::from(self.nt[usize::from(v >> 10) & 3]);
+            nt_byte = self.vram[(table + usize::from(v & 0x3FF)) & 0x7FF];
+            let at_off = 0x3C0 | usize::from((v >> 4) & 0x38) | usize::from((v >> 2) & 7);
+            let raw = self.vram[(table + at_off) & 0x7FF];
+            // os 2 bits do quadrante do tile: bit 1 do Y grosso e bit 1 do X grosso
+            at_byte = (raw >> (((v >> 4) & 4) | (v & 2))) & 3;
+            let pat_addr = pat_base | (usize::from(nt_byte) << 4);
+            let (page, off) = ((pat_addr >> 10) & 7, pat_addr & 0x3FF);
+            (pat_lo, pat_hi) = if self.chr_writable {
+                // o deslocamento é sempre menor que a CHR-RAM (32 KB): a máscara só tira a checagem
+                let o = self.chr[page] as usize + off;
+                (self.chr_ram[o & 0x7FFF], self.chr_ram[(o + 8) & 0x7FFF])
+            } else {
+                let p = self.chr_page[page];
+                (p[off], p[off | 8])
+            };
+            // incremento de X do "loopy"
+            v = if v & 0x001F == 31 {
+                (v & !0x001F) ^ 0x0400
+            } else {
+                v.wrapping_add(1)
+            };
+            if i == last {
+                break;
+            }
+            w = ((w << 8) & 0xFF00_FF00) | u32::from(pat_hi) << 16 | u32::from(pat_lo);
+            a = b;
+            b = usize::from(at_byte);
+        }
+
+        // A12, como em `fast_bg_tile`: a leitura da tabela de nomes o baixa no 1º ponto do bloco
+        // e, com os padrões do fundo em $1000, ele sobe no 5º. A subida só conta para o mapper
+        // se ele estava baixo havia mais de 10 pontos, o que só pode acontecer no 1º bloco: nos
+        // seguintes ele ficou baixo 4 pontos
+        let dots0 = self.dots;
+        if self.a12 {
+            self.a12_low_since = dots0.wrapping_add(1);
+            self.a12 = false;
+        }
+        if bg_high {
+            if dots0.wrapping_add(5).wrapping_sub(self.a12_low_since) > 10 && self.a12_hook {
+                self.a12_rises += 1;
+            }
+            self.a12 = true;
+            if n > 1 {
+                self.a12_low_since = dots0.wrapping_add(8 * (n - 1) + 1);
+            }
+        }
+        self.dots = dots0.wrapping_add(8 * n);
+        // no fim da linha visível, o incremento de Y vem depois do último de X
+        let end = d + 8 * n;
+        self.v = if end == 257 { inc_y_of(v) } else { v };
+        self.dot = end as u16;
+        // os registradores como ficam depois dos 8 pontos do último bloco
+        self.bg_lo = ((w & 0xFFFF) as u16) << 7;
+        self.bg_hi = ((w >> 16) as u16) << 7;
+        let whole = |att: usize, bit: usize| if att & bit != 0 { 0xFFu16 } else { 0 };
+        self.at_lo = ((whole(a, 1) << 8) | whole(b, 1)) << 7;
+        self.at_hi = ((whole(a, 2) << 8) | whole(b, 2)) << 7;
+        (self.nt_byte, self.at_byte, self.pat_lo, self.pat_hi) = (nt_byte, at_byte, pat_lo, pat_hi);
+        true
+    }
+
+    /// `count` blocos de 8 pontos, pixel a pixel: os que têm sprite à vista, fundo desligado
+    /// ou cortado na borda, e os que [`Ppu::bg_run`] não aceita.
+    fn slow_chunks(&mut self, count: u32) {
         let mask = self.mask;
         let grey = if mask & 0x01 != 0 { 0x30 } else { 0x3F };
         let spr_on = mask & 0x10 != 0;
@@ -1217,6 +1462,76 @@ impl<'a> Ppu<'a> {
             d += 8;
         }
         (self.bg_lo, self.bg_hi, self.at_lo, self.at_hi) = (bg_lo, bg_hi, at_lo, at_hi);
+        self.dot = d as u16;
+    }
+
+    /// `k` pontos seguidos de linha visível (pontos 1 a 256) com renderização estável, quando
+    /// não dá um bloco inteiro: o CPU leu ou escreveu um registrador no meio dele (um jogo que
+    /// espera o sprite 0 lendo $2002 em laço faz isso a linha toda). É o que [`Ppu::step`] faz
+    /// nesses pontos, na mesma ordem, sem as conferências de que aqui já se sabe o resultado.
+    fn fast_dots(&mut self, k: u32) {
+        let sl = self.scanline as usize;
+        let mask = self.mask;
+        let grey = if mask & 0x01 != 0 { 0x30 } else { 0x3F };
+        let bit = 0x8000u16 >> self.fine_x;
+        let (bg_on, bg_left) = (mask & 0x08 != 0, mask & 0x02 != 0);
+        let (spr_on, spr_left) = (mask & 0x10 != 0, mask & 0x04 != 0);
+        let mut d = u32::from(self.dot);
+        for _ in 0..k {
+            self.dots = self.dots.wrapping_add(1);
+            // desloca antes de desenhar: o pixel x usa o registrador já deslocado x vezes
+            if d >= 2 {
+                self.shift_bg();
+            }
+            let x = (d - 1) as usize;
+            let (mut bg, mut idx) = (0u8, 0u8);
+            if bg_on && (x >= 8 || bg_left) {
+                bg = (if self.bg_hi & bit != 0 { 2 } else { 0 }) | u8::from(self.bg_lo & bit != 0);
+                if bg != 0 {
+                    let att = (if self.at_hi & bit != 0 { 2 } else { 0 })
+                        | u8::from(self.at_lo & bit != 0);
+                    idx = (att << 2) | bg;
+                }
+            }
+            if spr_on && (x >= 8 || spr_left) {
+                if !self.spr_line_ok {
+                    self.build_spr_line();
+                }
+                let sp = self.spr_line[x];
+                if sp & 3 != 0 {
+                    if sp & 0x40 != 0 && bg != 0 && x != 255 {
+                        self.status |= 0x40; // sprite 0
+                    }
+                    if bg == 0 || sp & 0x20 == 0 {
+                        idx = 0x10 | (sp & 0x0F);
+                    }
+                }
+            }
+            // idx com cor nunca cai nos espelhos $3F10/14/18/1C
+            self.fb[sl][x] = self.palette[usize::from(idx)] & grey;
+
+            // a busca do tile seguinte, um passo por ponto
+            match (d - 1) & 7 {
+                0 => {
+                    if d != 1 {
+                        self.load_shifters();
+                    }
+                    self.nt_byte = self.mem_read(0x2000 | (self.v & 0x0FFF));
+                }
+                2 => {
+                    let a = self.mem_read(self.at_addr());
+                    self.at_byte = self.at_bits(a);
+                }
+                4 => self.pat_lo = self.mem_read(self.bg_pat_addr()),
+                6 => self.pat_hi = self.mem_read(self.bg_pat_addr() | 8),
+                7 => self.inc_x(),
+                _ => {}
+            }
+            if d == 256 {
+                self.inc_y();
+            }
+            d += 1;
+        }
         self.dot = d as u16;
     }
 
@@ -1331,6 +1646,91 @@ impl<'a> Ppu<'a> {
         self.fast_line_tail();
     }
 
+    /// O sprite 0 pode acertar o fundo nos `left` pontos a partir do ponto `d` da linha visível?
+    /// Responde `true` na dúvida.
+    fn spr0_may_hit(&mut self, d: i32, left: u32) -> bool {
+        if self.status & 0x40 != 0 || self.mask & 0x10 == 0 {
+            return false; // já acertou neste quadro, ou os sprites estão desligados
+        }
+        if !self.spr_line_ok {
+            // os sprites da linha foram buscados na linha anterior: montar agora ou quando o
+            // primeiro pixel deles sair dá no mesmo
+            self.build_spr_line();
+        }
+        let x = (d - 1) as usize;
+        self.spr0_in_line
+            && self.spr_line[x..x + left as usize]
+                .iter()
+                .any(|s| s & 0x40 != 0)
+    }
+
+    /// Como [`Ppu::run`], para a leitura de $2002: pode deixar por fazer os últimos pontos
+    /// quando eles não mudam o que a leitura devolve nem o que ela faz. Devolve quantos pontos
+    /// andou; os que faltam saem na próxima chamada.
+    ///
+    /// Um jogo que espera o sprite 0 (ou o vblank) lendo $2002 em laço faria a PPU andar de
+    /// poucos em poucos pontos, sempre fora dos blocos do caminho rápido. Na linha visível com
+    /// a renderização estável o status só muda no ponto 257 (sprites demais) e onde o sprite 0
+    /// encontra o fundo, e a leitura só mexe na flag de vblank e na trava de escrita, que não
+    /// entram no desenho. Então:
+    ///
+    /// - nos pontos 1 a 256, tudo o que falta pode esperar, desde que não haja sprite 0 ali;
+    /// - o ponto 257 nunca espera;
+    /// - nas buscas do fim da linha, espera o que não fecha um bloco do caminho rápido.
+    pub fn run_for_status(&mut self, n: u32) -> u32 {
+        let mut left = n;
+        while left != 0 {
+            let d = i32::from(self.dot);
+            let rend = self.render_on();
+            if !(rend && self.rendering == rend && self.scanline < 240) {
+                break;
+            }
+            if (1..=256).contains(&d) {
+                let room = (257 - d) as u32;
+                if left <= room {
+                    if self.spr0_may_hit(d, left) {
+                        break;
+                    }
+                    return n - left;
+                }
+                self.run(room);
+                left -= room;
+                continue;
+            }
+            // quantos pontos tem o bloco do caminho rápido que começa aqui (0 = não começa)
+            let block: u32 = match d {
+                257 => 5,
+                262 => 3,
+                265..=313 if (d - 257) & 7 == 0 => 8,
+                321 | 329 => 8,
+                337 => 5,
+                _ => 0,
+            };
+            if block == 0 {
+                // até o começo de um bloco
+                self.run(1);
+                left -= 1;
+            } else if left >= block {
+                // o mesmo que `run` faz com `block` pontos a partir daqui
+                match d {
+                    257 => self.fast_spr_start_to_261(),
+                    262 => self.fast_spr_start_from_262(),
+                    321 => self.fast_bg_fetch_1(),
+                    329 => self.fast_bg_fetch_2(),
+                    337 => self.fast_line_tail(),
+                    _ => self.fast_spr_fetch(((d - 257) >> 3) as usize),
+                }
+                left -= block;
+            } else if d == 257 {
+                break;
+            } else {
+                return n - left;
+            }
+        }
+        self.run(left);
+        n
+    }
+
     /// Avança `n` pontos, com atalhos onde nada externo acontece.
     pub fn run(&mut self, mut n: u32) {
         while n != 0 {
@@ -1351,6 +1751,13 @@ impl<'a> Ppu<'a> {
                     let avail = ((257 - d) as u32 >> 3).min(n >> 3);
                     self.fast_chunks(avail);
                     n -= avail * 8;
+                    continue;
+                }
+                if (1..=256).contains(&d) {
+                    // no meio de um bloco, ou sem pontos para um inteiro: até o fim dele
+                    let k = (8 - ((d - 1) & 7) as u32).min(n);
+                    self.fast_dots(k);
+                    n -= k;
                     continue;
                 }
                 let took = match d {

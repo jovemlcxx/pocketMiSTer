@@ -9,6 +9,8 @@
 //! fim de bloco (recarga do pipeline). É um teto: nem todo desvio é tomado.
 //! `--elf` mede outro binário com a mesma interface (por exemplo o do C, para comparar).
 //! `--blocks` lista os 20 blocos que mais gastaram instruções (para otimizar).
+//! `--lines` reparte as instruções pela função embutida mais interna e pela linha do fonte de
+//! cada uma (o laço do console é uma função só, com tudo embutido; por símbolo não se vê nada).
 
 use object::{Object, ObjectSection, ObjectSymbol};
 use std::cell::RefCell;
@@ -53,6 +55,68 @@ fn decode_block(code: &[u8]) -> (u32, u32) {
         i += if wide { 4 } else { 2 };
     }
     (n, loads)
+}
+
+/// Onde começa cada instrução Thumb do bloco.
+fn instr_starts(code: &[u8]) -> Vec<usize> {
+    let (mut at, mut i) = (Vec::new(), 0);
+    while i + 1 < code.len() {
+        at.push(i);
+        let a = u16::from_le_bytes([code[i], code[i + 1]]);
+        i += if matches!(a >> 11, 0b11101..=0b11111) {
+            4
+        } else {
+            2
+        };
+    }
+    at
+}
+
+/// De onde veio uma instrução: a função embutida mais interna, o arquivo e a linha.
+type Place = (String, String, u32);
+
+/// Tabela dos lugares já vistos, para o gancho de bloco só somar números.
+#[derive(Default)]
+struct Places {
+    list: Vec<Place>,
+    ids: HashMap<Place, u32>,
+    count: Vec<u64>,
+}
+
+impl Places {
+    fn id(&mut self, place: Place) -> u32 {
+        if let Some(&id) = self.ids.get(&place) {
+            return id;
+        }
+        let id = self.list.len() as u32;
+        self.list.push(place.clone());
+        self.ids.insert(place, id);
+        self.count.push(0);
+        id
+    }
+}
+
+/// O lugar do endereço `addr` segundo a informação de depuração do ELF.
+fn place_of(loader: &addr2line::Loader, addr: u64) -> Place {
+    let unknown = || ("?".to_string(), "?".to_string(), 0);
+    let Ok(mut frames) = loader.find_frames(addr) else {
+        return unknown();
+    };
+    // o primeiro quadro é a função mais interna
+    let Ok(Some(frame)) = frames.next() else {
+        return unknown();
+    };
+    let function = frame
+        .function
+        .as_ref()
+        .and_then(|f| f.demangle().ok())
+        .map_or("?".to_string(), |n| n.into_owned());
+    let (file, line) = frame.location.map_or(("?".to_string(), 0), |l| {
+        let file = l.file.unwrap_or("?");
+        let base = file.rsplit(['/', '\\']).next().unwrap_or(file);
+        (base.to_string(), l.line.unwrap_or(0))
+    });
+    (function, file, line)
 }
 
 fn press(args: &[String]) -> Result<Vec<(u32, u32, u32)>, String> {
@@ -103,12 +167,14 @@ fn run(args: &[String]) -> Result<(), String> {
     let mut rest: Vec<String> = Vec::new();
     let mut elf_path = None;
     let mut blocks = false;
+    let mut lines = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--press" => {}
             "--elf" => elf_path = it.next().map(PathBuf::from),
             "--blocks" => blocks = true,
+            "--lines" => lines = true,
             _ => rest.push(a.clone()),
         }
     }
@@ -135,6 +201,14 @@ fn run(args: &[String]) -> Result<(), String> {
         None => build_fw()?,
     };
     let elf_bytes = std::fs::read(&elf_path).map_err(|e| format!("{}: {e}", elf_path.display()))?;
+    let loader =
+        if lines {
+            Some(addr2line::Loader::new(&elf_path).map_err(|e| {
+                format!("{}: sem informação de depuração ({e})", elf_path.display())
+            })?)
+        } else {
+            None
+        };
     let elf = object::File::parse(&*elf_bytes).map_err(|e| e.to_string())?;
 
     let sym: HashMap<String, u64> = elf
@@ -205,9 +279,13 @@ fn run(args: &[String]) -> Result<(), String> {
     let per_func: Rc<RefCell<HashMap<usize, u64>>> = Rc::default();
     let per_block: Rc<RefCell<HashMap<u64, u64>>> = Rc::default();
     let mut cache: HashMap<u64, (u32, u32, usize)> = HashMap::new();
+    let places: Rc<RefCell<Places>> = Rc::default();
+    // por bloco: (lugar, quantas instruções do bloco são dele)
+    let mut place_cache: HashMap<u64, Vec<(u32, u32)>> = HashMap::new();
     uc.ctl_flush_tb().map_err(e)?; // blocos traduzidos no aquecimento não passariam pelos ganchos
     {
         let (st, per_func, per_block) = (st.clone(), per_func.clone(), per_block.clone());
+        let places = places.clone();
         let starts: Vec<u64> = funcs.iter().map(|f| f.0).collect();
         uc.add_block_hook(1, 0, move |uc, a, size| {
             let &mut (n, l, fi) = cache.entry(a).or_insert_with(|| {
@@ -222,6 +300,24 @@ fn run(args: &[String]) -> Result<(), String> {
             *per_func.borrow_mut().entry(fi).or_default() += u64::from(n);
             if blocks {
                 *per_block.borrow_mut().entry(a).or_default() += u64::from(n);
+            }
+            if let Some(loader) = &loader {
+                let mut places = places.borrow_mut();
+                let shares = place_cache.entry(a).or_insert_with(|| {
+                    let code = uc.mem_read_as_vec(a, size as usize).unwrap_or_default();
+                    let mut shares: Vec<(u32, u32)> = Vec::new();
+                    for at in instr_starts(&code) {
+                        let id = places.id(place_of(loader, a + at as u64));
+                        match shares.iter_mut().find(|s| s.0 == id) {
+                            Some(s) => s.1 += 1,
+                            None => shares.push((id, 1)),
+                        }
+                    }
+                    shares
+                });
+                for &(id, n) in shares.iter() {
+                    places.count[id as usize] += u64::from(n);
+                }
             }
         })
         .map_err(e)?;
@@ -287,6 +383,39 @@ fn run(args: &[String]) -> Result<(), String> {
             parts.join("::"),
             100.0 * *n as f64 / sum as f64
         );
+    }
+    if lines {
+        let places = places.borrow();
+        let total: u64 = places.count.iter().sum::<u64>().max(1);
+        let pct = |n: u64| 100.0 * n as f64 / total as f64;
+        let mut by_function: HashMap<&str, u64> = HashMap::new();
+        for (place, n) in places.list.iter().zip(&places.count) {
+            *by_function.entry(place.0.as_str()).or_default() += n;
+        }
+        let mut v: Vec<_> = by_function.into_iter().collect();
+        v.sort_by_key(|a| std::cmp::Reverse(a.1));
+        println!("  por função embutida (instruções por quadro):");
+        for (name, n) in v.into_iter().take(45) {
+            println!(
+                "    {:9.0} {:5.1}%  {}",
+                n as f64 / m,
+                pct(n),
+                name.trim_start_matches("nes_core::")
+            );
+        }
+        let mut v: Vec<_> = places.list.iter().zip(&places.count).collect();
+        v.sort_by(|a, b| b.1.cmp(a.1));
+        println!("  por linha:");
+        for ((function, file, line), n) in v.into_iter().take(70) {
+            println!(
+                "    {:9.0} {:5.1}%  {}:{}  {}",
+                *n as f64 / m,
+                pct(*n),
+                file,
+                line,
+                function.trim_start_matches("nes_core::")
+            );
+        }
     }
     if blocks {
         let pb = per_block.borrow();

@@ -14,7 +14,8 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 panic = "abort"
-debug = false
+# só para o `m33-bench --lines` achar a linha de cada instrução; não muda o código gerado
+debug = 2
 
 # só compila para a placa: fica fora do workspace do PC
 [workspace]

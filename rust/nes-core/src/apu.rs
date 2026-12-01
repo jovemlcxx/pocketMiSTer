@@ -117,20 +117,20 @@ impl Vrc6Pulse {
             }
         }
     }
-    fn run(&mut self, mut n: u32, shift: u8) {
-        if !self.enabled {
+    fn run(&mut self, n: u32, shift: u8) {
+        if !self.enabled || n == 0 {
             return;
         }
-        while n > 0 {
-            let t = u32::from(self.timer.max(1));
-            if n < t {
-                self.timer = (t - n) as u16;
-                return;
-            }
-            n -= t;
-            self.step = (self.step + 1) & 0x0F;
-            self.timer = (self.period >> shift) + 1;
+        let t = u32::from(self.timer.max(1));
+        if n < t {
+            self.timer = (t - n) as u16;
+            return;
         }
+        // o 1º passo gasta o que faltava do divisor; os outros, um período inteiro cada
+        let rest = n - t;
+        let cycle = u32::from(self.period >> shift) + 1;
+        self.timer = (cycle - rest % cycle) as u16;
+        self.step = ((u32::from(self.step) + 1 + rest / cycle) & 0x0F) as u8;
     }
     fn out(&self) -> u8 {
         if !self.enabled {
@@ -258,17 +258,18 @@ impl Expansion {
                 for ch in 0..3 {
                     let period =
                         (u16::from(reg[ch * 2]) | (u16::from(reg[ch * 2 + 1] & 0x0F) << 8)).max(1);
-                    let mut k = ticks;
-                    while k > 0 {
-                        let t = u32::from(timer[ch].max(1));
-                        if k < t {
-                            timer[ch] = (t - k) as u16;
-                            break;
-                        }
-                        k -= t;
-                        timer[ch] = period;
-                        step[ch] = (step[ch] + 1) & 0x0F;
+                    if ticks == 0 {
+                        continue;
                     }
+                    let t = u32::from(timer[ch].max(1));
+                    if ticks < t {
+                        timer[ch] = (t - ticks) as u16;
+                        continue;
+                    }
+                    // o 1º passo gasta o que faltava do divisor; os outros, um período cada
+                    let (rest, period) = (ticks - t, u32::from(period));
+                    timer[ch] = (period - rest % period) as u16;
+                    step[ch] = ((u32::from(step[ch]) + 1 + rest / period) & 0x0F) as u8;
                 }
             }
         }
@@ -407,6 +408,24 @@ impl Timer {
             self.prev = target;
             false
         }
+    }
+
+    /// Anda até `target` e devolve quantas vezes disparou: o mesmo que chamar [`Timer::run`]
+    /// até dar falso, contando os verdadeiros. O som só é lido nos instantes de amostra, então
+    /// os canais que só contam disparos não precisam passar por cada um.
+    #[inline(always)]
+    fn fires(&mut self, target: u32) -> u32 {
+        let n = target.wrapping_sub(self.prev) as i32;
+        self.prev = target;
+        if n <= i32::from(self.timer) {
+            self.timer -= n.max(0) as u16;
+            return 0;
+        }
+        // o 1º disparo gasta o que faltava do divisor; os outros, um período inteiro cada
+        let rest = n as u32 - (u32::from(self.timer) + 1);
+        let cycle = u32::from(self.period) + 1;
+        self.timer = self.period - (rest % cycle) as u16;
+        1 + rest / cycle
     }
 }
 
@@ -583,8 +602,10 @@ impl Pulse {
         };
     }
     fn run(&mut self, target: u32) {
-        while self.timer.run(target) {
-            self.pos = (self.pos.wrapping_sub(1)) & 7;
+        let fires = self.timer.fires(target);
+        if fires != 0 {
+            // a posição no ciclo de 8 passos só depende dos disparos módulo 8
+            self.pos = self.pos.wrapping_sub(fires as u8) & 7;
             self.update_output();
         }
     }
@@ -666,11 +687,11 @@ impl Triangle {
     };
 
     fn run(&mut self, target: u32) {
-        while self.timer.run(target) {
-            if self.len.counter > 0 && self.linear > 0 {
-                self.pos = (self.pos + 1) & 0x1F;
-                self.out = TRIANGLE[usize::from(self.pos)];
-            }
+        let fires = self.timer.fires(target);
+        if fires != 0 && self.len.counter > 0 && self.linear > 0 {
+            // 32 passos: só importam os disparos módulo 32
+            self.pos = self.pos.wrapping_add(fires as u8) & 0x1F;
+            self.out = TRIANGLE[usize::from(self.pos)];
         }
     }
     fn tick_linear(&mut self) {
@@ -708,6 +729,23 @@ impl Triangle {
     }
 }
 
+/// `steps` passos do registrador de deslocamento de 15 bits do ruído: a cada passo entra por
+/// cima o XOR do bit 0 com o bit 1 (ou com o bit 6, no modo curto). Os bits que entram nos
+/// primeiros passos só dependem de bits que já estavam no registrador, então saem vários de uma
+/// vez: até 14 (ou 9 no modo curto). Antes de o jogo escolher um período o divisor dispara a
+/// cada ciclo, e passo a passo isso custava 30 mil voltas por quadro.
+fn lfsr_steps(shift: u16, short: bool, mut steps: u32) -> u16 {
+    let (other, most) = if short { (6, 9) } else { (1, 14) };
+    let mut s = u32::from(shift);
+    while steps != 0 {
+        let k = steps.min(most);
+        let incoming = (s ^ (s >> other)) & ((1 << k) - 1);
+        s = (s >> k) | (incoming << (15 - k));
+        steps -= k;
+    }
+    s as u16
+}
+
 #[derive(Default, Clone, Copy, Debug)]
 struct Noise {
     timer: Timer,
@@ -736,10 +774,9 @@ impl Noise {
         };
     }
     fn run(&mut self, target: u32) {
-        while self.timer.run(target) {
-            let other = if self.mode { 6 } else { 1 };
-            let feedback = (self.shift ^ (self.shift >> other)) & 1;
-            self.shift = (self.shift >> 1) | (feedback << 14);
+        let fires = self.timer.fires(target);
+        if fires != 0 {
+            self.shift = lfsr_steps(self.shift, self.mode, fires);
             self.update_output();
         }
     }
@@ -1389,6 +1426,29 @@ impl Apu {
 
 #[cfg(test)]
 mod tests {
+    /// Os passos em lote do ruído contra um passo de cada vez.
+    #[test]
+    fn lfsr_batch_matches_single_steps() {
+        let mut seed = 0x1234_5678u32;
+        for case in 0..4000u32 {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            let start = ((seed >> 8) & 0x7FFF) as u16;
+            let short = case & 1 != 0;
+            let steps = (seed >> 24) % 70;
+            let mut one = start;
+            for _ in 0..steps {
+                let other = if short { 6 } else { 1 };
+                let feedback = (one ^ (one >> other)) & 1;
+                one = (one >> 1) | (feedback << 14);
+            }
+            assert_eq!(
+                super::lfsr_steps(start, short, steps),
+                one,
+                "{start:04x}, {steps} passos"
+            );
+        }
+    }
+
     extern crate std;
     use super::{Dma, Dmc, Envelope, Length, Noise, Pulse, Timer, Triangle};
     use std::format;
