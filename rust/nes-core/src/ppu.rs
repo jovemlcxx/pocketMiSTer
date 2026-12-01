@@ -624,6 +624,14 @@ impl<'a> Ppu<'a> {
         (u16::from(self.ctrl & 0x10) << 8) | (u16::from(self.nt_byte) << 4) | (self.v >> 12)
     }
 
+    /// Um byte do DMA de sprites durante o vblank: só o que a escrita em $2004 faz na OAM. O
+    /// resto do que ela faz (barramento interno, previsão de eventos) não depende de quantas
+    /// vieram antes, e fica para a última escrita do DMA, que vai pelo caminho completo.
+    pub fn oam_dma_byte(&mut self, v: u8) {
+        self.oam[usize::from(self.oam_addr)] = v;
+        self.oam_addr = self.oam_addr.wrapping_add(1);
+    }
+
     /// A OAM foi escrita: o índice de sprites por linha tem que ser refeito.
     pub fn oam_changed(&mut self) {
         self.spr_rows_h = 0;
