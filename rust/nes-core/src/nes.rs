@@ -298,7 +298,12 @@ impl<'a, const R: bool> Board<'a, R> {
         if addr < 0x4000 {
             self.catch_up_at(7);
             self.ppu.write_reg(addr, v);
-            self.ppu_sync();
+            // Escrita na OAM durante o vblank (o DMA de sprites de todo quadro são 256): o
+            // próximo evento continua sendo o fim do vblank, qualquer que seja a OAM, e
+            // `sync_at` segue valendo. A previsão é refeita quando ele chegar.
+            if R || addr & 7 != 4 || !self.ppu.in_vblank() {
+                self.ppu_sync();
+            }
         } else if addr == 0x4014 {
             // DMA de sprites: o CPU para na próxima leitura
             self.dma.sprite = true;
