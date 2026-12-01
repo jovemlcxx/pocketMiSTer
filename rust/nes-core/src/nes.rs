@@ -468,6 +468,27 @@ impl<'a, const R: bool> Board<'a, R> {
 
         let (mut count, mut spr, mut value) = (0u16, 0u8, 0u8);
         while self.dma.dmc_running || self.dma.sprite {
+            let pairs = self.sprite_dma_batch(cpu, internal, count);
+            if pairs != 0 {
+                let page = usize::from(self.dma.sprite_page) << 8;
+                for _ in 0..pairs {
+                    let a = page | usize::from(spr);
+                    value = if a >= 0x8000 {
+                        self.prg_page[(a >> 11) & 15][a & 0x7FF]
+                    } else {
+                        self.ram[a & 0x7FF]
+                    };
+                    self.ppu.oam_dma_byte(value);
+                    spr = spr.wrapping_add(1);
+                }
+                // como depois da última escrita do lote
+                prev = (page | usize::from(spr.wrapping_sub(1))) as u16;
+                self.open_bus = value;
+                count += pairs * 2;
+                cpu.cycles = cpu.cycles.wrapping_add(u32::from(pairs) * 2);
+                self.master = self.master.wrapping_add(u32::from(pairs) * 24);
+                continue;
+            }
             if cpu.cycles & 1 == 0 {
                 if self.dma.dmc_running && !self.dma.need_halt && !self.dma.need_dummy_read {
                     // DMC pronto para ler (parada e leitura fantasma já feitas)
@@ -560,14 +581,25 @@ impl<const R: bool> Board<'_, R> {
     ///   linhas só mudam em ciclo completo, e o CPU avisa quando mexe no I.
     fn plan(&mut self, cpu: &mut Cpu) {
         let done = cpu.cycles;
-        let quiet = !(cpu.need_nmi || cpu.prev_need_nmi || cpu.run_irq || cpu.prev_run_irq)
-            && cpu.nmi_level == self.ppu.nmi_out
-            && (!cpu.irq_line || cpu.i);
-        if R || !quiet || self.dma.need_halt {
+        cpu.due = if R || !self.quiet(cpu) || self.dma.need_halt {
             // o próximo ciclo também é completo
-            cpu.due = done;
-            return;
-        }
+            done
+        } else {
+            self.next_event(done)
+        };
+    }
+
+    /// As interrupções estão quietas: [`Cpu::end_cycle`] deixaria tudo como está.
+    #[inline(always)]
+    fn quiet(&self, cpu: &Cpu) -> bool {
+        !(cpu.need_nmi || cpu.prev_need_nmi || cpu.run_irq || cpu.prev_run_irq)
+            && cpu.nmi_level == self.ppu.nmi_out
+            && (!cpu.irq_line || cpu.i)
+    }
+
+    /// O primeiro ciclo, com `done` já feitos e o relógio-mestre em dia, em que a APU, a PPU ou
+    /// o mapper têm algo a fazer.
+    fn next_event(&self, done: u32) -> u32 {
         // o 1º fim de ciclo com o relógio-mestre em `sync_at` ou depois (12 ticks por ciclo)
         let ahead = if self.sync_at > self.master {
             (self.sync_at - self.master).div_ceil(12)
@@ -581,7 +613,41 @@ impl<const R: bool> Board<'_, R> {
         if (self.apu_next.wrapping_sub(due) as i32) < 0 {
             due = self.apu_next;
         }
-        cpu.due = due;
+        due
+    }
+
+    /// Quantos pares de leitura e escrita do DMA de sprites podem sair de uma vez a partir de
+    /// agora (0 = nenhum). É o caso de todo quadro: o jogo copia os sprites no vblank, da RAM,
+    /// com o DMC parado. Aí cada par só passa um byte para a OAM e conta dois ciclos: a PPU não
+    /// desenha nada no vblank, e até o próximo evento nem APU, nem mapper, nem as interrupções
+    /// mudam. O último par fica de fora e vai pelo caminho completo, que deixa a PPU e a
+    /// previsão de eventos em dia.
+    fn sprite_dma_batch(&mut self, cpu: &Cpu, internal: bool, count: u16) -> u16 {
+        let d = &self.dma;
+        let page = d.sprite_page;
+        if R || internal
+            || !d.sprite
+            || d.dmc_running
+            || d.abort_dmc
+            || d.need_halt
+            || d.need_dummy_read
+            || count & 1 != 0
+            || cpu.cycles & 1 != 0
+            || (0x20..0x80).contains(&page)
+            || !self.quiet(cpu)
+        {
+            return 0;
+        }
+        let pairs = (0x200 - count) / 2 - 1;
+        if pairs == 0 {
+            return 0;
+        }
+        self.ppu_catch_up();
+        let end = cpu.cycles.wrapping_add(u32::from(pairs) * 2);
+        if !self.ppu.in_vblank() || (end.wrapping_sub(self.next_event(cpu.cycles)) as i32) >= 0 {
+            return 0;
+        }
+        pairs
     }
 }
 
