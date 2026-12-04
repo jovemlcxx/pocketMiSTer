@@ -6,7 +6,7 @@
 //! Medidas: as do es-theme-misterfpga-fcamod em 640x480, divididas por 2 (a tela é 320x240,
 //! dobrada para 640x480 na TV).
 
-use crate::background::Background;
+use crate::background::Wallpaper;
 use crate::canvas::{BUTTON_SIZE, Button, Canvas, WIDTH, button_width};
 use crate::catalog::{self, Item, Kind, System, Warning};
 use crate::lang::Texts;
@@ -66,7 +66,7 @@ fn uppercase<'b>(s: &str, buf: &'b mut [u8; 64]) -> &'b str {
 /// Moldura comum: papel de parede (ou o que já está na tela), cabeçalho, coluna e painel.
 fn frame(
     t: &mut Canvas,
-    background: Option<&Background>,
+    background: Option<&dyn Wallpaper>,
     title: &str,
     right: &str,
     side: &str,
@@ -161,7 +161,7 @@ pub enum Home<'a> {
 /// Tela inicial: sistemas e entradas fixas (Favoritos, Recentes, Ajustes), com a seleção no meio.
 pub fn home(
     t: &mut Canvas,
-    background: &Background,
+    background: &dyn Wallpaper,
     items: &[Home],
     sel: usize,
     version: &str,
@@ -254,7 +254,7 @@ pub struct Folder<'a> {
 /// Lista de jogos de um sistema ou de uma subpasta.
 pub fn games(
     t: &mut Canvas,
-    background: &Background,
+    background: &dyn Wallpaper,
     p: &Folder,
     favorite: impl Fn(&Item) -> bool,
     tx: &Texts,
@@ -279,13 +279,16 @@ pub fn games(
     );
     if p.items.is_empty() {
         t.text(LIST_X + 8, BODY_Y + 8, tx.no_games, TEXT_DIM);
+        // onde pôr as ROMs só serve na pasta do sistema (não nos favoritos ou numa subpasta)
         let mut b = [0u8; 48];
-        t.text(
-            LIST_X + 8,
-            BODY_Y + 24,
-            join(&mut b, &[tx.copy_to, system.folder(), "/"]),
-            TEXT_DIM,
-        );
+        if p.subfolder.is_none() {
+            t.text(
+                LIST_X + 8,
+                BODY_Y + 24,
+                join(&mut b, &[tx.copy_to, system.folder(), "/"]),
+                TEXT_DIM,
+            );
+        }
         legend(t, &[(&[Button::B], tx.back)]);
         return;
     }
@@ -361,7 +364,9 @@ fn join<'b>(buf: &'b mut [u8], partes: &[&str]) -> &'b str {
     core::str::from_utf8(&buf[..end]).unwrap_or("")
 }
 
-fn warning_text<'b>(system: System, a: Warning, tx: &Texts, buf: &'b mut [u8; 48]) -> &'b str {
+/// Por que o jogo não abre ("mapper 5 ainda nao suportado"): na legenda da lista e no aviso de
+/// quem tentou abrir.
+pub fn warning_text<'b>(system: System, a: Warning, tx: &Texts, buf: &'b mut [u8; 48]) -> &'b str {
     match a {
         Warning::Mapper(m) => {
             let mut num = [0u8; 5];
@@ -394,11 +399,29 @@ pub fn game_menu(t: &mut Canvas, game: &str, options: &[(&str, &str)], sel: usiz
     legend(t, &[(&[Button::A], tx.ok), (&[Button::B], tx.back_to_game)]);
 }
 
+/// Aviso na moldura das telas: o título no cabeçalho e as linhas no painel (lendo o cartão,
+/// abrindo um jogo, jogo que não abriu). Legenda vazia enquanto não há o que apertar.
+pub fn message(
+    t: &mut Canvas,
+    background: &dyn Wallpaper,
+    title: &str,
+    side: &str,
+    lines: &[&str],
+    items: &[LegendItem],
+) {
+    frame(t, Some(background), title, "", side, "");
+    for (i, l) in lines.iter().enumerate().take(ROWS - 1) {
+        let y = BODY_Y + (i + 1) * ROW_H + 2;
+        t.text_clipped(LIST_X + 4, y, l, (LIST_W - 8) / 8, TEXT);
+    }
+    legend(t, items);
+}
+
 /// Ajustes: cada linha é (rótulo, valor); esquerda e direita trocam o valor e a tela já mostra o
 /// resultado (as cores e o fundo aplicados).
 pub fn settings(
     t: &mut Canvas,
-    background: &Background,
+    background: &dyn Wallpaper,
     items: &[(&str, &str)],
     sel: usize,
     tx: &Texts,

@@ -240,7 +240,7 @@ pub fn simulate(args: &[String]) -> Result<bool, String> {
             Home::Fixed(tx.settings),
         ]);
         let mut t = Box::<Canvas>::default();
-        screens::home(&mut t, &background, &home, 0, "alfa 0.1", tx);
+        screens::home(&mut t, &*background, &home, 0, "alfa 0.1", tx);
         rendered.push(("1-home", t));
 
         // 2. lista da raiz do NES, com o 3º item marcado
@@ -253,7 +253,7 @@ pub fn simulate(args: &[String]) -> Result<bool, String> {
             sel,
             strip_tags: true,
         };
-        screens::games(&mut t, &background, &folder, fav, tx);
+        screens::games(&mut t, &*background, &folder, fav, tx);
         rendered.push(("2-games-nes", t));
 
         // 3. subpasta Homebrew
@@ -265,7 +265,7 @@ pub fn simulate(args: &[String]) -> Result<bool, String> {
             sel: 1,
             strip_tags: true,
         };
-        screens::games(&mut t, &background, &folder, |_| false, tx);
+        screens::games(&mut t, &*background, &folder, |_| false, tx);
         rendered.push(("3-games-homebrew", t));
 
         // 4 e 5. o jogo, com e sem o menu do jogo por cima
@@ -401,7 +401,7 @@ fn options(out_dir: &Path, sd: &Path, list: &[Item]) -> Result<(), String> {
             sel,
             strip_tags: true,
         };
-        screens::games(&mut t, &default_bg, &folder, fav, tx);
+        screens::games(&mut t, &*default_bg, &folder, fav, tx);
         // o nome do esquema no canto, para a prancha
         // branco da paleta do NES: lê em qualquer fundo
         t.text(28, 14, e.name_pt, 0x30);
@@ -460,7 +460,7 @@ fn options(out_dir: &Path, sd: &Path, list: &[Item]) -> Result<(), String> {
         (tx.lang, tx.lang_name),
         (tx.video_mode, "640x480 4:3"),
     ];
-    screens::settings(&mut t, &default_bg, &items, 1, tx);
+    screens::settings(&mut t, &*default_bg, &items, 1, tx);
     compose(&t, mode)
         .save(out_dir.join("settings.png"))
         .map_err(|e| e.to_string())?;

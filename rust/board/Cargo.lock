@@ -389,7 +389,6 @@ dependencies = [
  "cortex-m-rt",
  "embedded-hal 1.0.0",
  "embedded-sdmmc",
- "font8x8",
  "interface",
  "nes-core",
  "panic-halt",

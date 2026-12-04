@@ -4,8 +4,8 @@
 //!
 //! Os jogos vêm de `nes/` (`docs/frontend-and-sd.md`) e, por comodidade, da raiz do cartão.
 //!
-//! shortcut: lista só os primeiros `MAX_GAMES` jogos, na ordem do cartão e sem subpastas; o
-//! catálogo ordenado com índice em cache entra com o frontend (item 12 do mapa).
+//! shortcut: lista só os primeiros `MAX_GAMES` jogos e sem subpastas (o frontend ordena); as
+//! subpastas e o índice em cache vêm depois (item 12 do mapa).
 
 use crate::serial::log;
 use core::convert::Infallible;
@@ -26,8 +26,8 @@ const PIN_CS: usize = 43;
 /// o CS no banco alto do SIO (GPIO 32-47)
 const CS_BIT: u32 = 1 << (PIN_CS - 32);
 
-pub const MAX_GAMES: usize = 64;
-/// o menu mostra 30 colunas; o resto do nome não é guardado
+pub const MAX_GAMES: usize = interface::menu::MAX_GAMES;
+/// a lista mostra uns 23 caracteres, já sem as etiquetas; o resto do nome não é guardado
 pub const NAME_LEN: usize = 40;
 
 /// Tira o SPI1 do reset. Chamar antes do núcleo 1 ligar: ele mexe no mesmo registrador.
