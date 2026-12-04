@@ -6,6 +6,9 @@
 /// (`cpu.cycles`) e no fim dele chama [`Cpu::end_cycle`] com o nível da linha NMI. O barramento
 /// pode pular essa chamada nos ciclos em que ela não mudaria nada (ver [`Cpu::due`]).
 pub trait Bus {
+    /// O barramento mantém [`Cpu::due`] e chama [`Cpu::stir`]. Só então o CPU conta de uma vez
+    /// as voltas de um laço de espera (ver `Cpu::idle`).
+    const IDLE: bool = false;
     fn read(&mut self, cpu: &mut Cpu, addr: u16) -> u8;
     fn write(&mut self, cpu: &mut Cpu, addr: u16, v: u8);
 }
@@ -41,6 +44,14 @@ pub struct Cpu {
     /// amostrar as interrupções, porque nada mudaria (ver `Board::plan`). O CPU o traz para
     /// agora quando mexe no I, que entra na amostragem.
     pub due: u32,
+    /// Laço de espera (ver `Cpu::idle`). Nos 16 bits de baixo, o destino do último desvio para
+    /// trás; acima deles, o que já se sabe dele: 0 = visto uma vez, 1 = registradores guardados,
+    /// 2 = não é espera. Todos os bits ligados quando o barramento avisa ([`Cpu::stir`]).
+    idle_key: u32,
+    /// Os registradores e o ciclo da passada anterior pelo destino.
+    idle_regs: u32,
+    idle_flags: u32,
+    idle_at: u32,
 }
 
 impl Cpu {
@@ -67,6 +78,10 @@ impl Cpu {
         prev_run_irq: false,
         cycles: 0,
         due: 0,
+        idle_key: 0,
+        idle_regs: 0,
+        idle_flags: 0,
+        idle_at: 0,
     };
 
     /// Fim de ciclo: amostra as linhas de interrupção. `nmi` é o nível atual da linha NMI.
@@ -107,6 +122,64 @@ impl Cpu {
     fn set_i(&mut self, i: bool) {
         self.i = i;
         self.due = self.cycles;
+    }
+
+    /// Desvio para trás até `t`: procura o laço de espera. Se o programa voltou ao mesmo ponto
+    /// com os mesmos registradores, sem escrever na memória e sem nenhum ciclo completo do
+    /// barramento no meio (só leu RAM e ROM), a volta seguinte vai ser idêntica a esta, e a
+    /// outra também, até alguma coisa de fora mudar. É o jogo esperando o NMI mexer numa
+    /// variável. As voltas que cabem antes de `due` são então contadas de uma vez: só o contador
+    /// de ciclos anda, que é a única coisa que elas mudariam.
+    ///
+    /// Aqui fica só o que todo desvio para trás paga: uma conta e, com outro destino ou com o
+    /// aviso do barramento, uma escrita.
+    #[inline(always)]
+    fn idle(&mut self, t: u16) {
+        let t = u32::from(t);
+        let state = self.idle_key ^ t;
+        if state & !0x3_0000 != 0 {
+            self.idle_key = t;
+        } else if state != 0x2_0000 {
+            self.idle_again(t, state);
+        }
+    }
+
+    /// De novo no mesmo destino sem nada no meio. Na segunda passada (`state` 0) guarda os
+    /// registradores; da terceira em diante compara e, se a volta foi idêntica, conta as que
+    /// cabem antes de `due`.
+    #[inline(never)]
+    fn idle_again(&mut self, t: u32, state: u32) {
+        let regs = u32::from_le_bytes([self.a, self.x, self.y, self.s]);
+        let flags = u32::from_le_bytes([
+            self.c,
+            self.z_res,
+            self.n_res,
+            u8::from(self.v) | u8::from(self.i) << 1 | u8::from(self.d) << 2,
+        ]);
+        if state != 0 {
+            if regs != self.idle_regs || flags != self.idle_flags {
+                // os registradores andam (um laço de contagem): não é espera
+                self.idle_key = t | 0x2_0000;
+                return;
+            }
+            let period = self.cycles.wrapping_sub(self.idle_at);
+            let room = self.due.wrapping_sub(self.cycles) as i32;
+            if period != 0 && room > period as i32 {
+                let turns = (room as u32 - 1) / period;
+                self.cycles = self.cycles.wrapping_add(turns * period);
+            }
+        }
+        self.idle_key = t | 0x1_0000;
+        self.idle_regs = regs;
+        self.idle_flags = flags;
+        self.idle_at = self.cycles;
+    }
+
+    /// Do barramento: houve escrita na memória ou um ciclo completo, e o laço que estava em
+    /// observação deixa de valer.
+    #[inline(always)]
+    pub fn stir(&mut self) {
+        self.idle_key = u32::MAX;
     }
 
     /// Reset: 5 ciclos antes do vetor, depois o vetor em $FFFC.
@@ -275,6 +348,9 @@ impl Cpu {
         let t = self.pc.wrapping_add(off as u16);
         if (t ^ self.pc) & 0xFF00 != 0 {
             self.rd(b, (self.pc & 0xFF00) | (t & 0x00FF));
+        }
+        if B::IDLE && off < 0 {
+            self.idle(t);
         }
         self.pc = t;
     }
@@ -751,7 +827,13 @@ impl Cpu {
             0xB0 => s.branch(b, s.c != 0),
             0xD0 => s.branch(b, s.z_res != 0),
             0xF0 => s.branch(b, s.z_res == 0),
-            0x4C => s.pc = s.am_abs(b),
+            0x4C => {
+                let t = s.am_abs(b);
+                if B::IDLE && t < s.pc {
+                    s.idle(t);
+                }
+                s.pc = t;
+            }
             0x6C => {
                 let p = s.am_abs(b);
                 let lo = u16::from(s.rd(b, p));

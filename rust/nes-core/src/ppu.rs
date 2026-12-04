@@ -625,8 +625,9 @@ impl<'a> Ppu<'a> {
     }
 
     /// Um byte do DMA de sprites durante o vblank: só o que a escrita em $2004 faz na OAM. O
-    /// resto do que ela faz (barramento interno, previsão de eventos) não depende de quantas
-    /// vieram antes, e fica para a última escrita do DMA, que vai pelo caminho completo.
+    /// resto do que ela faz não depende de quantas vieram antes: o índice de sprites e a
+    /// previsão de eventos ficam para o fim do lote (quem chama), e o barramento interno para a
+    /// última escrita do DMA, que vai pelo caminho completo.
     pub fn oam_dma_byte(&mut self, v: u8) {
         self.oam[usize::from(self.oam_addr)] = v;
         self.oam_addr = self.oam_addr.wrapping_add(1);

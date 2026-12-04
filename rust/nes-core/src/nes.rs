@@ -482,6 +482,8 @@ impl<'a, const R: bool> Board<'a, R> {
                     spr = spr.wrapping_add(1);
                 }
                 // como depois da última escrita do lote
+                self.ppu.oam_changed();
+                self.ppu.event_valid = false;
                 prev = (page | usize::from(spr.wrapping_sub(1))) as u16;
                 self.open_bus = value;
                 count += pairs * 2;
@@ -542,6 +544,7 @@ impl<const R: bool> Board<'_, R> {
     /// interrupções.
     #[inline(never)]
     fn read_cycle(&mut self, cpu: &mut Cpu, addr: u16) -> u8 {
+        cpu.stir();
         self.sync_master(cpu.cycles);
         if self.dma.need_halt {
             self.process_pending_dma(cpu, addr);
@@ -556,6 +559,7 @@ impl<const R: bool> Board<'_, R> {
     /// Um ciclo de escrita com todas as conferências.
     #[inline(never)]
     fn write_cycle(&mut self, cpu: &mut Cpu, addr: u16, v: u8) {
+        cpu.stir();
         self.sync_master(cpu.cycles);
         self.start_cycle(cpu);
         self.open_bus = v;
@@ -620,8 +624,10 @@ impl<const R: bool> Board<'_, R> {
     /// agora (0 = nenhum). É o caso de todo quadro: o jogo copia os sprites no vblank, da RAM,
     /// com o DMC parado. Aí cada par só passa um byte para a OAM e conta dois ciclos: a PPU não
     /// desenha nada no vblank, e até o próximo evento nem APU, nem mapper, nem as interrupções
-    /// mudam. O último par fica de fora e vai pelo caminho completo, que deixa a PPU e a
-    /// previsão de eventos em dia.
+    /// mudam. O lote para antes desse evento: o ciclo dele vai pelo caminho completo e depois
+    /// vem outro lote (com o DMC tocando ou a IRQ do mapper ligada há eventos no meio do DMA).
+    /// O último par também fica de fora: é a escrita dele que deixa o barramento interno da PPU
+    /// como estaria.
     fn sprite_dma_batch(&mut self, cpu: &Cpu, internal: bool, count: u16) -> u16 {
         let d = &self.dma;
         let page = d.sprite_page;
@@ -638,20 +644,24 @@ impl<const R: bool> Board<'_, R> {
         {
             return 0;
         }
-        let pairs = (0x200 - count) / 2 - 1;
-        if pairs == 0 {
+        // só cabem os pares que terminam antes do ciclo do evento
+        let left = i32::from((0x200 - count) / 2) - 1;
+        let room = self.next_event(cpu.cycles).wrapping_sub(cpu.cycles) as i32;
+        let pairs = left.min((room - 1) / 2);
+        if pairs <= 0 {
             return 0;
         }
         self.ppu_catch_up();
-        let end = cpu.cycles.wrapping_add(u32::from(pairs) * 2);
-        if !self.ppu.in_vblank() || (end.wrapping_sub(self.next_event(cpu.cycles)) as i32) >= 0 {
+        if !self.ppu.in_vblank() {
             return 0;
         }
-        pairs
+        pairs as u16
     }
 }
 
 impl<const R: bool> Bus for Board<'_, R> {
+    /// A referência faz todo ciclo completo: não teria volta nenhuma para contar.
+    const IDLE: bool = !R;
     #[inline(always)]
     fn read(&mut self, cpu: &mut Cpu, addr: u16) -> u8 {
         let c = cpu.cycles.wrapping_add(1);
@@ -678,6 +688,7 @@ impl<const R: bool> Bus for Board<'_, R> {
             self.open_bus = v;
             self.ram[usize::from(addr & 0x7FF)] = v;
             cpu.cycles = c;
+            cpu.stir();
             return;
         }
         self.write_cycle(cpu, addr, v);
