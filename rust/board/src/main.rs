@@ -33,6 +33,7 @@ use interface::canvas::{Button, Canvas, HEIGHT, Overscan, WIDTH};
 use interface::catalog::{self, Item, Kind, System, Warning};
 use interface::menu::{GameAction, GameMenu, Menu};
 use interface::screens;
+use interface::video::Monitor;
 use nes_core::Nes;
 use nes_core::nes::LoadError;
 use panic_halt as _;
@@ -273,6 +274,10 @@ fn main() -> ! {
     let canvas = unsafe { &mut *addr_of_mut!(CANVAS) };
     canvas.palette = interface::theme::default_palette();
     let mut ui = Menu::default();
+    // shortcut: o monitor do usuário é ultrawide e os ajustes ainda não ficam gravados no cartão;
+    // quando ficarem, o padrão volta a ser o do `Menu`.
+    ui.monitor = Monitor::Ultrawide;
+    video::set_monitor(ui.monitor);
     let tx = ui.lang.texts();
     screens::message(
         canvas,
@@ -352,6 +357,13 @@ fn main() -> ! {
             Some(card) if on_card > 0 => {
                 if psram_len == 0 {
                     notice(canvas, &ui, title, &[tx.no_psram], &mut pad1, &mut timer);
+                    continue;
+                }
+                // a cópia para o cartão não terminou (cartão tirado antes de o PC gravar tudo):
+                // o arquivo existe, com tamanho 0 e sem dados
+                if games[i].size == 0 {
+                    log!("sd: {} esta vazio no cartao", names[i]);
+                    notice(canvas, &ui, title, &[tx.empty_file], &mut pad1, &mut timer);
                     continue;
                 }
                 screens::message(canvas, &ui.style, title, tx.games, &[tx.opening], &[]);
@@ -449,6 +461,7 @@ fn choose(
         if let Some(k) = ui.input(read_pad1(pad, timer), list) {
             return k;
         }
+        video::set_monitor(ui.monitor);
         ui.draw(canvas, list, VERSION);
         show(canvas);
     }

@@ -12,6 +12,7 @@ use crate::catalog::{Item, Kind, ListPos, System};
 use crate::lang::{Language, Texts};
 use crate::screens::{self, Folder, Home};
 use crate::theme::{self, SCHEMES};
+use crate::video::Monitor;
 
 /// Botões no formato do controle do SNES, como os controles da placa entregam (1 = apertado).
 pub mod button {
@@ -39,7 +40,7 @@ const RECENT: usize = 10;
 const PAGE: usize = 11;
 /// os sistemas, depois Favoritos, Recentes e Ajustes
 const HOME_ITEMS: usize = System::ALL.len() + 3;
-/// cores, fundo, idioma e vídeo
+/// cores, fundo, idioma e monitor
 const SETTINGS_ITEMS: usize = 4;
 
 /// Segurar um direcional repete: depois de 20 quadros, um passo a cada 6.
@@ -103,6 +104,8 @@ pub struct Menu {
     /// esquema de cores, posição em `theme::SCHEMES`
     pub scheme: usize,
     pub style: Style,
+    /// formato do monitor: quem mostra a tela aperta a imagem para ela ficar 4:3 nele
+    pub monitor: Monitor,
     screen: Screen,
     /// para onde o B volta dos ajustes
     back: Screen,
@@ -122,6 +125,7 @@ impl Default for Menu {
             lang: Language::default(),
             scheme: 0,
             style: Style::Landscape,
+            monitor: Monitor::Standard,
             screen: Screen::Home,
             back: Screen::Home,
             home: 0,
@@ -286,8 +290,13 @@ impl Menu {
                     Language::En => Language::PtBr,
                 }
             }
-            // vídeo: por enquanto só 640x480
-            _ => {}
+            _ => {
+                let k = Monitor::ALL
+                    .iter()
+                    .position(|&m| m == self.monitor)
+                    .unwrap_or(0);
+                self.monitor = Monitor::ALL[next(k, Monitor::ALL.len())];
+            }
         }
     }
 
@@ -324,6 +333,7 @@ impl Menu {
                     subfolder,
                     items: list.items(),
                     sel: self.lists[v as usize].sel.min(list.len.saturating_sub(1)),
+                    top: self.lists[v as usize].top,
                     strip_tags: true,
                 };
                 let favorite = |i: &Item| self.is_favorite(games, i);
@@ -340,7 +350,7 @@ impl Menu {
                     (tx.colors, scheme_name),
                     (tx.background, style_name),
                     (tx.lang, tx.lang_name),
-                    (tx.video_mode, "640x480 4:3"),
+                    (tx.monitor, self.monitor.name()),
                 ];
                 screens::settings(t, &self.style, &items, self.setting, tx);
             }
@@ -524,6 +534,37 @@ mod tests {
         }
         // 1 passo ao apertar e repetições nos quadros 25, 31 e 37
         assert_eq!(m.lists[0].sel, 4);
+    }
+
+    #[test]
+    fn cursor_walks_and_list_scrolls_past_the_edge() {
+        const MANY: [&str; 14] = [
+            "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n",
+        ];
+        let games = MANY.map(game);
+        let mut m = Menu::default();
+        tap(&mut m, &games, &[A]);
+        // a seleção desce pela página parada...
+        tap(&mut m, &games, &[DOWN; 10]);
+        assert_eq!(m.lists[0], ListPos { sel: 10, top: 0 });
+        // ...e a lista só rola quando ela passa da última linha
+        tap(&mut m, &games, &[DOWN]);
+        assert_eq!(m.lists[0], ListPos { sel: 11, top: 1 });
+        tap(&mut m, &games, &[UP]);
+        assert_eq!(m.lists[0], ListPos { sel: 10, top: 1 });
+    }
+
+    #[test]
+    fn monitor_setting_cycles() {
+        let games = NAMES.map(game);
+        let mut m = Menu::default();
+        // nos ajustes, para cima dá a volta até o último item, o monitor
+        tap(&mut m, &games, &[SELECT, UP, RIGHT]);
+        assert_eq!(m.monitor, Monitor::Wide);
+        tap(&mut m, &games, &[RIGHT, RIGHT]);
+        assert_eq!(m.monitor, Monitor::Standard);
+        tap(&mut m, &games, &[LEFT]);
+        assert_eq!(m.monitor, Monitor::Ultrawide);
     }
 
     #[test]

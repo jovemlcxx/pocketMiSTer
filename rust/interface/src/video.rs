@@ -138,9 +138,56 @@ pub fn frame(m: &Mode) -> Frame {
     }
 }
 
+/// Formato do monitor que recebe o 640x480. Muitos monitores largos esticam essa imagem para a
+/// largura toda; para o aplicativo continuar 4:3 na tela, ele sai apertado na horizontal, no meio
+/// da linha e com faixas pretas dos lados, e o monitor o estica de volta.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Monitor {
+    /// 4:3, ou um monitor que já mantém o 4:3: o aplicativo ocupa a linha inteira
+    Standard,
+    /// 16:9
+    Wide,
+    /// 21:9 (ultrawide)
+    Ultrawide,
+}
+
+impl Monitor {
+    pub const ALL: [Monitor; 3] = [Monitor::Standard, Monitor::Wide, Monitor::Ultrawide];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Monitor::Standard => "4:3",
+            Monitor::Wide => "16:9",
+            Monitor::Ultrawide => "21:9",
+        }
+    }
+
+    /// Pontos de uma linha de `h_active` que o aplicativo ocupa: a largura 4:3 dividida pela
+    /// proporção do monitor (16:9 dá 3/4 da linha; 21:9, que é 64:27, dá 9/16).
+    pub fn width(self, h_active: usize) -> usize {
+        match self {
+            Monitor::Standard => h_active,
+            Monitor::Wide => h_active * 3 / 4,
+            Monitor::Ultrawide => h_active * 9 / 16,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stretched_back_to_4x3() {
+        // largura / 640 x proporção do monitor = 4/3
+        for (m, num, den) in [
+            (Monitor::Standard, 4, 3),
+            (Monitor::Wide, 16, 9),
+            (Monitor::Ultrawide, 64, 27),
+        ] {
+            assert_eq!(m.width(640) * num * 3, 640 * den * 4, "{}", m.name());
+        }
+    }
 
     #[test]
     fn sixty_hz_and_clock() {

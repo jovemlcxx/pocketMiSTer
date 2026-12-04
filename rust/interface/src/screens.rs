@@ -24,8 +24,6 @@ const BODY_H: usize = ROWS * ROW_H;
 const LIST_X: usize = X + COLUMN_W;
 const LIST_W: usize = PANEL_W - COLUMN_W;
 const LEGEND_Y: usize = 212;
-/// linha da seleção (a 6ª), como no carrossel do tema
-const CENTER: usize = 5;
 /// caracteres que cabem num item da lista (margem de 4 pixels de cada lado e 6 colunas à direita)
 const NAME_MAX: usize = (LIST_W - 8) / 8 - 6;
 /// espaço entre o botão e a ação, e entre um item da legenda e o seguinte
@@ -120,11 +118,6 @@ fn legend_strip(t: &mut Canvas) {
     t.rect(X - 4, LEGEND_Y - 5, PANEL_W + 8, 18, PANEL);
 }
 
-/// Primeiro item visível para deixar a seleção na linha do meio sempre que der.
-fn top(sel: usize, total: usize) -> usize {
-    sel.saturating_sub(CENTER).min(total.saturating_sub(ROWS))
-}
-
 /// Uma linha da lista: barra rosa e texto vinho se marcada; texto nas cores dadas senão.
 fn row(
     t: &mut Canvas,
@@ -158,7 +151,8 @@ pub enum Home<'a> {
     Fixed(&'a str),
 }
 
-/// Tela inicial: sistemas e entradas fixas (Favoritos, Recentes, Ajustes), com a seleção no meio.
+/// Tela inicial: sistemas e entradas fixas (Favoritos, Recentes, Ajustes); a seleção anda pela
+/// lista, como no menu do MiSTer.
 pub fn home(
     t: &mut Canvas,
     background: &dyn Wallpaper,
@@ -183,14 +177,10 @@ pub fn home(
         tx.systems,
         version,
     );
-    // carrossel: a seleção fica na linha do meio e os outros itens em volta
-    for r in 0..ROWS {
-        let Some(k) = (sel + r).checked_sub(CENTER).filter(|&k| k < items.len()) else {
-            continue;
-        };
+    for (k, item) in items.iter().enumerate().take(ROWS) {
         let mut b = [0u8; 24];
         let mut nb = [0u8; 64];
-        match &items[k] {
+        match item {
             Home::System { system, games } => {
                 let active = system.has_core() && games.is_some_and(|n| n > 0);
                 let dir = match (system.has_core(), games) {
@@ -201,7 +191,7 @@ pub fn home(
                 let name = uppercase(system.name(), &mut nb);
                 row(
                     t,
-                    r,
+                    k,
                     k == sel,
                     name,
                     if active { TEXT } else { TEXT_DIM },
@@ -209,7 +199,7 @@ pub fn home(
                     TEXT_DIM,
                 );
             }
-            Home::Fixed(name) => row(t, r, k == sel, uppercase(name, &mut nb), TEXT, "", TEXT_DIM),
+            Home::Fixed(name) => row(t, k, k == sel, uppercase(name, &mut nb), TEXT, "", TEXT_DIM),
         }
     }
     legend(
@@ -248,6 +238,8 @@ pub struct Folder<'a> {
     pub subfolder: Option<&'a str>,
     pub items: &'a [Item<'a>],
     pub sel: usize,
+    /// primeira linha visível (`ListPos::top`): a lista só rola quando a seleção passa da borda
+    pub top: usize,
     pub strip_tags: bool,
 }
 
@@ -292,7 +284,11 @@ pub fn games(
         legend(t, &[(&[Button::B], tx.back)]);
         return;
     }
-    let top = top(p.sel, p.items.len());
+    // a de quem chama, puxada só o bastante para a seleção aparecer
+    let top = p
+        .top
+        .clamp((p.sel + 1).saturating_sub(ROWS), p.sel)
+        .min(p.items.len().saturating_sub(ROWS));
     let mut buf = [0u8; 8];
     for (r, item) in p.items.iter().skip(top).take(ROWS).enumerate() {
         let k = top + r;
@@ -466,14 +462,5 @@ mod tests {
                 assert!(legend_width(l) <= PANEL_W, "{} px", X + legend_width(l));
             }
         }
-    }
-
-    #[test]
-    fn selection_in_middle() {
-        assert_eq!(top(0, 50), 0);
-        assert_eq!(top(5, 50), 0);
-        assert_eq!(top(6, 50), 1);
-        assert_eq!(top(49, 50), 39);
-        assert_eq!(top(3, 4), 0);
     }
 }

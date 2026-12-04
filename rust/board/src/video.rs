@@ -9,6 +9,8 @@
 //!   tabela.
 //! - A tela é a do frontend (`interface::canvas`): 320x240 índices numa paleta de 256 cores, que
 //!   sai dobrada (640x480). No jogo, a imagem do NES (256x240) fica no meio dela, preto dos lados.
+//! - Monitor que estica o 640x480 para a largura toda (16:9, 21:9): a tela sai apertada no meio
+//!   da linha, com faixas pretas dos lados, e o monitor a devolve a 4:3 ([`set_monitor`]).
 //! - Por pista, dois canais de DMA se revezam linha a linha (um encadeia no outro); quando um
 //!   termina, a interrupção aponta-o para a linha depois da seguinte. Uma linha inteira de folga.
 //! - O núcleo 1 codifica cada linha da tela num de dois buffers, duas linhas de saída à frente.
@@ -18,6 +20,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use interface::canvas::{Canvas, HEIGHT, WIDTH};
+use interface::video::Monitor;
 use nes_core::ppu::{H, W};
 use rp235x_hal::pac;
 use rp235x_hal::pac::interrupt;
@@ -63,6 +66,10 @@ static mut COLOR: [[u32; 3]; 256] = [[0; 3]; 256];
 /// As colunas da tela fora da imagem do NES têm o que um menu deixou: o jogo só copia a imagem
 /// dele, e apaga os lados uma vez. Só o núcleo 0 usa.
 static SIDES_DIRTY: AtomicBool = AtomicBool::new(true);
+
+/// Quantos pontos da linha de saída a tela ocupa (ver [`set_monitor`]); o núcleo 1 confere a cada
+/// quadro.
+static IMAGE_W: AtomicU32 = AtomicU32::new(H_ACTIVE as u32);
 
 /// linha de tela (contagem absoluta, sem voltar a zero) que está saindo agora
 static LINE: AtomicU32 = AtomicU32::new(0);
@@ -211,19 +218,70 @@ fn line_addr(abs: u32, lane: usize) -> u32 {
     }
 }
 
-/// Codifica a linha `row` da tela no buffer dela, cada ponto dobrado.
-fn encode_row(row: usize) {
+/// Onde a tela entra na linha de saída. Só o núcleo 1 usa.
+struct Layout {
+    /// o pedido em [`IMAGE_W`] de que saiu
+    width: u32,
+    /// pontos antes da imagem e onde ela acaba
+    x0: usize,
+    end: usize,
+    /// pontos de saída de cada coluna da tela: 2 no 4:3 cheio; 1 ou 2 quando ela sai apertada
+    rep: [u8; WIDTH],
+}
+
+impl Layout {
+    fn new(width: u32) -> Self {
+        let w = (width as usize).clamp(WIDTH, H_ACTIVE);
+        let mut rep = [0u8; WIDTH];
+        for (x, r) in rep.iter_mut().enumerate() {
+            *r = ((x + 1) * w / WIDTH - x * w / WIDTH) as u8;
+        }
+        let x0 = (H_ACTIVE - w) / 2;
+        Layout {
+            width,
+            x0,
+            end: x0 + w,
+            rep,
+        }
+    }
+}
+
+/// Pinta de preto, nos dois buffers de linha, o que fica fora da imagem.
+///
+/// # Safety
+/// Nenhum buffer de linha pode estar saindo: antes do vídeo ligar ou no apagamento vertical.
+unsafe fn clear_sides(layout: &Layout) {
+    let black = LEVEL[0];
+    // SAFETY: garantido por quem chama.
+    let lines = unsafe { &mut *core::ptr::addr_of_mut!(LINES) };
+    for lane in lines.iter_mut().flatten() {
+        lane[..layout.x0].fill(black);
+        lane[layout.end..H_ACTIVE].fill(black);
+    }
+}
+
+/// Codifica a linha `row` da tela no buffer dela, cada ponto repetido como `layout` manda.
+fn encode_row(row: usize, layout: &Layout) {
     // SAFETY: o buffer `row & 1` não está saindo agora (ver `run`), e DISPLAY e COLOR só são
     // escritos pelo núcleo 0 fora da janela em que o núcleo 1 lê.
     unsafe {
         let color = &*core::ptr::addr_of!(COLOR);
         let src = &(*core::ptr::addr_of!(DISPLAY))[row];
         let buf = &mut (*core::ptr::addr_of_mut!(LINES))[row & 1];
-        for (x, &c) in src.iter().enumerate() {
+        let mut j = layout.x0;
+        // sempre dois pontos, sem desvio no laço; com 1 o segundo é coberto pelo ponto seguinte
+        for (&c, &n) in src.iter().zip(&layout.rep) {
             let w = color[usize::from(c)];
             for lane in 0..3 {
-                buf[lane][2 * x] = w[lane];
-                buf[lane][2 * x + 1] = w[lane];
+                buf[lane][j] = w[lane];
+                buf[lane][j + 1] = w[lane];
+            }
+            j += usize::from(n);
+        }
+        // o segundo ponto da última coluna, se ela tem um só, caiu na faixa preta
+        if layout.end < H_ACTIVE {
+            for lane in buf.iter_mut() {
+                lane[layout.end] = LEVEL[0];
             }
         }
     }
@@ -376,8 +434,11 @@ fn frame_start(f: u32) -> u32 {
 /// Laço do núcleo 1: liga o vídeo e codifica as linhas da tela à frente da varredura.
 pub fn run() -> ! {
     build_tables();
+    let mut layout = Layout::new(IMAGE_W.load(Ordering::Relaxed));
+    // SAFETY: o vídeo ainda não ligou.
+    unsafe { clear_sides(&layout) };
     for row in 0..2 {
-        encode_row(row);
+        encode_row(row, &layout);
     }
     start();
     let mut f = 0u32;
@@ -390,15 +451,28 @@ pub fn run() -> ! {
                 .wrapping_sub(base + 2 * row as u32 - 2) as i32)
                 < 0
             {}
-            encode_row(row);
+            encode_row(row, &layout);
         }
         // linhas 0 e 1 do próximo quadro, no fim do apagamento (o núcleo 0 copia antes)
         let next = frame_start(f + 1);
         while (LINE.load(Ordering::Acquire).wrapping_sub(next - 5) as i32) < 0 {}
-        encode_row(0);
-        encode_row(1);
+        // troca de monitor: só aqui, com os buffers de linha parados
+        let w = IMAGE_W.load(Ordering::Relaxed);
+        if w != layout.width {
+            layout = Layout::new(w);
+            // SAFETY: no apagamento vertical nenhum buffer de linha está saindo.
+            unsafe { clear_sides(&layout) };
+        }
+        encode_row(0, &layout);
+        encode_row(1, &layout);
         f += 1;
     }
+}
+
+/// Formato do monitor: a partir do próximo quadro a tela sai na largura que ele pede, no meio da
+/// linha (ver `interface::video::Monitor`). Pode ser chamado a qualquer hora.
+pub fn set_monitor(m: Monitor) {
+    IMAGE_W.store(m.width(H_ACTIVE) as u32, Ordering::Relaxed);
 }
 
 /// Quantas linhas depois do começo do apagamento a cópia do jogo ainda pode começar. O núcleo 1
