@@ -18,7 +18,7 @@ Referência gravada: `rust/app-cases/` (66 casos; fica só na máquina de desenv
 | 8 | Ferramentas: `cargo xtask clip`, `m33-bench` + `bench-m33-fw` | `firmware/tools/`, `firmware/bench/` | feita (21/11): a bancada em Rust reproduz o Python no ELF do C (3,98 M, 40,8 mil leituras de PSRAM). Núcleo Rust no M33: Probotector II 3,95 M (C 3,98 M), Castlevania III 4,41 M (C 4,74 M); ADR-005 cumprido. `.text` 118 KB |
 | 9 | Gerador dos esquemas (`cargo xtask schematic`) | `hardware/gerar_esquema.py` | feita (21/11): SVG de ligação byte a byte igual ao do Python; o da placa igual fora os bytes da foto embutida (outro codificador JPEG) |
 | 10 | APU (`rust/nes-core/src/apu.rs`, base Mesen) | stash "APU em C pela metade" | feita (21/11): blargg 51/56 (apu_test 8/8, apu_reset 6/6, ppu_open_bus); os 5 que faltam (dmc_dma_during_read4) só mostram um CRC na tela, sem valor esperado para comparar. Som em `--wav` e nos clipes; VRC6 e 5B (sem envelope/ruído); IRQ do VRC6/FME-7 prevista; open bus da PPU com decaimento; save de bateria (`--sav`). APU preguiçosa igual à execução ciclo a ciclo em 21 ROMs. M33 com APU: Probotector II 4,51 M, Castlevania III 4,23 M |
-| 11 | Firmware da RP2350 (`rust/board`, rp235x-hal) | não existe ainda | **testada na placa em 30/11** (Waveshare RP2350-PiZero; a PSRAM foi soldada e reconhecida no mesmo dia): DVI 640x480 pelo PIO0 nos GPIO 32-39 (núcleo 1, símbolos TMDS balanceados, DMA em revezamento); menu com os jogos do cartão SD (`sd.rs`, ADR-012: pasta `nes/` e raiz, os 64 primeiros) ou, sem cartão, do pacote na flash (`cargo xtask pack`, gravado a 8 MB); um controle USB na porta PIO-USB (`usbh.rs` e `rust/usb-core`, ADR-013), testado com um 8BitDo SN30 no modo Xbox 360; porta serial pela USB com log, botões de teste e reinício em BOOTSEL (`serial.rs`); Select+Start volta ao menu. Os dois controles SNES (`pads.rs`) seguem sem teste: a placa ainda não tem os conectores. Jogos do cartão abertos na PSRAM de 8 MB (`psram.rs`, CS no GPIO 47; teste dos 8 MB com 0 erros) e emulação e vídeo rodando da RAM (ADR-014). Gravação sem picotool: `cargo xtask uf2`. Medido no 8 Eyes: 30 quadros/s estáveis, 23 a 30 ms de emulação por quadro (antes, com o código na flash, 10 a 29 quadros/s). Falta: chegar aos 60 quadros/s (16,7 ms por quadro), som (HDMI com ilhas de dados ou PWM), salvar `.sav`, a árvore de pastas do cartão, o frontend do `interface`, os modos de vídeo para monitores que não são 4:3 e conferir os controles dentro dos jogos (o usuário relatou que não respondem; o log mostra os botões chegando) |
+| 11 | Firmware da RP2350 (`rust/board`, rp235x-hal) | não existe ainda | **testada na placa em 30/11** (Waveshare RP2350-PiZero; a PSRAM foi soldada e reconhecida no mesmo dia): DVI 640x480 pelo PIO0 nos GPIO 32-39 (núcleo 1, símbolos TMDS balanceados, DMA em revezamento); o frontend do `interface` (ADR-016, desde 03/12) com os jogos do cartão SD (`sd.rs`, ADR-012: pasta `nes/` e raiz, os 256 primeiros) ou, sem cartão, do pacote na flash (`cargo xtask pack`, gravado a 8 MB); um controle USB na porta PIO-USB (`usbh.rs` e `rust/usb-core`, ADR-013), testado com um 8BitDo SN30 no modo Xbox 360; porta serial pela USB com log, botões de teste e reinício em BOOTSEL (`serial.rs`); Select+Start abre o menu do jogo (continuar, reset, voltar ao menu). Os dois controles SNES (`pads.rs`) seguem sem teste: a placa ainda não tem os conectores. Jogos do cartão abertos na PSRAM de 8 MB (`psram.rs`, CS no GPIO 47; teste dos 8 MB com 0 erros) e emulação e vídeo rodando da RAM (ADR-014). Gravação sem picotool: `cargo xtask uf2`. Núcleo mais barato em 01/12 (ADR-015): 59-60 quadros/s medidos na placa em 8 Eyes, 1943, Akumajou Densetsu, Abadox, DragonStrike, Lolo 3, Battle City e Circus Charlie, com 10 a 14 ms de emulação por quadro (em 30/11 o 8 Eyes levava 23 a 30). O que falta polir está em `docs/optimization-plan.md`. Falta: som (HDMI com ilhas de dados ou PWM), salvar `.sav`, gravar favoritos e ajustes no cartão, a árvore de pastas do cartão, os modos de vídeo maiores do `interface` (com eles as colunas ficariam iguais em 16:9 e 21:9) e conferir os controles dentro dos jogos (o usuário relatou que não respondem; o log mostra os botões chegando) |
 
 ## Pedidos para depois da migração (21/11)
 
@@ -26,8 +26,8 @@ Anotados a pedido do usuário; entram depois do firmware da RP2350 (unidade 11).
 
 | # | Pedido | Notas |
 |---|---|---|
-| 12 | Frontend no estilo do menu do MiSTer FPGA | lista de jogos do cartão SD, navegação pelo controle; visual próprio inspirado no do MiSTer (sem copiar arte ou marca) |
-| 13 | Menu dentro do jogo | abrir com uma combinação de botões: voltar ao menu, reset, salvar/carregar estado, trocar shader |
+| 12 | Frontend no estilo do menu do MiSTer FPGA | lista de jogos do cartão SD, navegação pelo controle; visual próprio inspirado no do MiSTer (sem copiar arte ou marca). Na placa desde 03/12 (ADR-016) |
+| 13 | Menu dentro do jogo | abrir com uma combinação de botões: voltar ao menu, reset, salvar/carregar estado, trocar shader. Na placa desde 03/12 com Select+Start: continuar, reset e voltar ao menu; faltam os estados e o shader |
 | 14 | Shaders iguais aos do emulador do usuário | os do emulador do usuário (repositório privado), em especial OSSC e PVM, os últimos adicionados. Na RP2350 não há GPU: viram filtros feitos na hora de mandar cada linha para o HDMI (linhas de varredura, máscara), em inteiro |
 | 15 | Outros consoles seguindo o Mesen2 (ADR-010), começando pelo SNES quando a placa chegar | unidades S1-S7 e ordem dos consoles em [`docs/consoles-roadmap.md`](../docs/consoles-roadmap.md); viabilidade medida em `docs/performance-and-snes.md` |
 
@@ -43,12 +43,19 @@ inglês; comentários e documentação em português.
 Frontend (22/11): crate `rust/interface` (sem hardware: catálogo do SD, navegação, telas no estilo do OSD do MiSTer
 em 320x240, modos de vídeo) e `cargo xtask simulate`, que desenha as telas em PNG em cada modo (`demo/simulation/`).
 Modos: 640x480 (4:3, 252 MHz), 800x480 (5:3, 309 MHz), 848x480 (16:9, 337 MHz), 800x600 (4:3, 400 MHz); o
-aplicativo 4:3 sempre no centro com escala inteira e bordas pretas. Falta ligar ao firmware: cartão SD, vídeo com
-os modos novos (hoje a placa só faz 640x480 com a imagem do NES) e a camada de menu por cima do jogo.
+aplicativo 4:3 sempre no centro com escala inteira e bordas pretas. Na placa
+(03/12, ADR-016) o frontend roda em 640x480; no lugar dos modos novos, que ainda não foram ligados, o ajuste Monitor
+estreita a imagem para monitores que esticam o sinal.
 
 ## Notas
 
 - `rust/nes-core/tests/c/cpu_trace.c` e `ppu_trace.c` são C só de teste (o lado C dos diferenciais); saem junto com `firmware/` no lift.
+- Otimizações de 01/12 (ADR-015), que levaram os jogos da bancada de 4,2-5,5 M para 1,9-2,5 M instruções por
+  quadro com as mesmas provas (e mais a comparação de áudio e tela com o núcleo anterior em 13 jogos): ciclo do
+  barramento só com o acesso enquanto nada pode acontecer (`Cpu::due`, `Board::plan`), relógio-mestre refeito só
+  nos ciclos completos, fundo por tabela de cores (`bg_run`), sprites por cima do fundo pronto, pontos avulsos
+  (`fast_dots`), leitura de $2002 com pontos adiados (`run_for_status`), sprites por linha (`spr_rows`), canais
+  de som em lote. `m33-bench --lines` mostra onde as instruções vão, por função embutida e por linha.
 - Otimizações que levaram o núcleo de 5,88 M para 3,95 M instruções por quadro sem mudar nada do comportamento
   (replay, identidade e diferenciais iguais): `repr(C)` com o CPU e os campos de todo ciclo primeiro; tabelas de
   páginas `&[u8; 0x800]`/`&[u8; 0x400]` para PRG e CHR-ROM (sem checagem de limite, como os ponteiros do C);

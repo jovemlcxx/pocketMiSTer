@@ -140,3 +140,37 @@ Decisão:
 Consequências: a RAM fica com 177 KB de código, 117 KB de dados iniciados e 114 KB zerados; sobram 100 KB de pilha
 (eram 20). No 8 Eyes a emulação caiu de 32-82 ms para 23-30 ms por quadro, e a tela passou de 10-29 para 30 quadros
 por segundo, sem oscilar. Quem acrescentar um módulo com prazo curto precisa pôr o nome dele no `memory.x`.
+
+## ADR-015: O caminho rápido do núcleo só pula o que não mudaria nada
+Status: aceita (01/12/2026)
+Contexto: com o código na RAM a placa fazia 30 quadros por segundo (23 a 30 ms por quadro no 8 Eyes). O perfil por
+linha (`m33-bench --lines`) mostrou três gastos: 38 instruções de conferência em cada ciclo do processador, 250
+instruções por bloco de 8 pixels de fundo e a PPU saindo dos blocos a cada leitura de $2002 de um laço de espera.
+Decisão: o modelo continua o mesmo (um ciclo do processador é um acesso ao barramento, e a PPU rápida dá o mesmo
+resultado da ponto a ponto). O caminho rápido só deixa de fazer o que, naquele ciclo ou ponto, não mudaria nada:
+- `Cpu::due` é o primeiro ciclo em que o barramento precisa conferir algo (DMA, APU, evento da PPU, IRQ do mapper,
+  amostragem das interrupções). `Board::plan` o calcula no fim de cada ciclo completo, e o CPU o traz para agora
+  quando mexe no I. Antes dele, um acesso à RAM ou à ROM é só o acesso. Qualquer outro endereço é ciclo completo.
+- O relógio-mestre vale `tick0 + 12 x ciclos` e só é posto em dia nos ciclos completos e no fim do quadro.
+- Na PPU, a leitura de $2002 pode deixar pontos por fazer quando eles não mudam o que ela devolve: a parte visível
+  da linha sem sprite 0 no caminho e o que não fecha um bloco das buscas do fim da linha. O ponto 257 nunca espera.
+- Na APU, o som só é lido nos instantes de amostra; entre um e outro os divisores andam de uma vez.
+Consequências: quem acrescentar ao barramento algo que possa mudar num ciclo qualquer tem que entrar em
+`Board::plan`, senão os ciclos rápidos passam por cima. Quem acrescentar à PPU algo que mude o status no meio da
+linha tem que entrar em `Ppu::run_for_status`. As provas de cada mudança, e a prova inversa (erro posto de
+propósito), estão em `docs/optimization-plan.md`.
+
+## ADR-016: Frontend na placa em 640x480, com a largura da imagem acertada para o monitor
+Status: aceita (03/12/2026)
+Contexto: o frontend do `interface` foi ligado ao firmware. O monitor do teste é ultrawide e estica o sinal de
+640x480 para a tela toda, e a imagem 4:3 chegava larga, sem faixas pretas. Os modos de vídeo maiores do `interface`
+(800x480, 848x480) dariam colunas iguais, mas pedem o relógio a 309 ou 337 MHz, ainda não testado na placa.
+Decisão:
+- As telas são desenhadas numa tela de 320x240 com 256 cores (0-63 do NES, 64-95 do tema, 96-255 do fundo), e o jogo
+  ocupa x 32 a 288. O código do `interface` roda da flash; o vídeo e o núcleo continuam na RAM (ADR-014).
+- O ajuste Monitor (4:3, 16:9 ou 21:9) estreita a imagem dentro dos 640 pixels da linha (640, 480 ou 360 de largura),
+  com faixas pretas dos lados, para o monitor que estica o sinal devolver 4:3. Cada coluna da tela de 320 sai com 1
+  ou 2 pixels, por uma tabela que o núcleo 1 refaz entre um quadro e outro quando o ajuste muda.
+Consequências: em 21:9 uma coluna em cada 8 sai com o dobro da largura, e em 16:9 as colunas alternam 1 e 2 pixels;
+colunas iguais, só com os modos maiores. Os ajustes ainda não ficam gravados no cartão, então a placa liga em 21:9, o
+formato do monitor do teste. A pilha tem cerca de 49 KB livres no boot e 30 KB durante o jogo.

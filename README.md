@@ -12,8 +12,8 @@ a imagem na tela.
 Toda a documentação é em português e vai passo a passo.
 
 > O projeto está em alfa. O emulador de NES já está completo e testado no computador. O firmware já roda na placa,
-> com imagem, jogos do cartão SD e um controle USB, mas ainda devagar (30 quadros por segundo, metade da velocidade
-> certa) e sem som.
+> com imagem, o menu no estilo do MiSTer, jogos do cartão SD e um controle USB, a 60 quadros por segundo nos jogos
+> já medidos, mas ainda sem som.
 
 ## Do que você precisa
 
@@ -22,7 +22,8 @@ Uma Waveshare RP2350-PiZero, que já vem com 16 MB de flash, entrada de micro SD
 Um chip de memória PSRAM APS6404L-3SQR-SN, de 8 MB, soldado no espaço que a placa deixa reservado para ele.
 
 Dois conectores de controle de Super Nintendo e um adaptador de mini HDMI para HDMI. A imagem sai em 4:3,
-centralizada, em qualquer TV.
+centralizada. Se o monitor esticar a imagem para a tela toda, como muitos 16:9 e ultrawide fazem, escolha o formato
+dele no menu, em Ajustes > Monitor: a imagem volta a 4:3, com faixas pretas dos lados.
 
 O esquema de ligação está na pasta [`hardware/`](hardware/).
 
@@ -57,11 +58,14 @@ blargg, passa em 51 de 56. Os cinco que faltam só mostram um código na tela, s
 Os cartuchos suportados cobrem a maior parte da biblioteca do NES (NROM, MMC1, UxROM, CNROM, MMC3, VRC6 e FME-7),
 e o save dos jogos que têm bateria funciona.
 
-Na placa, cada quadro custa entre 4,2 e 4,7 milhões de instruções, com som. Os números e as contas estão em
-[`docs/performance-and-snes.md`](docs/performance-and-snes.md).
+Na placa, a emulação de um quadro leva de 10 a 14 ms nos jogos medidos em 01/12 e de 7 a 9 ms no 1943 e no 8 Eyes
+com o núcleo de 03/12 (o quadro tem 16,7 ms), o que dá 60 quadros por segundo. Os números e as contas estão em [`docs/performance-and-snes.md`](docs/performance-and-snes.md), e o que
+ainda falta polir em [`docs/optimization-plan.md`](docs/optimization-plan.md).
 
-O menu já está desenhado e simulado no computador, mas ainda não foi ligado ao firmware: a placa mostra uma lista
-simples dos jogos do cartão. Os jogos do cartão são abertos na PSRAM. Na placa ainda falta o som.
+O menu roda na placa: a lista de sistemas, os jogos do cartão em ordem alfabética, favoritos, recentes e os ajustes
+(cores, fundo, idioma e monitor). Dentro do jogo, Select+Start abre o menu do jogo, com continuar, reset e voltar ao
+menu. Os favoritos e os ajustes ainda não ficam gravados no cartão, e por enquanto a placa liga com o monitor em 21:9.
+Os jogos do cartão são abertos na PSRAM. Na placa ainda falta o som.
 
 Depois do NES vêm outros consoles, começando pelo Super Nintendo, sempre usando o Mesen2 como referência. O plano
 está em [`docs/consoles-roadmap.md`](docs/consoles-roadmap.md).
