@@ -6,19 +6,9 @@ use embedded_hal::delay::DelayNs;
 use embedded_hal::digital::{InputPin, OutputPin};
 use nes_core::nes::pad;
 
-/// bits do SNES na ordem em que saem: B Y Select Start Cima Baixo Esquerda Direita A X (L R e 4 fixos)
-pub mod snes {
-    pub const B: u16 = 1 << 0;
-    pub const Y: u16 = 1 << 1;
-    pub const SELECT: u16 = 1 << 2;
-    pub const START: u16 = 1 << 3;
-    pub const UP: u16 = 1 << 4;
-    pub const DOWN: u16 = 1 << 5;
-    pub const LEFT: u16 = 1 << 6;
-    pub const RIGHT: u16 = 1 << 7;
-    pub const A: u16 = 1 << 8;
-    pub const X: u16 = 1 << 9;
-}
+/// bits do SNES na ordem em que saem: B Y Select Start Cima Baixo Esquerda Direita A X L R (e 4
+/// fixos); os mesmos que o frontend usa
+pub use interface::menu::button as snes;
 
 pub struct Pad<C, L, D> {
     pub clock: C,

@@ -7,16 +7,18 @@
 //! - Só se usam símbolos TMDS com 5 uns e 5 zeros (as cores são levadas ao valor mais próximo que
 //!   tem um): o sinal fica balanceado sem contar disparidade, e cada pixel vira uma consulta de
 //!   tabela.
-//! - A imagem do NES (256x240) sai dobrada (512x480) no meio da tela, com bordas pretas.
+//! - A tela é a do frontend (`interface::canvas`): 320x240 índices numa paleta de 256 cores, que
+//!   sai dobrada (640x480). No jogo, a imagem do NES (256x240) fica no meio dela, preto dos lados.
 //! - Por pista, dois canais de DMA se revezam linha a linha (um encadeia no outro); quando um
 //!   termina, a interrupção aponta-o para a linha depois da seguinte. Uma linha inteira de folga.
-//! - O núcleo 1 codifica cada linha do NES num de dois buffers, duas linhas de tela à frente.
+//! - O núcleo 1 codifica cada linha da tela num de dois buffers, duas linhas de saída à frente.
 //!
 //! Tudo aqui é acesso direto a registrador: o `unsafe` fica isolado neste arquivo, cada bloco com
 //! o seu `SAFETY`.
 
-use core::sync::atomic::{AtomicU32, Ordering};
-use nes_core::ppu::{H, PALETTE, W};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use interface::canvas::{Canvas, HEIGHT, WIDTH};
+use nes_core::ppu::{H, W};
 use rp235x_hal::pac;
 use rp235x_hal::pac::interrupt;
 
@@ -29,8 +31,10 @@ const V_ACTIVE: u32 = 480;
 const V_FRONT: u32 = 10;
 const V_SYNC: u32 = 2;
 const V_TOTAL: u32 = 525;
-/// borda preta de cada lado da imagem dobrada (640 - 512) / 2
-const BORDER: usize = 64;
+/// onde a imagem do NES começa na tela: (320 - 256) / 2
+const NES_X: usize = (WIDTH - W) / 2;
+/// preto da paleta do NES (os índices 0-63 da tela são as cores do NES)
+const BLACK: u8 = 0x0F;
 
 /// pinos (GPIO) das pistas 0 (azul, sincronismos), 1 (verde), 2 (vermelho) e do clock
 const PIN_LANE: [u8; 3] = [36, 34, 32];
@@ -46,16 +50,19 @@ const CTRL: [u16; 4] = [
     0b10_1010_1011,
 ];
 
-/// A imagem mostrada (índices de cor do NES). O núcleo 0 escreve só entre as linhas 480 e 519 da
-/// tela (ver [`copy_frame`]); o núcleo 1 só lê fora dessa janela.
-pub static mut DISPLAY: [[u8; W]; H] = [[0; W]; H];
+/// A tela mostrada (índices da paleta). O núcleo 0 escreve só a partir da linha 480 da saída (ver
+/// [`show_nes`] e [`show_canvas`]); o núcleo 1 só volta a ler na linha 520.
+static mut DISPLAY: [[u8; WIDTH]; HEIGHT] = [[0; WIDTH]; HEIGHT];
 /// buffers de linha: [buffer][pista][palavra]
 static mut LINES: [[[u32; H_TOTAL]; 3]; 2] = [[[0; H_TOTAL]; 3]; 2];
 /// linha de apagamento vertical e linha de sincronismo vertical, por pista
 static mut BLANK: [[u32; H_TOTAL]; 3] = [[0; H_TOTAL]; 3];
 static mut VSYNC: [[u32; H_TOTAL]; 3] = [[0; H_TOTAL]; 3];
-/// cor do NES (64) -> palavra de cada pista
-static mut COLOR: [[u32; 3]; 64] = [[0; 3]; 64];
+/// cor da paleta (256) -> palavra de cada pista
+static mut COLOR: [[u32; 3]; 256] = [[0; 3]; 256];
+/// As colunas da tela fora da imagem do NES têm o que um menu deixou: o jogo só copia a imagem
+/// dele, e apaga os lados uma vez. Só o núcleo 0 usa.
+static SIDES_DIRTY: AtomicBool = AtomicBool::new(true);
 
 /// linha de tela (contagem absoluta, sem voltar a zero) que está saindo agora
 static LINE: AtomicU32 = AtomicU32::new(0);
@@ -116,6 +123,34 @@ const fn expand(sym: u16) -> u32 {
     w
 }
 
+/// A palavra de cada nível de cor (0-255), calculada na compilação: trocar a paleta é só consulta.
+const LEVEL: [u32; 256] = {
+    let mut t = [0u32; 256];
+    let mut v = 0;
+    while v < 256 {
+        t[v] = expand(tmds_near(v as u8));
+        v += 1;
+    }
+    t
+};
+
+/// Refaz a tabela de cores a partir de uma paleta RGB.
+///
+/// # Safety
+/// O núcleo 1 não pode estar lendo COLOR: antes do vídeo ligar, ou entre as linhas 480 e 519.
+unsafe fn set_palette(p: &[[u8; 3]; 256]) {
+    // SAFETY: garantido por quem chama.
+    let color = unsafe { &mut *core::ptr::addr_of_mut!(COLOR) };
+    for (c, rgb) in color.iter_mut().zip(p) {
+        // pista 0 = azul, 1 = verde, 2 = vermelho
+        *c = [
+            LEVEL[usize::from(rgb[2])],
+            LEVEL[usize::from(rgb[1])],
+            LEVEL[usize::from(rgb[0])],
+        ];
+    }
+}
+
 /// Controle da pista `lane` com os sincronismos no nível dado (true = pulso, polaridade negativa).
 fn ctrl(lane: usize, hsync: bool, vsync: bool) -> u32 {
     if lane == 0 {
@@ -137,17 +172,13 @@ fn hblank(line: &mut [u32; H_TOTAL], lane: usize, vsync: bool) {
 
 /// Monta as tabelas e as linhas fixas.
 fn build_tables() {
-    let black = expand(tmds_near(0));
-    // SAFETY: só o núcleo 1 mexe nestas tabelas, e isto roda antes do vídeo ligar.
+    let black = LEVEL[0];
+    // SAFETY: isto roda antes do vídeo ligar; o núcleo 0 só escreve na tela depois da linha 480,
+    // que ainda não passou.
     unsafe {
-        let color = &mut *core::ptr::addr_of_mut!(COLOR);
-        for (c, rgb) in PALETTE.iter().enumerate() {
-            // pista 0 = azul, 1 = verde, 2 = vermelho
-            color[c] = [
-                expand(tmds_near(rgb[2])),
-                expand(tmds_near(rgb[1])),
-                expand(tmds_near(rgb[0])),
-            ];
+        set_palette(&interface::theme::default_palette());
+        for l in (*core::ptr::addr_of_mut!(DISPLAY)).iter_mut() {
+            l.fill(BLACK);
         }
         let lines = &mut *core::ptr::addr_of_mut!(LINES);
         let blank = &mut *core::ptr::addr_of_mut!(BLANK);
@@ -180,20 +211,19 @@ fn line_addr(abs: u32, lane: usize) -> u32 {
     }
 }
 
-/// Codifica a linha `row` do NES no buffer dela.
+/// Codifica a linha `row` da tela no buffer dela, cada ponto dobrado.
 fn encode_row(row: usize) {
-    // SAFETY: o buffer `row & 1` não está saindo agora (ver `run`), e DISPLAY só é escrito pelo
-    // núcleo 0 fora da janela em que o núcleo 1 lê.
+    // SAFETY: o buffer `row & 1` não está saindo agora (ver `run`), e DISPLAY e COLOR só são
+    // escritos pelo núcleo 0 fora da janela em que o núcleo 1 lê.
     unsafe {
         let color = &*core::ptr::addr_of!(COLOR);
         let src = &(*core::ptr::addr_of!(DISPLAY))[row];
         let buf = &mut (*core::ptr::addr_of_mut!(LINES))[row & 1];
         for (x, &c) in src.iter().enumerate() {
-            let w = color[usize::from(c & 0x3F)];
-            let at = BORDER + 2 * x;
+            let w = color[usize::from(c)];
             for lane in 0..3 {
-                buf[lane][at] = w[lane];
-                buf[lane][at + 1] = w[lane];
+                buf[lane][2 * x] = w[lane];
+                buf[lane][2 * x + 1] = w[lane];
             }
         }
     }
@@ -343,7 +373,7 @@ fn frame_start(f: u32) -> u32 {
     f * V_TOTAL
 }
 
-/// Laço do núcleo 1: liga o vídeo e codifica as linhas do NES à frente da varredura.
+/// Laço do núcleo 1: liga o vídeo e codifica as linhas da tela à frente da varredura.
 pub fn run() -> ! {
     build_tables();
     for row in 0..2 {
@@ -354,7 +384,7 @@ pub fn run() -> ! {
     loop {
         let base = frame_start(f);
         // linhas 2..239: o buffer da linha k fica livre quando a tela passa da linha 2k-2
-        for row in 2..H {
+        for row in 2..HEIGHT {
             while (LINE
                 .load(Ordering::Acquire)
                 .wrapping_sub(base + 2 * row as u32 - 2) as i32)
@@ -371,26 +401,56 @@ pub fn run() -> ! {
     }
 }
 
-/// Quantas linhas depois do começo do apagamento a cópia ainda pode começar. O núcleo 1 só volta
-/// a ler `DISPLAY` na linha 520, e a cópia leva umas 9 linhas.
+/// Quantas linhas depois do começo do apagamento a cópia do jogo ainda pode começar. O núcleo 1
+/// só volta a ler `DISPLAY` na linha 520, e a cópia leva umas 9 linhas.
 const COPY_LATE: u32 = 28;
 
-/// Espera o começo do apagamento vertical (linha 480) e copia `fb` para a tela. Chamado pelo
-/// núcleo 0 uma vez por quadro; a cópia (61 KB) acaba antes da linha 520. Um quadro que chega
-/// até [`COPY_LATE`] linhas atrasado (0,9 ms) ainda entra neste apagamento, em vez de esperar o
-/// próximo e cair para metade da velocidade.
-pub fn copy_frame(fb: &[[u8; W]; H]) {
+/// Espera o começo do apagamento vertical (linha 480). Um quadro que chega até `late` linhas
+/// atrasado ainda entra neste apagamento, em vez de esperar o próximo.
+fn wait_blank(late: u32) {
     let now = LINE.load(Ordering::Acquire);
     let f = now / V_TOTAL;
     let mut target = f * V_TOTAL + V_ACTIVE;
-    if now >= target + COPY_LATE {
+    if now >= target + late {
         target += V_TOTAL;
     }
     while (LINE.load(Ordering::Acquire).wrapping_sub(target) as i32) < 0 {}
+}
+
+/// Mostra o quadro do NES no meio da tela; com `crop` somem os 8 pontos de cada lado
+/// (`interface::canvas::Overscan`). Chamado pelo núcleo 0 uma vez por quadro, espera o
+/// apagamento; a cópia (61 KB) acaba antes da linha 520. Um quadro que chega até [`COPY_LATE`]
+/// linhas atrasado (0,9 ms) ainda entra neste apagamento, em vez de esperar o próximo e cair para
+/// metade da velocidade.
+pub fn show_nes(fb: &[[u8; W]; H], crop: bool) {
+    wait_blank(COPY_LATE);
+    let sides = SIDES_DIRTY.swap(false, Ordering::Relaxed);
+    let cut = if crop { 8 } else { 0 };
     // SAFETY: entre as linhas 480 e 519 o núcleo 1 não lê DISPLAY (ver `run`).
-    unsafe {
-        *core::ptr::addr_of_mut!(DISPLAY) = *fb;
+    let display = unsafe { &mut *core::ptr::addr_of_mut!(DISPLAY) };
+    for (d, s) in display.iter_mut().zip(fb) {
+        if sides {
+            d[..NES_X].fill(BLACK);
+            d[NES_X + W..].fill(BLACK);
+        }
+        let (left, rest) = d[NES_X..NES_X + W].split_at_mut(cut);
+        let (image, right) = rest.split_at_mut(W - 2 * cut);
+        left.fill(BLACK);
+        image.copy_from_slice(&s[cut..W - cut]);
+        right.fill(BLACK);
     }
+}
+
+/// Mostra a tela do frontend inteira, com a paleta dela. Espera o apagamento sem atraso nenhum:
+/// a cópia (77 KB) leva umas 12 linhas.
+pub fn show_canvas(t: &Canvas) {
+    wait_blank(0);
+    // SAFETY: entre as linhas 480 e 519 o núcleo 1 não lê DISPLAY nem COLOR (ver `run`).
+    unsafe {
+        set_palette(&t.palette);
+        *core::ptr::addr_of_mut!(DISPLAY) = t.px;
+    }
+    SIDES_DIRTY.store(true, Ordering::Relaxed);
 }
 
 #[cfg(test)]

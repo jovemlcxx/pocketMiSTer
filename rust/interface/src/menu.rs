@@ -1,0 +1,593 @@
+//! Navegação do frontend (`docs/frontend-and-sd.md`, seção 3): a tela de agora, o item marcado,
+//! favoritos, recentes, os ajustes e o menu dentro do jogo. Sem hardware: quem usa passa os
+//! botões seguros a cada quadro e desenha o que `draw` mandar. A placa e os testes do PC rodam o
+//! mesmo código.
+//!
+//! shortcut: favoritos, recentes e ajustes ficam só na memória (somem ao desligar); gravar no
+//! cartão (`favorites.txt`, `recent.txt`, `config.ini`) vem com a escrita no SD.
+
+use crate::background::Style;
+use crate::canvas::Canvas;
+use crate::catalog::{Item, Kind, ListPos, System};
+use crate::lang::{Language, Texts};
+use crate::screens::{self, Folder, Home};
+use crate::theme::{self, SCHEMES};
+
+/// Botões no formato do controle do SNES, como os controles da placa entregam (1 = apertado).
+pub mod button {
+    pub const B: u16 = 1 << 0;
+    pub const Y: u16 = 1 << 1;
+    pub const SELECT: u16 = 1 << 2;
+    pub const START: u16 = 1 << 3;
+    pub const UP: u16 = 1 << 4;
+    pub const DOWN: u16 = 1 << 5;
+    pub const LEFT: u16 = 1 << 6;
+    pub const RIGHT: u16 = 1 << 7;
+    pub const A: u16 = 1 << 8;
+    pub const X: u16 = 1 << 9;
+    pub const L: u16 = 1 << 10;
+    pub const R: u16 = 1 << 11;
+}
+
+use button::{A, B, DOWN, L, LEFT, R, RIGHT, SELECT, START, UP, Y};
+
+/// Quantos jogos a lista guarda; favoritos e recentes são posições nela.
+pub const MAX_GAMES: usize = 256;
+/// recentes guardados
+const RECENT: usize = 10;
+/// itens visíveis numa lista: o passo do esquerda/direita
+const PAGE: usize = 11;
+/// os sistemas, depois Favoritos, Recentes e Ajustes
+const HOME_ITEMS: usize = System::ALL.len() + 3;
+/// cores, fundo, idioma e vídeo
+const SETTINGS_ITEMS: usize = 4;
+
+/// Segurar um direcional repete: depois de 20 quadros, um passo a cada 6.
+#[derive(Clone, Copy)]
+struct Keys {
+    prev: u16,
+    hold: u32,
+}
+
+impl Keys {
+    /// os botões que já estão seguros só contam depois de soltos
+    const IGNORE_HELD: Keys = Keys {
+        prev: u16::MAX,
+        hold: 0,
+    };
+
+    /// Os botões que valem neste quadro: os que acabaram de descer e as repetições.
+    fn press(&mut self, held: u16) -> u16 {
+        const ARROWS: u16 = UP | DOWN | LEFT | RIGHT;
+        let fresh = held & !self.prev;
+        self.hold = if held & ARROWS != 0 && held == self.prev {
+            self.hold.saturating_add(1)
+        } else {
+            0
+        };
+        self.prev = held;
+        let repeat = self.hold > 20 && self.hold.is_multiple_of(6);
+        fresh | if repeat { held & ARROWS } else { 0 }
+    }
+}
+
+/// Cima e baixo num menu de `n` itens, dando a volta nas pontas.
+fn up_down(sel: usize, p: u16, n: usize) -> usize {
+    let mut s = sel;
+    if p & UP != 0 {
+        s = (s + n - 1) % n;
+    }
+    if p & DOWN != 0 {
+        s = (s + 1) % n;
+    }
+    s
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum View {
+    All,
+    Favorites,
+    Recent,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Screen {
+    Home,
+    List(View),
+    Settings,
+}
+
+/// O frontend fora do jogo.
+pub struct Menu {
+    pub lang: Language,
+    /// esquema de cores, posição em `theme::SCHEMES`
+    pub scheme: usize,
+    pub style: Style,
+    screen: Screen,
+    /// para onde o B volta dos ajustes
+    back: Screen,
+    home: usize,
+    /// item marcado em cada lista (todos, favoritos, recentes)
+    lists: [ListPos; 3],
+    setting: usize,
+    favorite: [bool; MAX_GAMES],
+    recent: [u16; RECENT],
+    recent_len: usize,
+    keys: Keys,
+}
+
+impl Default for Menu {
+    fn default() -> Self {
+        Menu {
+            lang: Language::default(),
+            scheme: 0,
+            style: Style::Landscape,
+            screen: Screen::Home,
+            back: Screen::Home,
+            home: 0,
+            lists: [ListPos::default(); 3],
+            setting: 0,
+            favorite: [false; MAX_GAMES],
+            recent: [0; RECENT],
+            recent_len: 0,
+            keys: Keys::IGNORE_HELD,
+        }
+    }
+}
+
+/// Uma lista montada: os itens na ordem da tela e a posição de cada um em `games`.
+struct List<'a> {
+    items: [Item<'a>; MAX_GAMES],
+    index: [u16; MAX_GAMES],
+    len: usize,
+}
+
+impl<'a> List<'a> {
+    fn items(&self) -> &[Item<'a>] {
+        &self.items[..self.len]
+    }
+
+    fn push(&mut self, games: &[Item<'a>], i: usize) {
+        self.items[self.len] = games[i];
+        self.index[self.len] = i as u16;
+        self.len += 1;
+    }
+}
+
+impl Menu {
+    /// A lista `v`: todos os jogos, os favoritos (na ordem do catálogo) ou os recentes (o último
+    /// primeiro).
+    fn list<'a>(&self, v: View, games: &[Item<'a>]) -> List<'a> {
+        let mut l = List {
+            items: [Item {
+                name: "",
+                tipo: Kind::Folder,
+            }; MAX_GAMES],
+            index: [0; MAX_GAMES],
+            len: 0,
+        };
+        let total = games.len().min(MAX_GAMES);
+        match v {
+            View::Recent => {
+                for &i in &self.recent[..self.recent_len] {
+                    if usize::from(i) < total {
+                        l.push(games, usize::from(i));
+                    }
+                }
+            }
+            View::All | View::Favorites => {
+                for (i, &favorite) in self.favorite[..total].iter().enumerate() {
+                    if v == View::All || favorite {
+                        l.push(games, i);
+                    }
+                }
+            }
+        }
+        l
+    }
+
+    /// Um quadro do menu com os botões seguros `held`. Devolve o jogo escolhido (posição em
+    /// `games`).
+    pub fn input(&mut self, held: u16, games: &[Item]) -> Option<usize> {
+        let p = self.keys.press(held);
+        match self.screen {
+            Screen::Home => {
+                self.home = up_down(self.home, p, HOME_ITEMS);
+                if p & SELECT != 0 {
+                    self.open_settings();
+                } else if p & (A | START) != 0 {
+                    match self.home.checked_sub(System::ALL.len()) {
+                        // sistema sem núcleo: fica no "em breve"
+                        None if System::ALL[self.home].has_core() => {
+                            self.screen = Screen::List(View::All)
+                        }
+                        None => {}
+                        Some(0) => self.screen = Screen::List(View::Favorites),
+                        Some(1) => self.screen = Screen::List(View::Recent),
+                        Some(_) => self.open_settings(),
+                    }
+                }
+            }
+            Screen::List(v) => {
+                let list = self.list(v, games);
+                let n = list.len;
+                let pos = &mut self.lists[v as usize];
+                // a lista pode ter encolhido (favorito desmarcado)
+                pos.sel = pos.sel.min(n.saturating_sub(1));
+                if n > 0 {
+                    if p & UP != 0 {
+                        pos.step(-1, n, PAGE);
+                    }
+                    if p & DOWN != 0 {
+                        pos.step(1, n, PAGE);
+                    }
+                    if p & LEFT != 0 {
+                        pos.page(-1, n, PAGE);
+                    }
+                    if p & RIGHT != 0 {
+                        pos.page(1, n, PAGE);
+                    }
+                    if p & L != 0 {
+                        pos.jump_letter(list.items(), -1, PAGE);
+                    }
+                    if p & R != 0 {
+                        pos.jump_letter(list.items(), 1, PAGE);
+                    }
+                }
+                let game = (n > 0).then(|| usize::from(list.index[pos.sel]));
+                if p & B != 0 {
+                    self.screen = Screen::Home;
+                } else if p & SELECT != 0 {
+                    self.open_settings();
+                } else if let Some(g) = game {
+                    if p & Y != 0 {
+                        self.favorite[g] = !self.favorite[g];
+                    }
+                    if p & (A | START) != 0 {
+                        return Some(g);
+                    }
+                }
+            }
+            Screen::Settings => {
+                self.setting = up_down(self.setting, p, SETTINGS_ITEMS);
+                if p & (RIGHT | A) != 0 {
+                    self.change(1);
+                } else if p & LEFT != 0 {
+                    self.change(-1);
+                }
+                if p & (B | SELECT) != 0 {
+                    self.screen = self.back;
+                }
+            }
+        }
+        None
+    }
+
+    fn open_settings(&mut self) {
+        self.back = self.screen;
+        self.screen = Screen::Settings;
+    }
+
+    /// Troca o valor do ajuste marcado pelo seguinte (`dir` = 1) ou pelo anterior (-1).
+    fn change(&mut self, dir: isize) {
+        let next = |i: usize, n: usize| (i as isize + dir).rem_euclid(n as isize) as usize;
+        match self.setting {
+            0 => self.scheme = next(self.scheme, SCHEMES.len()),
+            1 => {
+                let k = Style::ALL
+                    .iter()
+                    .position(|&s| s == self.style)
+                    .unwrap_or(0);
+                self.style = Style::ALL[next(k, Style::ALL.len())];
+            }
+            2 => {
+                self.lang = match self.lang {
+                    Language::PtBr => Language::En,
+                    Language::En => Language::PtBr,
+                }
+            }
+            // vídeo: por enquanto só 640x480
+            _ => {}
+        }
+    }
+
+    /// Desenha a tela de agora; `version` vai no canto da tela inicial.
+    pub fn draw(&self, t: &mut Canvas, games: &[Item], version: &str) {
+        let tx = self.lang.texts();
+        theme::apply(&mut t.palette, &SCHEMES[self.scheme % SCHEMES.len()]);
+        match self.screen {
+            Screen::Home => {
+                let system = |s: System| Home::System {
+                    system: s,
+                    games: s.has_core().then_some(games.len()),
+                };
+                let [a, b, c] = System::ALL.map(system);
+                let items = [
+                    a,
+                    b,
+                    c,
+                    Home::Fixed(tx.favorites),
+                    Home::Fixed(tx.recent),
+                    Home::Fixed(tx.settings),
+                ];
+                screens::home(t, &self.style, &items, self.home, version, tx);
+            }
+            Screen::List(v) => {
+                let list = self.list(v, games);
+                let subfolder = match v {
+                    View::All => None,
+                    View::Favorites => Some(tx.favorites),
+                    View::Recent => Some(tx.recent),
+                };
+                let folder = Folder {
+                    system: System::Nes,
+                    subfolder,
+                    items: list.items(),
+                    sel: self.lists[v as usize].sel.min(list.len.saturating_sub(1)),
+                    strip_tags: true,
+                };
+                let favorite = |i: &Item| self.is_favorite(games, i);
+                screens::games(t, &self.style, &folder, favorite, tx);
+            }
+            Screen::Settings => {
+                let scheme = &SCHEMES[self.scheme % SCHEMES.len()];
+                let (style_pt, style_en) = self.style.name();
+                let (scheme_name, style_name) = match self.lang {
+                    Language::PtBr => (scheme.name_pt, style_pt),
+                    Language::En => (scheme.name_en, style_en),
+                };
+                let items = [
+                    (tx.colors, scheme_name),
+                    (tx.background, style_name),
+                    (tx.lang, tx.lang_name),
+                    (tx.video_mode, "640x480 4:3"),
+                ];
+                screens::settings(t, &self.style, &items, self.setting, tx);
+            }
+        }
+    }
+
+    /// Os itens das listas são cópias dos de `games`: o nome é o mesmo `&str`.
+    fn is_favorite(&self, games: &[Item], item: &Item) -> bool {
+        games
+            .iter()
+            .position(|g| core::ptr::eq(g.name, item.name))
+            .is_some_and(|k| k < MAX_GAMES && self.favorite[k])
+    }
+
+    /// O jogo `game` (posição em `games`) abriu: vai para o começo dos recentes.
+    pub fn played(&mut self, game: usize) {
+        let g = game as u16;
+        let n = self.recent_len;
+        let k = self.recent[..n]
+            .iter()
+            .position(|&r| r == g)
+            .unwrap_or(n.min(RECENT - 1));
+        self.recent.copy_within(0..k, 1);
+        self.recent[0] = g;
+        if k == n {
+            self.recent_len = (n + 1).min(RECENT);
+        }
+    }
+
+    /// Os botões seguros agora só contam depois de soltos (voltando de um jogo, por exemplo).
+    pub fn ignore_held(&mut self) {
+        self.keys = Keys::IGNORE_HELD;
+    }
+}
+
+/// O que escolheram no menu do jogo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GameAction {
+    Resume,
+    Reset,
+    Quit,
+}
+
+const GAME_OPTIONS: [GameAction; 3] = [GameAction::Resume, GameAction::Reset, GameAction::Quit];
+
+/// Menu dentro do jogo (Select + Start): continuar, reset e voltar à lista. B e Start continuam.
+pub struct GameMenu {
+    sel: usize,
+    keys: Keys,
+}
+
+impl Default for GameMenu {
+    fn default() -> Self {
+        GameMenu {
+            sel: 0,
+            keys: Keys::IGNORE_HELD,
+        }
+    }
+}
+
+impl GameMenu {
+    pub fn input(&mut self, held: u16) -> Option<GameAction> {
+        let p = self.keys.press(held);
+        self.sel = up_down(self.sel, p, GAME_OPTIONS.len());
+        if p & (B | START) != 0 {
+            Some(GameAction::Resume)
+        } else if p & A != 0 {
+            Some(GAME_OPTIONS[self.sel])
+        } else {
+            None
+        }
+    }
+
+    /// O quadro do jogo escurecido com o menu por cima, nas cores e no idioma de `menu`.
+    pub fn draw(&self, t: &mut Canvas, fb: &[[u8; 256]; 240], crop: bool, game: &str, menu: &Menu) {
+        let tx = menu.lang.texts();
+        theme::apply(&mut t.palette, &SCHEMES[menu.scheme % SCHEMES.len()]);
+        t.nes_image(fb, crop);
+        let options = GAME_OPTIONS.map(|a| (label(a, tx), ""));
+        screens::game_menu(t, game, &options, self.sel, tx);
+    }
+}
+
+fn label(a: GameAction, tx: &Texts) -> &'static str {
+    match a {
+        GameAction::Resume => tx.resume,
+        GameAction::Reset => tx.reset,
+        GameAction::Quit => tx.quit_to_menu,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn game(name: &str) -> Item<'_> {
+        Item {
+            name,
+            tipo: Kind::Game {
+                size: 40976,
+                warning: None,
+            },
+        }
+    }
+
+    /// Aperta e solta cada botão, um quadro de cada; devolve o último jogo escolhido.
+    fn tap(m: &mut Menu, games: &[Item], buttons: &[u16]) -> Option<usize> {
+        let mut got = m.input(0, games);
+        for &b in buttons {
+            got = m.input(b, games).or(got);
+            got = m.input(0, games).or(got);
+        }
+        got
+    }
+
+    const NAMES: [&str; 6] = [
+        "Zelda",
+        "Contra",
+        "Battletoads",
+        "Kirby",
+        "Metroid",
+        "Rygar",
+    ];
+
+    #[test]
+    fn home_list_and_play() {
+        let games = NAMES.map(game);
+        let mut m = Menu::default();
+        // o A que já estava seguro não conta
+        assert_eq!(m.input(A, &games), None);
+        assert_eq!(m.screen, Screen::Home);
+        assert_eq!(tap(&mut m, &games, &[A]), None);
+        assert_eq!(m.screen, Screen::List(View::All));
+        assert_eq!(tap(&mut m, &games, &[DOWN, A]), Some(1));
+        // de volta, e os sistemas sem núcleo não abrem
+        assert_eq!(tap(&mut m, &games, &[B, DOWN, A]), None);
+        assert_eq!(m.screen, Screen::Home);
+    }
+
+    #[test]
+    fn favorites_and_recent() {
+        let games = NAMES.map(game);
+        let mut m = Menu::default();
+        // marca o 5º e depois o 2º; os favoritos saem na ordem da lista
+        tap(
+            &mut m,
+            &games,
+            &[A, DOWN, DOWN, DOWN, DOWN, Y, UP, UP, UP, Y, B],
+        );
+        tap(&mut m, &games, &[DOWN, DOWN, DOWN, A]);
+        assert_eq!(m.screen, Screen::List(View::Favorites));
+        assert_eq!(tap(&mut m, &games, &[A]), Some(1));
+        assert_eq!(tap(&mut m, &games, &[DOWN, A]), Some(4));
+        // desmarcar na própria lista de favoritos encolhe a lista sem sair dela
+        assert_eq!(tap(&mut m, &games, &[Y, A]), Some(1));
+        // recentes: o último aberto primeiro, sem repetir
+        tap(&mut m, &games, &[B, DOWN, A]);
+        assert_eq!(m.screen, Screen::List(View::Recent));
+        assert_eq!(tap(&mut m, &games, &[A]), None);
+        for g in [2, 0, 2] {
+            m.played(g);
+        }
+        assert_eq!(&m.recent[..m.recent_len], &[2, 0]);
+        assert_eq!(tap(&mut m, &games, &[A]), Some(2));
+        assert_eq!(tap(&mut m, &games, &[DOWN, A]), Some(0));
+        for g in 0..15 {
+            m.played(g);
+        }
+        assert_eq!(m.recent_len, RECENT);
+        assert_eq!(m.recent[0], 14);
+        assert_eq!(m.recent[RECENT - 1], 5);
+    }
+
+    #[test]
+    fn holding_repeats() {
+        let games = NAMES.map(game);
+        let mut m = Menu::default();
+        tap(&mut m, &games, &[A]);
+        for _ in 0..40 {
+            m.input(DOWN, &games);
+        }
+        // 1 passo ao apertar e repetições nos quadros 25, 31 e 37
+        assert_eq!(m.lists[0].sel, 4);
+    }
+
+    #[test]
+    fn settings_change_and_go_back() {
+        let games = NAMES.map(game);
+        let mut m = Menu::default();
+        tap(&mut m, &games, &[A, SELECT]);
+        assert_eq!(m.screen, Screen::Settings);
+        tap(&mut m, &games, &[RIGHT, DOWN, RIGHT, DOWN, LEFT, B]);
+        assert_eq!(m.scheme, 1);
+        assert_eq!(m.style, Style::Starry);
+        assert_eq!(m.lang, Language::En);
+        // o B volta para onde os ajustes foram abertos
+        assert_eq!(m.screen, Screen::List(View::All));
+        // o ajuste marcado fica onde estava; para trás volta ao primeiro esquema
+        tap(&mut m, &games, &[SELECT, UP, UP, LEFT]);
+        assert_eq!(m.scheme, 0);
+        tap(&mut m, &games, &[LEFT]);
+        assert_eq!(m.scheme, SCHEMES.len() - 1);
+    }
+
+    #[test]
+    fn game_menu_choices() {
+        let mut g = GameMenu::default();
+        // o Select + Start que abriu o menu ainda está seguro
+        assert_eq!(g.input(SELECT | START), None);
+        assert_eq!(g.input(0), None);
+        assert_eq!(g.input(DOWN), None);
+        assert_eq!(g.input(0), None);
+        assert_eq!(g.input(A), Some(GameAction::Reset));
+        let mut g = GameMenu::default();
+        g.input(0);
+        g.input(UP);
+        g.input(0);
+        assert_eq!(g.input(A), Some(GameAction::Quit));
+        g.input(0);
+        assert_eq!(g.input(B), Some(GameAction::Resume));
+    }
+
+    /// toda tela desenha a moldura (o cabeçalho na cor da barra), com e sem jogos
+    #[test]
+    fn draws_every_screen() {
+        let games = NAMES.map(game);
+        let none: [Item; 0] = [];
+        let steps: [&[u16]; 5] = [
+            &[],
+            &[A],
+            &[Y, B, DOWN, DOWN, DOWN, A],
+            &[B, DOWN, A],
+            &[SELECT],
+        ];
+        for list in [&games[..], &none[..]] {
+            let mut m = Menu::default();
+            let mut t = Canvas::default();
+            for buttons in steps {
+                tap(&mut m, list, buttons);
+                t.clear(0);
+                m.draw(&mut t, list, "v0.1.0");
+                assert_eq!(t.px[34][28], theme::BAR, "{:?}", m.screen);
+            }
+        }
+        let mut t = Canvas::default();
+        let fb = [[0x21u8; 256]; 240];
+        GameMenu::default().draw(&mut t, &fb, true, "Kirby", &Menu::default());
+        assert_eq!(t.px[34][28], theme::BAR);
+    }
+}

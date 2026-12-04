@@ -1,11 +1,12 @@
-//! Fundo atrás do menu (background), já escurecido como no tema (60%). Os fundos ficam no cartão,
-//! em `pocketmister/backgrounds/*.fnd`; o firmware só tem embutido o liso, para quando a pasta estiver
-//! vazia. De onde vêm os arquivos:
-//! - os fundos gerados aqui ([`Estilo`]: paisagem, noite estrelada, synthwave, xadrez, barras de
-//!   teste, liso), todos nossos;
+//! Fundo atrás do menu (background), já escurecido como no tema (60%). De onde vêm:
+//! - os fundos gerados aqui ([`Style`]: paisagem, noite estrelada, synthwave, xadrez, barras de
+//!   teste, liso), todos nossos. Podem ser pintados direto na tela a cada desenho, sem guardar
+//!   cópia: é assim na placa, que não tem RAM para um fundo inteiro além da tela;
 //! - arquivos `.fnd` do cartão (`pocketmister/backgrounds/*.fnd`), feitos pelo `cargo xtask background` a partir de
 //!   qualquer imagem: `PNFUNDO1`, 160 cores RGB e 320x240 índices (0-159). Sem decodificar PNG na
 //!   placa: é só copiar.
+//!
+//! As telas recebem qualquer um dos dois como [`Wallpaper`].
 
 use crate::canvas::{Canvas, HEIGHT, WIDTH};
 use crate::theme::{BACKGROUND_BASE, BACKGROUND_COLORS};
@@ -16,6 +17,12 @@ pub const FILE_SIZE: usize = 8 + BACKGROUND_COLORS * 3 + WIDTH * HEIGHT;
 /// O escurecimento do tema: 60% (o ES-DE desenha o fundo com opacidade 0.6 sobre preto).
 const fn darken(c: u8) -> u8 {
     (c as u16 * 0x99 / 0xFF) as u8
+}
+
+/// O que fica atrás das telas.
+pub trait Wallpaper {
+    /// Põe o fundo na tela: os pixels e as 160 cores dele na paleta.
+    fn draw(&self, t: &mut Canvas);
 }
 
 pub struct Background {
@@ -45,76 +52,57 @@ impl Background {
         Some(f)
     }
 
-    /// A paisagem padrão.
-    pub fn landscape() -> Self {
+    /// Um fundo gerado, guardado (para gravar em `.fnd` ou desenhar muitas vezes no PC).
+    pub fn generate(e: Style) -> Self {
         let mut f = Background {
-            px: [[0; WIDTH]; HEIGHT],
+            px: [[BACKGROUND_BASE; WIDTH]; HEIGHT],
             palette: [[0; 3]; BACKGROUND_COLORS],
         };
-        // céu: 96 tons do roxo da noite ao laranja do horizonte
-        const SKY: usize = 96;
-        let top = [0x24, 0x18, 0x48];
-        let horizon = [0xF0, 0x8A, 0x6A];
-        for (i, c) in f.palette.iter_mut().take(SKY).enumerate() {
-            let t = i as u32;
-            let mix = |a: u8, b: u8| {
-                ((a as u32 * (SKY as u32 - 1 - t) + b as u32 * t) / (SKY as u32 - 1)) as u8
-            };
-            *c = [
-                darken(mix(top[0], horizon[0])),
-                darken(mix(top[1], horizon[1])),
-                darken(mix(top[2], horizon[2])),
-            ];
+        Painter {
+            px: &mut f.px,
+            palette: &mut f.palette,
         }
-        // montanhas: 3 camadas, do fundo (mais clara) para a frente (mais escura), 2 tons cada
-        let layers: [([u8; 3], [u8; 3], usize, u32); 3] = [
-            ([0x9A, 0x5E, 0x8C], [0x86, 0x50, 0x7C], 120, 0x1234),
-            ([0x5E, 0x34, 0x6A], [0x4E, 0x2A, 0x5A], 150, 0xBEEF),
-            ([0x2E, 0x18, 0x3C], [0x24, 0x12, 0x30], 182, 0x7777),
-        ];
-        for (k, (lighter, darker, _, _)) in layers.iter().enumerate() {
-            f.palette[SKY + k * 2] = lighter.map(darken);
-            f.palette[SKY + k * 2 + 1] = darker.map(darken);
-        }
-        // estrelas
-        f.palette[SKY + 6] = [0xFF, 0xF4, 0xD8].map(darken);
-
-        for (y, row) in f.px.iter_mut().enumerate() {
-            // degradê em faixas de 2 linhas, como pixel art
-            let shade = ((y / 2) * SKY / (HEIGHT / 2)).min(SKY - 1);
-            row.fill(BACKGROUND_BASE + shade as u8);
-        }
-        let mut seed = 0x9E37_79B9u32;
-        let mut rnd = || {
-            seed ^= seed << 13;
-            seed ^= seed >> 17;
-            seed ^= seed << 5;
-            seed
-        };
-        for _ in 0..70 {
-            let (x, y) = (rnd() as usize % WIDTH, rnd() as usize % 90);
-            f.px[y][x] = BACKGROUND_BASE + SKY as u8 + 6;
-        }
-        for (k, (_, _, base, seed)) in layers.iter().enumerate() {
-            let mut s = *seed;
-            let mut h: i32 = 0;
-            let mut target: i32 = 0;
-            for x in 0..WIDTH {
-                // alvo novo a cada 24 colunas; a altura anda até ele de 1 em 1 (encostas em degrau)
-                if x % 24 == 0 {
-                    s = s.wrapping_mul(1_103_515_245).wrapping_add(12345);
-                    target = ((s >> 16) % 46) as i32 - 10;
-                }
-                h += (target - h).signum();
-                let top = (*base as i32 - h).clamp(0, HEIGHT as i32 - 1) as usize;
-                for (y, row) in f.px.iter_mut().enumerate().skip(top) {
-                    // lado iluminado: as colunas à esquerda do pico de cada degrau
-                    let shade = if (x / 6 + y / 6) % 3 == 0 { 1 } else { 0 };
-                    row[x] = BACKGROUND_BASE + (SKY + k * 2 + shade) as u8;
-                }
-            }
-        }
+        .paint(e);
         f
+    }
+
+    /// Grava no formato `.fnd` (o inverso de [`Background::from_file`]).
+    pub fn write(&self, out: &mut [u8; FILE_SIZE]) {
+        out[..8].copy_from_slice(MAGIC);
+        for (o, c) in out[8..8 + BACKGROUND_COLORS * 3]
+            .as_chunks_mut::<3>()
+            .0
+            .iter_mut()
+            .zip(&self.palette)
+        {
+            *o = *c;
+        }
+        for (o, &p) in out[8 + BACKGROUND_COLORS * 3..]
+            .iter_mut()
+            .zip(self.px.as_flattened())
+        {
+            *o = p - BACKGROUND_BASE;
+        }
+    }
+}
+
+impl Wallpaper for Background {
+    fn draw(&self, t: &mut Canvas) {
+        t.px = self.px;
+        let b = usize::from(BACKGROUND_BASE);
+        t.palette[b..b + BACKGROUND_COLORS].copy_from_slice(&self.palette);
+    }
+}
+
+/// Pintado na hora, direto na tela.
+impl Wallpaper for Style {
+    fn draw(&self, t: &mut Canvas) {
+        let b = usize::from(BACKGROUND_BASE);
+        Painter {
+            px: &mut t.px,
+            palette: &mut t.palette[b..b + BACKGROUND_COLORS],
+        }
+        .paint(*self);
     }
 }
 
@@ -182,11 +170,26 @@ impl Rnd {
     }
 }
 
-impl Background {
-    fn empty() -> Self {
-        Background {
-            px: [[BACKGROUND_BASE; WIDTH]; HEIGHT],
-            palette: [[0; 3]; BACKGROUND_COLORS],
+/// Pinta um estilo em pixels e numa paleta de 160 cores: os de um [`Background`] ou os da tela.
+struct Painter<'a> {
+    px: &'a mut [[u8; WIDTH]; HEIGHT],
+    palette: &'a mut [[u8; 3]],
+}
+
+impl Painter<'_> {
+    fn paint(&mut self, e: Style) {
+        // na tela sobra o desenho de antes: todo estilo começa do zero
+        for l in self.px.iter_mut() {
+            l.fill(BACKGROUND_BASE);
+        }
+        self.palette.fill([0; 3]);
+        match e {
+            Style::Landscape => self.landscape(),
+            Style::Starry => self.starry(),
+            Style::Synthwave => self.synthwave(),
+            Style::Checkers => self.checkers(),
+            Style::TestBars => self.test_bars(),
+            Style::Plain => self.plain(),
         }
     }
 
@@ -204,43 +207,98 @@ impl Background {
         }
     }
 
-    pub fn generate(e: Style) -> Self {
-        match e {
-            Style::Landscape => Background::landscape(),
-            Style::Starry => Background::starry(),
-            Style::Synthwave => Background::synthwave(),
-            Style::Checkers => Background::checkers(),
-            Style::TestBars => Background::test_bars(),
-            Style::Plain => Background::plain(),
+    /// A paisagem padrão.
+    fn landscape(&mut self) {
+        // céu: 96 tons do roxo da noite ao laranja do horizonte
+        const SKY: usize = 96;
+        let top = [0x24, 0x18, 0x48];
+        let horizon = [0xF0, 0x8A, 0x6A];
+        for (i, c) in self.palette.iter_mut().take(SKY).enumerate() {
+            let t = i as u32;
+            let mix = |a: u8, b: u8| {
+                ((a as u32 * (SKY as u32 - 1 - t) + b as u32 * t) / (SKY as u32 - 1)) as u8
+            };
+            *c = [
+                darken(mix(top[0], horizon[0])),
+                darken(mix(top[1], horizon[1])),
+                darken(mix(top[2], horizon[2])),
+            ];
+        }
+        // montanhas: 3 camadas, do fundo (mais clara) para a frente (mais escura), 2 tons cada
+        let layers: [([u8; 3], [u8; 3], usize, u32); 3] = [
+            ([0x9A, 0x5E, 0x8C], [0x86, 0x50, 0x7C], 120, 0x1234),
+            ([0x5E, 0x34, 0x6A], [0x4E, 0x2A, 0x5A], 150, 0xBEEF),
+            ([0x2E, 0x18, 0x3C], [0x24, 0x12, 0x30], 182, 0x7777),
+        ];
+        for (k, (lighter, darker, _, _)) in layers.iter().enumerate() {
+            self.palette[SKY + k * 2] = lighter.map(darken);
+            self.palette[SKY + k * 2 + 1] = darker.map(darken);
+        }
+        // estrelas
+        self.palette[SKY + 6] = [0xFF, 0xF4, 0xD8].map(darken);
+
+        for (y, row) in self.px.iter_mut().enumerate() {
+            // degradê em faixas de 2 linhas, como pixel art
+            let shade = ((y / 2) * SKY / (HEIGHT / 2)).min(SKY - 1);
+            row.fill(BACKGROUND_BASE + shade as u8);
+        }
+        let mut seed = 0x9E37_79B9u32;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        for _ in 0..70 {
+            let (x, y) = (rnd() as usize % WIDTH, rnd() as usize % 90);
+            self.px[y][x] = BACKGROUND_BASE + SKY as u8 + 6;
+        }
+        for (k, (_, _, base, seed)) in layers.iter().enumerate() {
+            let mut s = *seed;
+            let mut h: i32 = 0;
+            let mut target: i32 = 0;
+            for x in 0..WIDTH {
+                // alvo novo a cada 24 colunas; a altura anda até ele de 1 em 1 (encostas em degrau)
+                if x % 24 == 0 {
+                    s = s.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                    target = ((s >> 16) % 46) as i32 - 10;
+                }
+                h += (target - h).signum();
+                let top = (*base as i32 - h).clamp(0, HEIGHT as i32 - 1) as usize;
+                for (y, row) in self.px.iter_mut().enumerate().skip(top) {
+                    // lado iluminado: as colunas à esquerda do pico de cada degrau
+                    let shade = if (x / 6 + y / 6) % 3 == 0 { 1 } else { 0 };
+                    row[x] = BACKGROUND_BASE + (SKY + k * 2 + shade) as u8;
+                }
+            }
         }
     }
 
-    fn starry() -> Self {
-        let mut f = Background::empty();
+    fn starry(&mut self) {
         const N: usize = 64;
-        f.gradient(0, N, [0x05, 0x08, 0x1C], [0x1E, 0x2A, 0x5A]);
-        for (y, l) in f.px.iter_mut().enumerate() {
+        self.gradient(0, N, [0x05, 0x08, 0x1C], [0x1E, 0x2A, 0x5A]);
+        for (y, l) in self.px.iter_mut().enumerate() {
             l.fill(BACKGROUND_BASE + ((y / 2) * N / (HEIGHT / 2)).min(N - 1) as u8);
         }
         let glow = [
-            f.color(N, [0x70, 0x78, 0x98]),
-            f.color(N + 1, [0xB8, 0xC0, 0xE0]),
-            f.color(N + 2, [0xFF, 0xFF, 0xFF]),
+            self.color(N, [0x70, 0x78, 0x98]),
+            self.color(N + 1, [0xB8, 0xC0, 0xE0]),
+            self.color(N + 2, [0xFF, 0xFF, 0xFF]),
         ];
         let mut r = Rnd(0xC0FF_EE11);
         for _ in 0..260 {
             let (x, y) = (r.next() as usize % WIDTH, r.next() as usize % HEIGHT);
             let b = glow[(r.next() % 7).min(2) as usize];
-            f.px[y][x] = b;
+            self.px[y][x] = b;
             if b == glow[2] && x + 1 < WIDTH && y + 1 < HEIGHT {
                 // as mais fortes ganham uma cruz
-                f.px[y][x + 1] = glow[1];
-                f.px[y + 1][x] = glow[1];
+                self.px[y][x + 1] = glow[1];
+                self.px[y + 1][x] = glow[1];
             }
         }
         // lua cheia com duas crateras
-        let moon = f.color(N + 3, [0xF4, 0xEE, 0xD0]);
-        let crater = f.color(N + 4, [0xC8, 0xC0, 0xA0]);
+        let moon = self.color(N + 3, [0xF4, 0xEE, 0xD0]);
+        let crater = self.color(N + 4, [0xC8, 0xC0, 0xA0]);
         let (cx, cy, radius) = (250i32, 52i32, 18i32);
         for y in cy - radius..=cy + radius {
             for x in cx - radius..=cx + radius {
@@ -248,24 +306,22 @@ impl Background {
                 if d <= radius * radius {
                     let in_crater = (x - cx + 6).pow(2) + (y - cy + 4).pow(2) < 20
                         || (x - cx - 5).pow(2) + (y - cy - 6).pow(2) < 12;
-                    f.px[y as usize][x as usize] = if in_crater { crater } else { moon };
+                    self.px[y as usize][x as usize] = if in_crater { crater } else { moon };
                 }
             }
         }
-        f
     }
 
-    fn synthwave() -> Self {
-        let mut f = Background::empty();
+    fn synthwave(&mut self) {
         const SKY: usize = 80;
         const HORIZON: usize = 150;
-        f.gradient(0, SKY, [0x1A, 0x06, 0x3A], [0xF0, 0x4A, 0x9A]);
-        for (y, l) in f.px.iter_mut().enumerate().take(HORIZON) {
+        self.gradient(0, SKY, [0x1A, 0x06, 0x3A], [0xF0, 0x4A, 0x9A]);
+        for (y, l) in self.px.iter_mut().enumerate().take(HORIZON) {
             l.fill(BACKGROUND_BASE + (y * SKY / HORIZON).min(SKY - 1) as u8);
         }
         // sol com faixas, do amarelo ao laranja
         const SUN: usize = 24;
-        f.gradient(SKY, SUN, [0xFF, 0xE8, 0x6A], [0xFF, 0x5A, 0x7A]);
+        self.gradient(SKY, SUN, [0xFF, 0xE8, 0x6A], [0xFF, 0x5A, 0x7A]);
         let (cx, cy, radius) = (160i32, 118i32, 46i32);
         for y in cy - radius..HORIZON as i32 {
             let band = y > cy && (y - cy) % 8 < ((y - cy) / 8).min(5);
@@ -276,51 +332,47 @@ impl Background {
                 if (x - cx).pow(2) + (y - cy).pow(2) <= radius * radius {
                     let shade =
                         ((y - (cy - radius)) as usize * SUN / (2 * radius as usize)).min(SUN - 1);
-                    f.px[y as usize][x as usize] = BACKGROUND_BASE + (SKY + shade) as u8;
+                    self.px[y as usize][x as usize] = BACKGROUND_BASE + (SKY + shade) as u8;
                 }
             }
         }
         // chão escuro com a grade em perspectiva
-        let ground = f.color(SKY + SUN, [0x10, 0x02, 0x1E]);
-        let grid = f.color(SKY + SUN + 1, [0xFF, 0x3A, 0xC8]);
-        for l in f.px.iter_mut().skip(HORIZON) {
+        let ground = self.color(SKY + SUN, [0x10, 0x02, 0x1E]);
+        let grid = self.color(SKY + SUN + 1, [0xFF, 0x3A, 0xC8]);
+        for l in self.px.iter_mut().skip(HORIZON) {
             l.fill(ground);
         }
         // horizontais cada vez mais espaçadas
         // em décimos de pixel: o espaço cresce 35% a cada linha
         let (mut y, mut spacing) = (HORIZON * 10, 20);
         while y / 10 < HEIGHT {
-            f.px[y / 10].fill(grid);
+            self.px[y / 10].fill(grid);
             y += spacing;
             spacing = spacing * 135 / 100;
         }
         // verticais saindo do ponto de fuga
         for k in -12i32..=12 {
-            for (y, row) in f.px.iter_mut().enumerate().skip(HORIZON) {
+            for (y, row) in self.px.iter_mut().enumerate().skip(HORIZON) {
                 let x = 160 + k * 6 * (y - HORIZON + 4) as i32 / 4;
                 if (0..WIDTH as i32).contains(&x) {
                     row[x as usize] = grid;
                 }
             }
         }
-        f
     }
 
-    fn checkers() -> Self {
-        let mut f = Background::empty();
-        let a = f.color(0, [0x2E, 0x30, 0x3A]);
-        let b = f.color(1, [0x24, 0x26, 0x2E]);
-        for (y, l) in f.px.iter_mut().enumerate() {
+    fn checkers(&mut self) {
+        let a = self.color(0, [0x2E, 0x30, 0x3A]);
+        let b = self.color(1, [0x24, 0x26, 0x2E]);
+        for (y, l) in self.px.iter_mut().enumerate() {
             for (x, p) in l.iter_mut().enumerate() {
                 *p = if (x / 16 + y / 16) % 2 == 0 { a } else { b };
             }
         }
-        f
     }
 
-    fn test_bars() -> Self {
+    fn test_bars(&mut self) {
         // barras de cor no padrão das de teste de TV, com uma faixa de cinzas embaixo
-        let mut f = Background::empty();
         let colors = [
             [0xC0, 0xC0, 0xC0],
             [0xC0, 0xC0, 0x00],
@@ -330,12 +382,12 @@ impl Background {
             [0xC0, 0x00, 0x00],
             [0x00, 0x00, 0xC0],
         ];
-        let idx: [u8; 7] = core::array::from_fn(|i| f.color(i, colors[i]));
+        let idx: [u8; 7] = core::array::from_fn(|i| self.color(i, colors[i]));
         let grays: [u8; 8] = core::array::from_fn(|i| {
             let v = (i * 255 / 7) as u8;
-            f.color(7 + i, [v, v, v])
+            self.color(7 + i, [v, v, v])
         });
-        for (y, l) in f.px.iter_mut().enumerate() {
+        for (y, l) in self.px.iter_mut().enumerate() {
             for (x, p) in l.iter_mut().enumerate() {
                 *p = if y < HEIGHT * 2 / 3 {
                     idx[x * 7 / WIDTH]
@@ -344,42 +396,13 @@ impl Background {
                 };
             }
         }
-        f
     }
 
-    fn plain() -> Self {
-        let mut f = Background::empty();
-        let c = f.color(0, [0x30, 0x30, 0x36]);
-        for l in f.px.iter_mut() {
+    fn plain(&mut self) {
+        let c = self.color(0, [0x30, 0x30, 0x36]);
+        for l in self.px.iter_mut() {
             l.fill(c);
         }
-        f
-    }
-
-    /// Grava no formato `.fnd` (o inverso de [`Background::from_file`]).
-    pub fn write(&self, out: &mut [u8; FILE_SIZE]) {
-        out[..8].copy_from_slice(MAGIC);
-        for (o, c) in out[8..8 + BACKGROUND_COLORS * 3]
-            .as_chunks_mut::<3>()
-            .0
-            .iter_mut()
-            .zip(&self.palette)
-        {
-            *o = *c;
-        }
-        for (o, &p) in out[8 + BACKGROUND_COLORS * 3..]
-            .iter_mut()
-            .zip(self.px.as_flattened())
-        {
-            *o = p - BACKGROUND_BASE;
-        }
-    }
-
-    /// Põe o fundo na tela (pixels e as 160 cores dele na paleta).
-    pub fn draw(&self, t: &mut Canvas) {
-        t.px = self.px;
-        let b = usize::from(BACKGROUND_BASE);
-        t.palette[b..b + BACKGROUND_COLORS].copy_from_slice(&self.palette);
     }
 }
 
@@ -398,5 +421,24 @@ mod tests {
             assert!(a.px == b.px && a.palette == b.palette, "{}", s.id());
         }
         assert!(Background::from_file(&buf[..100]).is_none());
+    }
+
+    /// pintar o estilo direto na tela dá o mesmo que gerar o fundo e copiar, mesmo com a tela
+    /// suja do desenho anterior (é o caso da placa, que pinta a cada quadro)
+    #[test]
+    fn style_paints_like_generated() {
+        for s in Style::ALL {
+            let mut painted = Canvas::default();
+            painted.clear(3);
+            painted.palette[200] = [1, 2, 3];
+            s.draw(&mut painted);
+            let mut copied = Canvas::default();
+            Background::generate(s).draw(&mut copied);
+            assert!(
+                painted.px == copied.px && painted.palette == copied.palette,
+                "{}",
+                s.id()
+            );
+        }
     }
 }

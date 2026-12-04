@@ -84,6 +84,12 @@ pub struct Texts {
     pub lang_name: &'static str,
     pub video_mode: &'static str,
     pub change: &'static str,
+    // avisos da placa
+    pub reading_card: &'static str,
+    pub opening: &'static str,
+    pub too_big: &'static str,
+    pub card_error: &'static str,
+    pub no_psram: &'static str,
 }
 
 pub const PT_BR: Texts = Texts {
@@ -125,6 +131,11 @@ pub const PT_BR: Texts = Texts {
     lang_name: "Portugues (BR)",
     video_mode: "Video",
     change: "mudar",
+    reading_card: "lendo o cartao SD...",
+    opening: "abrindo...",
+    too_big: "jogo maior que a PSRAM",
+    card_error: "erro de leitura no cartao",
+    no_psram: "sem PSRAM: so jogos da flash",
 };
 
 pub const EN: Texts = Texts {
@@ -166,6 +177,11 @@ pub const EN: Texts = Texts {
     lang_name: "English",
     video_mode: "Video",
     change: "change",
+    reading_card: "reading the SD card...",
+    opening: "opening...",
+    too_big: "game larger than the PSRAM",
+    card_error: "SD card read error",
+    no_psram: "no PSRAM: flash games only",
 };
 
 #[cfg(test)]

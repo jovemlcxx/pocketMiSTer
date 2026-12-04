@@ -1,7 +1,9 @@
 //! Firmware do pocketMiSTer para a Waveshare RP2350-PiZero (RP2350B, 16 MB de flash).
 //!
-//! - Núcleo 0: menu e emulação (o `nes-core`, o mesmo dos testes do PC).
-//! - Núcleo 1: vídeo DVI 640x480 pelo PIO0 (`video.rs`).
+//! - Núcleo 0: o frontend no estilo do menu do MiSTer (`interface::menu`: sistemas, lista de
+//!   jogos, favoritos, recentes, ajustes e o menu dentro do jogo) e a emulação (o `nes-core`, o
+//!   mesmo dos testes do PC).
+//! - Núcleo 1: vídeo DVI 640x480 pelo PIO0 (`video.rs`): a tela de 320x240 do frontend, dobrada.
 //! - Jogos: do cartão SD (`sd.rs`: pasta `nes/` ou a raiz), abertos na PSRAM de 8 MB
 //!   (`psram.rs`). Sem cartão, do pacote gravado na flash a 8 MB (`cargo xtask pack`, depois
 //!   `picotool load pacote.bin -t bin -o 0x10800000`).
@@ -18,7 +20,6 @@
 #![no_std]
 #![no_main]
 
-mod menu;
 mod pads;
 mod psram;
 mod sd;
@@ -26,12 +27,14 @@ mod serial;
 mod usbh;
 mod video;
 
-use core::fmt::Write as _;
 use core::ptr::addr_of_mut;
 use embedded_hal::digital::{InputPin, OutputPin};
+use interface::canvas::{Button, Canvas, HEIGHT, Overscan, WIDTH};
+use interface::catalog::{self, Item, Kind, System, Warning};
+use interface::menu::{GameAction, GameMenu, Menu};
+use interface::screens;
 use nes_core::Nes;
 use nes_core::nes::LoadError;
-use nes_core::ppu::{H, W};
 use panic_halt as _;
 use rp235x_hal as hal;
 use rp235x_hal::Clock as _;
@@ -72,16 +75,23 @@ const XTAL_HZ: u32 = 12_000_000;
 /// onde o pacote de jogos fica na flash mapeada (8 MB depois do começo)
 const PACK_ADDR: usize = 0x1080_0000;
 const PACK_MAX: usize = 8 << 20;
+/// a versão, no canto da tela inicial
+const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 
 /// pilha do núcleo 1 (o tamanho é em palavras: 2048 = 8 KB)
 static CORE1_STACK: Stack<2048> = Stack::new();
 /// O console mora num `static` e é religado no lugar a cada jogo (`Nes::restart`): tem 110 KB, e
-/// montado na pilha não cabe. No menu, a imagem dele (`bus.ppu.fb`) serve de tela.
+/// montado na pilha não cabe.
 static mut NES: Nes<'static> = Nes::blank();
 static mut GAMES: [sd::Game; sd::MAX_GAMES] = [sd::Game::EMPTY; sd::MAX_GAMES];
+/// A tela do frontend (77 KB), desenhada aqui e copiada para o vídeo no apagamento
+/// (`video::show_canvas`).
+static mut CANVAS: Canvas = Canvas {
+    px: [[0; WIDTH]; HEIGHT],
+    palette: [[0; 3]; 256],
+};
 
 type Delay = hal::Timer<hal::timer::CopyableTimer0>;
-type Screen = [[u8; W]; H];
 
 unsafe extern "C" {
     /// Fim dos `static` na RAM (símbolo do cortex-m-rt): a pilha desce do topo até aqui. Não
@@ -136,9 +146,10 @@ fn xip_misses() -> (u32, u32) {
     (acc, acc.saturating_sub(hit))
 }
 
-/// Mostra um quadro (espera o apagamento vertical) e avisa que o laço principal está vivo.
-fn show(fb: &Screen) {
-    video::copy_frame(fb);
+/// Mostra a tela do frontend (espera o apagamento vertical) e avisa que o laço principal está
+/// vivo.
+fn show(t: &Canvas) {
+    video::show_canvas(t);
     alive();
 }
 
@@ -258,15 +269,29 @@ fn main() -> ! {
         stack_free()
     );
 
-    alive();
+    // SAFETY: CANVAS só é usado pelo núcleo 0, a partir daqui.
+    let canvas = unsafe { &mut *addr_of_mut!(CANVAS) };
+    canvas.palette = interface::theme::default_palette();
+    let mut ui = Menu::default();
+    let tx = ui.lang.texts();
+    screens::message(
+        canvas,
+        &ui.style,
+        "pocketMiSTer",
+        tx.systems,
+        &[tx.reading_card],
+        &[],
+    );
+    show(canvas);
+
     let card = sd::Card::open(peri_hz, timer);
     alive();
-    // SAFETY: GAMES só é usado pelo núcleo 0, aqui.
-    let games = unsafe { &*addr_of_mut!(GAMES) };
     let on_card = card.as_ref().map_or(0, |c| {
-        // SAFETY: como acima; a lista é preenchida uma vez, antes de qualquer leitura.
+        // SAFETY: GAMES só é usado pelo núcleo 0, aqui; é preenchida uma vez, antes de ser lida.
         c.list(unsafe { &mut *addr_of_mut!(GAMES) })
     });
+    // SAFETY: como acima; daqui em diante só é lida.
+    let games = unsafe { &*addr_of_mut!(GAMES) };
     log!("sd: {} jogos", on_card);
 
     // SAFETY: a região do pacote é flash mapeada (XIP), só de leitura, e fica mapeada sempre.
@@ -274,43 +299,63 @@ fn main() -> ! {
         unsafe { core::slice::from_raw_parts(PACK_ADDR as *const u8, PACK_MAX) };
     let pack = nes_core::pack::total_len(flash).map_or(&flash[..0], |n| &flash[..n.min(PACK_MAX)]);
 
-    // a lista do menu: o cartão, se tiver jogos; senão o pacote da flash
+    // Os jogos do cartão, se tiver; senão os do pacote da flash. `names` fica na ordem de onde
+    // vieram; a lista do frontend sai ordenada e guarda os mesmos `&str`.
     let mut names: [&str; sd::MAX_GAMES] = [""; sd::MAX_GAMES];
-    let (source, n) = if on_card > 0 {
-        for (slot, game) in names.iter_mut().zip(&games[..on_card]) {
-            *slot = game.name();
+    let mut sizes = [0u32; sd::MAX_GAMES];
+    let n = if on_card > 0 {
+        for ((name, size), game) in names.iter_mut().zip(&mut sizes).zip(&games[..on_card]) {
+            *name = game.name();
+            *size = game.size;
         }
-        ("jogos do cartao SD", on_card)
+        on_card
     } else {
         let n = nes_core::pack::count(pack).unwrap_or(0).min(names.len());
-        for (k, slot) in names.iter_mut().enumerate().take(n) {
-            *slot = nes_core::pack::entry(pack, k).map_or("?", |e| e.0);
+        for (k, (name, size)) in names.iter_mut().zip(&mut sizes).enumerate().take(n) {
+            if let Some((e, rom)) = nes_core::pack::entry(pack, k) {
+                *name = e;
+                *size = rom.len() as u32;
+            }
         }
-        ("jogos da flash", n)
+        n
     };
+    let mut list = [Item {
+        name: "",
+        tipo: Kind::Folder,
+    }; sd::MAX_GAMES];
+    for (item, (&name, &size)) in list.iter_mut().zip(names.iter().zip(&sizes)).take(n) {
+        *item = Item {
+            name,
+            tipo: Kind::Game {
+                size,
+                warning: None,
+            },
+        };
+    }
+    catalog::sort_items(System::Nes, &mut list[..n]);
+    let list = &list[..n];
 
     loop {
         // SAFETY: NES só é usado pelo núcleo 0, neste laço.
         let nes = unsafe { &mut *addr_of_mut!(NES) };
-        let fb = &mut nes.bus.ppu.fb;
-        let i = choose(fb, source, &names[..n], &mut pad1, &mut timer);
+        let k = choose(canvas, &mut ui, list, &mut pad1, &mut timer);
+        // de volta à origem pelo nome: o item da lista é o mesmo `&str` de `names`
+        let Some(i) = names[..n]
+            .iter()
+            .position(|s| core::ptr::eq(*s, list[k].name))
+        else {
+            continue;
+        };
+        let title = catalog::display_name(System::Nes, names[i], true);
+        let tx = ui.lang.texts();
         let rom: &'static [u8] = match &card {
             Some(card) if on_card > 0 => {
                 if psram_len == 0 {
-                    notice(
-                        fb,
-                        &[
-                            names[i],
-                            "sem a PSRAM so abrem os",
-                            "jogos gravados na flash",
-                        ],
-                        &mut pad1,
-                        &mut timer,
-                    );
+                    notice(canvas, &ui, title, &[tx.no_psram], &mut pad1, &mut timer);
                     continue;
                 }
-                menu::message(fb, &["abrindo", names[i]]);
-                show(fb);
+                screens::message(canvas, &ui.style, title, tx.games, &[tx.opening], &[]);
+                show(canvas);
                 // SAFETY: a PSRAM só é usada aqui, pelo núcleo 0, e o console soltou o jogo
                 // anterior (`eject`) antes de voltar ao menu: nada mais aponta para ela.
                 let buf = unsafe { psram::memory(psram_len) };
@@ -319,10 +364,10 @@ fn main() -> ! {
                     Err(e) => {
                         log!("sd: {} nao abriu ({:?})", names[i], e);
                         let why = match e {
-                            sd::LoadError::TooBig => "jogo maior que a PSRAM",
-                            sd::LoadError::Card => "erro de leitura no cartao",
+                            sd::LoadError::TooBig => tx.too_big,
+                            sd::LoadError::Card => tx.card_error,
                         };
-                        notice(fb, &[names[i], why], &mut pad1, &mut timer);
+                        notice(canvas, &ui, title, &[why], &mut pad1, &mut timer);
                         continue;
                     }
                 }
@@ -335,23 +380,19 @@ fn main() -> ! {
         match nes.restart(rom) {
             Ok(()) => {
                 log!("jogo: {} ({} bytes)", names[i], rom.len());
-                play(nes, &mut pad1, &mut pad2, &mut timer);
+                ui.played(k);
+                play(nes, canvas, &ui, title, &mut pad1, &mut pad2, &mut timer);
                 nes.eject();
             }
             Err(e) => {
                 log!("jogo: {} nao serve ({:?})", names[i], e);
-                let mut why = menu::Line::new();
-                let _ = match e {
-                    LoadError::NotInes => write!(why, "nao e uma ROM de NES"),
-                    LoadError::Truncated => write!(why, "arquivo incompleto"),
-                    LoadError::Mapper(id) => write!(why, "mapper {id} ainda nao suportado"),
+                let w = match e {
+                    LoadError::Mapper(id) => Warning::Mapper(u16::from(id)),
+                    _ => Warning::Invalid,
                 };
-                notice(
-                    &mut nes.bus.ppu.fb,
-                    &[names[i], why.as_str()],
-                    &mut pad1,
-                    &mut timer,
-                );
+                let mut buf = [0u8; 48];
+                let why = screens::warning_text(System::Nes, w, tx, &mut buf);
+                notice(canvas, &ui, title, &[why], &mut pad1, &mut timer);
             }
         }
     }
@@ -366,17 +407,27 @@ fn read_pad1(
     pad.read(timer) | usbh::pad() | serial::test_pad()
 }
 
-/// Mostra um aviso por uns 4 segundos, ou até apertarem um botão.
+/// Mostra um aviso até apertarem um botão (ou uns 4 segundos).
 fn notice(
-    fb: &mut Screen,
+    canvas: &mut Canvas,
+    ui: &Menu,
+    title: &str,
     lines: &[&str],
     pad: &mut pads::Pad<impl OutputPin, impl OutputPin, impl InputPin>,
     timer: &mut Delay,
 ) {
-    menu::message(fb, lines);
+    let tx = ui.lang.texts();
+    screens::message(
+        canvas,
+        &ui.style,
+        title,
+        tx.games,
+        lines,
+        &[(&[Button::A], tx.ok)],
+    );
     let mut prev = u16::MAX;
     for _ in 0..240 {
-        show(fb);
+        show(canvas);
         let s = read_pad1(pad, timer);
         if s & !prev != 0 {
             break;
@@ -385,71 +436,39 @@ fn notice(
     }
 }
 
-/// Menu até o jogador escolher; devolve o índice do jogo em `names`.
+/// O frontend até escolherem um jogo; devolve a posição dele em `list`.
 fn choose(
-    fb: &mut Screen,
-    source: &str,
-    names: &[&str],
+    canvas: &mut Canvas,
+    ui: &mut Menu,
+    list: &[Item],
     pad: &mut pads::Pad<impl OutputPin, impl OutputPin, impl InputPin>,
     timer: &mut Delay,
 ) -> usize {
-    let n = names.len();
-    if n == 0 {
-        menu::message(
-            fb,
-            &[
-                "nenhum jogo encontrado",
-                "cartao SD (FAT32): ponha os",
-                ".nes na pasta nes/ ou na raiz",
-                "sem cartao: cargo xtask pack",
-            ],
-        );
-        loop {
-            show(fb);
-            // sem jogos não há o que escolher, mas um controle ligado ainda é reconhecido
-            let _ = usbh::pad();
-        }
-    }
-    let (mut sel, mut top, mut prev, mut hold) = (0usize, 0usize, u16::MAX, 0u32);
+    ui.ignore_held();
     loop {
-        let s = read_pad1(pad, timer);
-        let fresh = s & !prev;
-        // segurar repete a cada 6 quadros, depois de 20
-        hold = if s & (pads::snes::UP | pads::snes::DOWN) != 0 && s == prev {
-            hold + 1
-        } else {
-            0
-        };
-        let moving = fresh | if hold > 20 && hold % 6 == 0 { s } else { 0 };
-        if moving & pads::snes::DOWN != 0 && sel + 1 < n {
-            sel += 1;
+        if let Some(k) = ui.input(read_pad1(pad, timer), list) {
+            return k;
         }
-        if moving & pads::snes::UP != 0 && sel > 0 {
-            sel -= 1;
-        }
-        if fresh & (pads::snes::A | pads::snes::START) != 0 {
-            return sel;
-        }
-        if sel < top {
-            top = sel;
-        } else if sel >= top + menu::LIST_ROWS {
-            top = sel + 1 - menu::LIST_ROWS;
-        }
-        prev = s;
-        menu::draw(fb, source, names, sel, top);
-        show(fb);
+        ui.draw(canvas, list, VERSION);
+        show(canvas);
     }
 }
 
-/// Roda o jogo até Select + Start ficarem apertados por 1 s no controle 1.
+/// Roda o jogo até escolherem "Voltar ao menu" no menu do jogo (Select + Start no controle 1).
 fn play(
     nes: &mut Nes<'static>,
+    canvas: &mut Canvas,
+    ui: &Menu,
+    title: &str,
     pad1: &mut pads::Pad<impl OutputPin, impl OutputPin, impl InputPin>,
     pad2: &mut pads::Pad<impl OutputPin, impl OutputPin, impl InputPin>,
     timer: &mut Delay,
 ) {
-    let mut exit_hold = 0;
     let combo = pads::snes::SELECT | pads::snes::START;
+    let mut overscan = Overscan::default();
+    // botões que já estavam seguros (o A que abriu o jogo, o que fechou o menu) só chegam ao
+    // jogo depois de soltos
+    let mut held_before = u16::MAX;
     // `busy`: microssegundos gastos só na emulação (sem a espera pelo vídeo), para o log
     let (mut frames, mut since, mut busy) = (0u32, timer.get_counter(), 0u64);
     // acessos à flash e faltas no cache dela durante a emulação, somados
@@ -460,13 +479,18 @@ fn play(
         let (s1, s2) = pads::read_both(pad1, pad2, timer);
         // controle 1: o do conector, o da porta USB e os botões de teste da porta serial
         let s1 = s1 | usbh::pad() | serial::test_pad();
-        exit_hold = if s1 & combo == combo {
-            exit_hold + 1
-        } else {
-            0
-        };
-        if exit_hold > 60 {
-            return;
+        held_before &= s1;
+        let s1 = s1 & !held_before;
+        if s1 & combo == combo {
+            match game_menu(nes, canvas, ui, title, overscan.crop, pad1, timer) {
+                GameAction::Resume => {}
+                GameAction::Reset => nes.reset(),
+                GameAction::Quit => return,
+            }
+            held_before = u16::MAX;
+            (frames, since, busy) = (0, timer.get_counter(), 0);
+            (fetches, misses) = (0, 0);
+            continue;
         }
         nes.bus.pad = [pads::to_nes(s1), pads::to_nes(s2)];
         if nes.bus.pad != last_pad {
@@ -482,7 +506,9 @@ fn play(
         busy += (timer.get_counter() - started).to_micros();
         fetches += u64::from(acc);
         misses += u64::from(miss);
-        show(&nes.bus.ppu.fb);
+        overscan.update(&nes.bus.ppu.fb);
+        video::show_nes(&nes.bus.ppu.fb, overscan.crop);
+        alive();
         frames += 1;
         if frames == 300 {
             let now = timer.get_counter();
@@ -501,5 +527,25 @@ fn play(
             (frames, since, busy) = (0, now, 0);
             (fetches, misses) = (0, 0);
         }
+    }
+}
+
+/// O menu dentro do jogo, por cima do quadro parado, até escolherem uma opção.
+fn game_menu(
+    nes: &Nes<'static>,
+    canvas: &mut Canvas,
+    ui: &Menu,
+    title: &str,
+    crop: bool,
+    pad: &mut pads::Pad<impl OutputPin, impl OutputPin, impl InputPin>,
+    timer: &mut Delay,
+) -> GameAction {
+    let mut m = GameMenu::default();
+    loop {
+        if let Some(a) = m.input(read_pad1(pad, timer)) {
+            return a;
+        }
+        m.draw(canvas, &nes.bus.ppu.fb, crop, title, ui);
+        show(canvas);
     }
 }
