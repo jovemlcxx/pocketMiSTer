@@ -13,9 +13,28 @@ instrução; a ROM na janela da PSRAM). A bancada em Rust dá os mesmos números
 Instruções por quadro. O Rust ficou abaixo do C (ADR-005). Com a APU, o Castlevania III ficou até mais leve que
 antes porque a IRQ do VRC6 passou a ser prevista em vez de contada a cada ciclo.
 
-Na placa: com 1,0 a 1,5 ciclo por instrução, 60 quadros por segundo pedem de **270 a 400 MHz**. O firmware atual
-roda a 252 MHz (o relógio que o DVI 640x480 pede), então deve ficar perto de 40 quadros por segundo: a próxima
-etapa é subir o relógio com outro modo de vídeo ou dividir a emulação entre os dois núcleos (`rust/MAP.md`).
+Na placa: com 1,0 a 1,5 ciclo por instrução, esses números pediam de **270 a 400 MHz** para 60 quadros por
+segundo, acima dos 252 MHz do firmware. Em 01/12 o núcleo ficou mais barato e passou a caber (seção seguinte).
+
+## Núcleo mais barato (01/12/2026)
+
+Mesmo comportamento, menos instruções (ADR-015). Bancada, instruções M33 por quadro:
+
+| Jogo (quadros medidos) | 30/11 | 01/12 |
+|---|---|---|
+| 8 Eyes (2000-2002, tela de espera) | 5,50 M | **2,49 M** |
+| Kirby's Adventure (1100-1102) | 4,74 M | **2,25 M** |
+| Probotector II (860-862) | 4,52 M | **2,31 M** |
+| 1943 (1400-1402) | 4,29 M | **2,08 M** |
+| Castlevania III / Akumajou Densetsu (1230-1232) | 4,23 M | **1,93 M** |
+
+Na placa, a 252 MHz, com o jogo lido da PSRAM: de 10 a 14 ms de emulação por quadro e 59-60 quadros por segundo em
+8 Eyes, 1943, Akumajou Densetsu, Abadox, DragonStrike, Adventures of Lolo 3, Battle City e Circus Charlie. No 8 Eyes
+eram de 23 a 30 ms em 30/11. Com o núcleo de 03/12, a placa mede de 6,7 a 9,1 ms no 1943 e 7,9 ms no 8 Eyes.
+
+Onde as instruções iam, pelo perfil por linha do Probotector II em 30/11 (4,52 M): 1,9 M no fundo (250 por bloco
+de 8 pixels), 1,1 M no acesso e nas conferências de cada ciclo do processador (38 instruções por ciclo) e o resto
+em sprites, som e previsão de eventos. O que foi feito e o que falta está em [`optimization-plan.md`](optimization-plan.md).
 
 ## Medido na placa (30/11/2026)
 
