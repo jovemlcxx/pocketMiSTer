@@ -251,6 +251,7 @@ pub fn simulate(args: &[String]) -> Result<bool, String> {
             subfolder: None,
             items: &list,
             sel,
+            top: 0,
             strip_tags: true,
         };
         screens::games(&mut t, &*background, &folder, fav, tx);
@@ -263,6 +264,7 @@ pub fn simulate(args: &[String]) -> Result<bool, String> {
             subfolder: Some("Homebrew"),
             items: &homebrew_list,
             sel: 1,
+            top: 0,
             strip_tags: true,
         };
         screens::games(&mut t, &*background, &folder, |_| false, tx);
@@ -399,6 +401,7 @@ fn options(out_dir: &Path, sd: &Path, list: &[Item]) -> Result<(), String> {
             subfolder: None,
             items: list,
             sel,
+            top: 0,
             strip_tags: true,
         };
         screens::games(&mut t, &*default_bg, &folder, fav, tx);
@@ -458,7 +461,7 @@ fn options(out_dir: &Path, sd: &Path, list: &[Item]) -> Result<(), String> {
         (tx.colors, theme::SCHEMES[0].name_pt),
         (tx.background, "landscape"),
         (tx.lang, tx.lang_name),
-        (tx.video_mode, "640x480 4:3"),
+        (tx.monitor, "4:3"),
     ];
     screens::settings(&mut t, &*default_bg, &items, 1, tx);
     compose(&t, mode)
