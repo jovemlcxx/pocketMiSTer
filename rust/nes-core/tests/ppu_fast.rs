@@ -196,11 +196,16 @@ fn fast_ppu_matches_reference() {
             }
             assert_eq!(state(&a), state(&b), "semente {seed}, op {k}");
             if k & 31 == 31 {
-                assert_eq!(
-                    fnv(a.fb.as_flattened()),
-                    fnv(b.fb.as_flattened()),
-                    "semente {seed}, op {k}: imagem"
-                );
+                b.settle();
+                for (y, (ra, rb)) in a.fb.iter().zip(&b.fb).enumerate() {
+                    if let Some(x) = (0..256).find(|&x| ra[x] != rb[x]) {
+                        panic!(
+                            "semente {seed}, op {k}: linha {y} a partir da coluna {x}:\n{:02x?}\n{:02x?}",
+                            &ra[x..],
+                            &rb[x..]
+                        );
+                    }
+                }
                 assert_eq!(fnv(&a.vram), fnv(&b.vram), "semente {seed}, op {k}: VRAM");
             }
         }

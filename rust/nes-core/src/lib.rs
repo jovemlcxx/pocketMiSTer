@@ -5,6 +5,7 @@
 
 pub mod apu;
 pub mod cpu;
+pub mod line;
 pub mod mapper;
 pub mod nes;
 pub mod pack;
