@@ -554,8 +554,15 @@ impl Mapper {
                     *nt = NAMES + u16::from(v >> (i * 2) & 3) * 0x400;
                 }
             }
-            0x5106 => ppu.vram[usize::from(NT_FILL)..][..0x3C0].fill(v),
-            0x5107 => ppu.vram[usize::from(NT_FILL)..][0x3C0..0x400].fill((v & 3) * 0x55),
+            0x5106 | 0x5107 => {
+                ppu.settle();
+                let (tiles, atts) = ppu.vram[usize::from(NT_FILL)..][..0x400].split_at_mut(0x3C0);
+                if addr == 0x5106 {
+                    tiles.fill(v);
+                } else {
+                    atts.fill((v & 3) * 0x55);
+                }
+            }
             0x5114..=0x5117 => {
                 self.reg[usize::from(addr - 0x5114)] = v;
                 self.mmc5_prg();
@@ -577,6 +584,7 @@ impl Mapper {
             0x5C00..=0x5FFF if self.ram_mode != 3 => {
                 // nos modos em que a ExRAM é tabela de nomes, fora do desenho entra 0
                 let open = self.ram_mode == 2 || ppu.line_count != 0;
+                ppu.settle();
                 ppu.vram[usize::from(NT_EXRAM + (addr & 0x3FF))] = if open { v } else { 0 };
             }
             _ => {}

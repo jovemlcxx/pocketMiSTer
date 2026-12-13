@@ -9,6 +9,11 @@
 //! - a subida de A12 que o MMC3 conta não chama o mapper: soma em `a12_rises`, que o sistema
 //!   consome logo depois de andar com a PPU ([`Ppu::take_a12_rises`]). O mapper só muda de estado
 //!   em escrita do CPU, e o sistema sincroniza a PPU antes de cada uma, então a ordem é a mesma.
+//!
+//! As linhas em que o CPU não mexe no meio não são desenhadas aqui: vão para a fila de
+//! [`crate::line`], e `fb` só está em dia no fim do quadro (ou depois de [`Ppu::settle`]).
+
+use crate::line::{Line, Lut, NO_CHR, Queue, Sprites, Tile, VRAM};
 
 /// paleta 2C02 comum aos emuladores (RGB), para mostrar o `fb`
 #[rustfmt::skip]
@@ -176,12 +181,15 @@ fn pal_index(a: u16) -> usize {
     usize::from(if i & 0x13 == 0x10 { i & !0x10 } else { i })
 }
 
-/// página vazia para `chr_page` quando o cartucho usa CHR-RAM
-static NO_CHR: [u8; 0x400] = [0; 0x400];
-
 #[inline(always)]
 fn reverse8(b: u8) -> u8 {
     b.reverse_bits()
+}
+
+/// O byte do registrador de atributos para um tile: todos os bits iguais ao bit `bit` de `att`.
+#[inline(always)]
+fn att_byte(att: u8, bit: u8) -> u16 {
+    if att & bit != 0 { 0xFF } else { 0 }
 }
 
 #[repr(C)]
@@ -303,10 +311,13 @@ pub struct Ppu<'a> {
 
     // vetores grandes no fim: os campos de todo ponto ficam a deslocamento pequeno
     pub chr_rom: &'a [u8],
+    /// as linhas que ainda vão ser desenhadas em `fb`
+    pub queue: Queue<'a>,
     /// A RAM que a PPU enxerga, do cartucho e do console: até 32 KB de padrões e, a partir de
     /// [`NAMES`], quatro tabelas de nomes. O console tem as duas primeiras; as outras são da
-    /// placa de quatro telas, ou a ExRAM e a tabela de preenchimento do MMC5.
-    pub vram: [u8; 0x9000],
+    /// placa de quatro telas, ou a ExRAM e a tabela de preenchimento do MMC5. Quem escreve nela
+    /// chama [`Ppu::settle`] antes: as linhas da fila ainda vão lê-la.
+    pub vram: [u8; VRAM],
     /// mudar só pelo registrador $2004, ou avisar com [`Ppu::oam_changed`]
     pub oam: [u8; 256],
     /// sprites da linha por pixel: cor 0-1, paleta 2-3, atrás 5, sprite 0 bit 6
@@ -320,14 +331,14 @@ pub struct Ppu<'a> {
     /// A cor final (já com o modo cinza) de 4 pixels de fundo de uma vez, por atributo: o índice
     /// junta 4 bits do plano alto e 4 do baixo. Vale para a paleta e o cinza guardados em
     /// `lut_pal` e `lut_grey`; [`Ppu::bg_lut_ready`] a refaz quando eles mudam.
-    bg_lut: [[u32; 256]; 4],
+    pub bg_lut: Lut,
     lut_pal: [u8; 16],
     /// 0 = tabela por fazer
     lut_grey: u8,
     /// quantas vezes a tabela foi refeita no quadro `lut_frame`
     lut_builds: u8,
     lut_frame: u32,
-    /// índice de cor 0-63 por pixel
+    /// índice de cor 0-63 por pixel; em dia no fim do quadro ou depois de [`Ppu::settle`]
     pub fb: [[u8; W]; H],
 }
 
@@ -402,6 +413,7 @@ impl<'a> Ppu<'a> {
             spr_line_ok,
             spr_chunks,
             chr_rom: rom,
+            queue,
             vram,
             oam,
             spr_line,
@@ -484,6 +496,7 @@ impl<'a> Ppu<'a> {
         spr_hi.fill(0);
         spr_addr.fill(0);
         *rom = chr_rom;
+        queue.eject();
         vram.fill(0);
         oam.fill(0);
         spr_line.fill(0);
@@ -499,9 +512,28 @@ impl<'a> Ppu<'a> {
 
     /// Solta a CHR-ROM do cartucho (ver `Nes::eject`).
     pub fn eject(&mut self) {
+        self.settle();
+        self.queue.eject();
         self.chr_rom = &[];
         self.chr_page.fill(&NO_CHR);
         self.spr_page.fill(&NO_CHR);
+    }
+
+    /// Deixa `fb` em dia: desenha as linhas que esperam na fila ou, se é o outro núcleo que
+    /// desenha, espera ele acabar. É preciso antes de ler a imagem e antes de mudar o que as
+    /// linhas da fila ainda vão ler: `vram`, `palette` e `bg_lut`.
+    pub fn settle(&mut self) {
+        while self.queue.busy() {
+            if self.queue.shared {
+                core::hint::spin_loop();
+                continue;
+            }
+            if let Some(line) = self.queue.next() {
+                let out = &mut self.fb[line.row()];
+                line.draw(&self.vram, &self.bg_lut, &self.palette, out);
+            }
+            self.queue.finish();
+        }
     }
 
     /// PPU zerada (como o `static` do C) e ligada.
@@ -544,7 +576,8 @@ impl<'a> Ppu<'a> {
             a12_low_since: 0,
             next_event_dot: 0,
             event_valid: false,
-            vram: [0; 0x9000],
+            queue: Queue::new(),
+            vram: [0; VRAM],
             palette: POWER_ON_PALETTE,
             oam: [0; 256],
             scanline: 0,
@@ -767,6 +800,7 @@ impl<'a> Ppu<'a> {
     }
 
     fn mem_write(&mut self, a: u16, v: u8) {
+        self.settle();
         let a = a & 0x3FFF;
         self.track_a12(a);
         if a < 0x2000 {
@@ -811,8 +845,8 @@ impl<'a> Ppu<'a> {
     fn load_shifters(&mut self) {
         self.bg_lo = (self.bg_lo & 0xFF00) | u16::from(self.pat_lo);
         self.bg_hi = (self.bg_hi & 0xFF00) | u16::from(self.pat_hi);
-        self.at_lo = (self.at_lo & 0xFF00) | if self.at_byte & 1 != 0 { 0xFF } else { 0 };
-        self.at_hi = (self.at_hi & 0xFF00) | if self.at_byte & 2 != 0 { 0xFF } else { 0 };
+        self.at_lo = (self.at_lo & 0xFF00) | att_byte(self.at_byte, 1);
+        self.at_hi = (self.at_hi & 0xFF00) | att_byte(self.at_byte, 2);
     }
     #[inline(always)]
     fn shift_bg(&mut self) {
@@ -1257,6 +1291,7 @@ impl<'a> Ppu<'a> {
     fn draw_end(&mut self) {
         self.v_to_bus();
         self.line_break();
+        self.settle(); // nenhuma linha fica para o quadro seguinte
     }
 
     pub fn write_reg(&mut self, addr: u16, v: u8) {
@@ -1540,19 +1575,25 @@ impl<'a> Ppu<'a> {
     #[inline(always)]
     fn fast_bg_tile(&mut self, dots0: u32) {
         self.a12_low_at(dots0);
+        if self.ctrl & 0x10 != 0 {
+            self.dots = dots0.wrapping_add(5);
+            self.track_a12(0x1000);
+        }
+        self.bg_tile();
+        self.dots = dots0.wrapping_add(8);
+    }
+
+    /// O mesmo, sem os pontos nem A12.
+    #[inline(always)]
+    fn bg_tile(&mut self) {
         self.nt_byte = self.nt_at(0x2000 | (self.v & 0x0FFF));
         let raw = self.nt_at(self.at_addr());
         self.at_byte = self.at_bits(raw);
         let pat_addr = self.bg_pat_addr();
         self.pat_addr = pat_addr;
-        if pat_addr & 0x1000 != 0 {
-            self.dots = dots0.wrapping_add(5);
-            self.track_a12(pat_addr);
-        }
         self.pat_lo = self.chr_at(pat_addr);
         self.pat_hi = self.chr_at(pat_addr + 8);
         self.latch_check(pat_addr + 8);
-        self.dots = dots0.wrapping_add(8);
         self.inc_x();
     }
 
@@ -1571,6 +1612,7 @@ impl<'a> Ppu<'a> {
         if self.lut_builds >= LUT_BUILDS_PER_FRAME {
             return false;
         }
+        self.settle(); // a tabela antiga ainda vale para as linhas da fila
         self.lut_builds += 1;
         self.lut_grey = grey;
         self.lut_pal.copy_from_slice(&self.palette[..16]);
@@ -2074,22 +2116,232 @@ impl<'a> Ppu<'a> {
         self.fast_line_tail();
     }
 
+    /// Uma linha visível inteira, do ponto 1 ao 0 da seguinte (341 pontos), em que ninguém mexe
+    /// na PPU no meio. O desenho vai para a fila; aqui fica só o que o resto do console enxerga.
+    /// Devolve `false`, sem mexer em nada, se a linha tem que ir aos pedaços: atributos que não
+    /// valem para o tile inteiro (só logo depois de a renderização ligar no meio da linha),
+    /// paleta trocada vezes demais no quadro ([`Ppu::bg_lut_ready`]) ou as travas do MMC2/MMC4
+    /// com CHR-RAM, que nenhum cartucho junta.
+    fn whole_line(&mut self) -> bool {
+        let (at_lo, at_hi) = (self.at_lo, self.at_hi);
+        if ((at_lo ^ (at_lo >> 1)) | (at_hi ^ (at_hi >> 1))) & 0x7F7F != 0
+            || self.latch_hook && self.chr_writable
+        {
+            return false;
+        }
+        let mask = self.mask;
+        let grey = if mask & 0x01 != 0 { 0x30 } else { 0x3F };
+        if mask & 0x08 != 0 && !self.bg_lut_ready(grey) {
+            return false;
+        }
+        if self.line_hook {
+            self.line_start();
+        }
+        let dots0 = self.dots;
+        let v = self.v;
+        let side = usize::from(self.ctrl >> 4) & 1;
+        // a tabela de nomes em que a linha começa e a vizinha, onde o X dá a volta
+        let tables = [v, v ^ 0x0400].map(|v| self.nt[usize::from(v >> 10) & 3]);
+        let page = |i: usize| side * 4 + i;
+        let mut line = Line {
+            pages: [0, 1, 2, 3].map(|i| self.chr_page[page(i)]),
+            ram: self
+                .chr_writable
+                .then(|| [0, 1, 2, 3].map(|i| self.chr[page(i)] as u16)),
+            latch: None,
+            names: tables.map(|t| t + (v & 0x03E0)),
+            attrs: tables.map(|t| t + (0x03C0 | ((v >> 4) & 0x38))),
+            row: self.scanline as u8,
+            mask,
+            fine_x: self.fine_x,
+            fine_y: (v >> 12) as u8,
+            first: [
+                Tile {
+                    lo: (self.bg_lo >> 8) as u8,
+                    hi: (self.bg_hi >> 8) as u8,
+                    att: ((at_hi >> 14) & 2 | at_lo >> 15) as u8,
+                },
+                Tile {
+                    lo: self.bg_lo as u8,
+                    hi: self.bg_hi as u8,
+                    att: (at_hi & 2 | at_lo & 1) as u8,
+                },
+            ],
+            col: (v & 0x1F) as u8,
+            quad: ((v >> 4) & 4) as u8,
+            sprites: Sprites {
+                count: self.spr_count,
+                x: self.spr_x,
+                attr: self.spr_attr,
+                lo: self.spr_lo,
+                hi: self.spr_hi,
+            },
+        };
+        if self.latch_hook {
+            self.line_latch(side, &mut line);
+        }
+        if mask & 0x18 == 0x18
+            && self.status & 0x40 == 0
+            && self.spr0_in_line
+            && line.sprite0_hits(&self.vram)
+        {
+            self.status |= 0x40;
+        }
+        if self.queue.full() {
+            // quem desenha está atrasado: esta sai daqui mesmo (as linhas não dependem umas das
+            // outras)
+            let out = &mut self.fb[line.row()];
+            line.draw(&self.vram, &self.bg_lut, &self.palette, out);
+        } else {
+            self.queue.push(line);
+        }
+        self.v = inc_y_of(v);
+        self.copy_x();
+        self.line_end(dots0, i32::from(self.scanline));
+        self.dots = dots0.wrapping_add(341);
+        self.scanline += 1;
+        if self.scanline == 240 {
+            self.draw_end();
+        }
+        true
+    }
+
+    /// MMC2 e MMC4: se a linha busca um tile $FD ou $FE, o desenho precisa dos dois bancos, e a
+    /// trava fica como o último deles a deixa.
+    fn line_latch(&mut self, side: usize, line: &mut Line<'a>) {
+        if self.latch_narrow && side == 0 && line.fine_y != 0 {
+            return;
+        }
+        let mut last = None;
+        for i in 0..32 {
+            let col = u16::from(line.col) + i;
+            let name = self.vram[usize::from(line.names[usize::from(col >> 5) & 1] + (col & 31))];
+            if name == 0xFD || name == 0xFE {
+                last = Some(u8::from(name == 0xFE));
+            }
+        }
+        if let Some(bank) = last {
+            let table = |o: u32| -> &'a [u8; 0x1000] {
+                let o = o as usize;
+                // INFALLIBLE: como em `rom_page`
+                self.chr_rom[o..o + 0x1000]
+                    .try_into()
+                    .expect("banco de CHR fora da ROM")
+            };
+            line.latch = Some(self.latch_chr[side].map(table));
+            self.latch[side] = bank;
+            self.latch_apply(side);
+        }
+    }
+
+    /// A linha de pré-render do ponto 2 ao 0 da linha 0, em `k` pontos (um a menos em quadro
+    /// ímpar): buscas que ninguém vê, e `v` recebe `t` inteiro.
+    fn pre_line(&mut self, k: u32) {
+        let dots0 = self.dots.wrapping_sub(1);
+        if self.line_hook {
+            self.line_start();
+        }
+        if self.a12 {
+            // só se o CPU acabou de usar $2007; a leitura do atributo, no ponto 3, o baixa
+            self.a12 = false;
+            self.a12_low_since = dots0.wrapping_add(3);
+        }
+        self.v = self.t;
+        self.line_end(dots0, -1000); // só as buscas vazias
+        self.dots = self.dots.wrapping_add(k);
+        self.scanline = 0;
+        self.odd_frame = !self.odd_frame;
+        self.frame = self.frame.wrapping_add(1);
+    }
+
+    /// O fim de uma linha desenhada de uma vez (do ponto 257 em diante), com `v` já na linha
+    /// seguinte: os sprites dela, os dois primeiros tiles e A12 na linha inteira. `dots0` é o
+    /// contador de pontos antes do ponto 1.
+    #[inline(always)]
+    fn line_end(&mut self, dots0: u32, line: i32) {
+        self.eval_sprites(line);
+        self.oam_addr = 0;
+        if self.latch_hook {
+            for n in 0..8 {
+                let a = self.spr_addr[n];
+                self.spr_lo[n] = self.spr_pattern(n, a);
+                self.spr_hi[n] = self.spr_pattern(n, a + 8);
+                self.latch_check(a + 8);
+            }
+        } else {
+            let count = usize::from(self.spr_count).min(8);
+            for n in 0..count {
+                let a = self.spr_addr[n];
+                self.spr_lo[n] = self.spr_pattern(n, a);
+                self.spr_hi[n] = self.spr_pattern(n, a + 8);
+            }
+            if count < 8 {
+                // as vagas leem todas o mesmo tile
+                let a = self.spr_addr[7];
+                let (lo, hi) = (self.pattern::<true>(a), self.pattern::<true>(a + 8));
+                self.spr_lo[count..].fill(lo);
+                self.spr_hi[count..].fill(hi);
+            }
+        }
+        self.bg_tile();
+        let (lo, hi, at) = (self.pat_lo, self.pat_hi, self.at_byte);
+        self.bg_tile();
+        self.bg_lo = u16::from(lo) << 8 | u16::from(self.pat_lo);
+        self.bg_hi = u16::from(hi) << 8 | u16::from(self.pat_hi);
+        self.at_lo = att_byte(at, 1) << 8 | att_byte(self.at_byte, 1);
+        self.at_hi = att_byte(at, 2) << 8 | att_byte(self.at_byte, 2);
+        self.a12_line(dots0);
+        self.dot = 1;
+        self.line_ready = self.line_hook;
+        self.update_nmi();
+    }
+
+    /// A12 nas buscas de uma linha inteira: 32 tiles do fundo, os 8 sprites e 2 tiles. Entre
+    /// duas buscas em $1000 ele só desce por 4 pontos, e depois de uma em $0000 ficou baixo por
+    /// 12: conta uma subida em cada busca em $1000 que vem depois de uma em $0000. A da primeira
+    /// depende de como a linha anterior acabou.
+    fn a12_line(&mut self, dots0: u32) {
+        let bg = self.ctrl & 0x10 != 0;
+        let spr = if self.ctrl & 0x20 != 0 {
+            self.cur_spr_a12()
+        } else if self.ctrl & 0x08 != 0 {
+            0xFF
+        } else {
+            0
+        };
+        if self.a12 {
+            self.a12_low_since = dots0.wrapping_add(1);
+        }
+        // bit 0 = o fundo, 1 a 8 = os sprites, 9 = os dois tiles do fim
+        let high = (if bg { 0x201 } else { 0 }) | u32::from(spr) << 1;
+        let mut rises = high & !(high << 1);
+        if dots0.wrapping_add(5).wrapping_sub(self.a12_low_since) <= 10 {
+            rises &= !1;
+        }
+        if self.a12_hook {
+            self.a12_rises += rises.count_ones();
+        }
+        self.a12 = bg;
+        if bg {
+            self.a12_low_since = dots0.wrapping_add(329);
+        } else if spr != 0 {
+            // a busca seguinte à do último sprite em $1000 o baixou
+            let after = 8 - spr.leading_zeros();
+            self.a12_low_since = dots0.wrapping_add(257 + 8 * after);
+        }
+    }
+
     /// O sprite 0 pode acertar o fundo nos `left` pontos a partir do ponto `d` da linha visível?
     /// Responde `true` na dúvida.
-    fn spr0_may_hit(&mut self, d: i32, left: u32) -> bool {
-        if self.status & 0x40 != 0 || self.mask & 0x10 == 0 {
-            return false; // já acertou neste quadro, ou os sprites estão desligados
+    fn spr0_may_hit(&self, d: i32, left: u32) -> bool {
+        // já acertou neste quadro, os sprites estão desligados ou ele não está na linha
+        if self.status & 0x40 != 0 || self.mask & 0x10 == 0 || !self.spr0_in_line {
+            return false;
         }
-        if !self.spr_line_ok {
-            // os sprites da linha foram buscados na linha anterior: montar agora ou quando o
-            // primeiro pixel deles sair dá no mesmo
-            self.build_spr_line();
-        }
-        let x = (d - 1) as usize;
-        self.spr0_in_line
-            && self.spr_line[x..x + left as usize]
-                .iter()
-                .any(|s| s & 0x40 != 0)
+        // do primeiro ao último pixel com cor dele
+        let bits = self.spr_lo[0] | self.spr_hi[0];
+        let (x, at) = ((d - 1) as u32, u32::from(self.spr_x[0]));
+        bits != 0 && at + bits.leading_zeros() < x + left && x + bits.trailing_zeros() <= at + 7
     }
 
     /// Como [`Ppu::run`], para a leitura de $2002: pode deixar por fazer os últimos pontos
@@ -2097,65 +2349,41 @@ impl<'a> Ppu<'a> {
     /// andou; os que faltam saem na próxima chamada.
     ///
     /// Um jogo que espera o sprite 0 (ou o vblank) lendo $2002 em laço faria a PPU andar de
-    /// poucos em poucos pontos, sempre fora dos blocos do caminho rápido. Na linha visível com
-    /// a renderização estável o status só muda no ponto 257 (sprites demais) e onde o sprite 0
-    /// encontra o fundo, e a leitura só mexe na flag de vblank e na trava de escrita, que não
-    /// entram no desenho. Então:
-    ///
-    /// - nos pontos 1 a 256, tudo o que falta pode esperar, desde que não haja sprite 0 ali;
-    /// - o ponto 257 nunca espera;
-    /// - nas buscas do fim da linha, espera o que não fecha um bloco do caminho rápido.
+    /// poucos em poucos pontos, sempre fora dos atalhos. Na linha visível com a renderização
+    /// estável o status só muda no ponto 257 (sprites demais) e onde o sprite 0 encontra o
+    /// fundo, e a leitura só mexe na flag de vblank e na trava de escrita, que não entram no
+    /// desenho. Então o que não chega ao fim da linha espera, se nenhum dos dois pode acontecer
+    /// ali.
     pub fn run_for_status(&mut self, n: u32) -> u32 {
         let mut left = n;
         while left != 0 {
             let d = i32::from(self.dot);
-            if !(self.render_on() && self.steady() && self.scanline < 240) {
+            if !(d != 0 && self.render_on() && self.steady() && self.scanline < 240) {
                 break;
             }
-            if (1..=256).contains(&d) {
-                let room = (257 - d) as u32;
-                if left <= room {
-                    if self.spr0_may_hit(d, left) {
-                        break;
-                    }
-                    return n - left;
-                }
-                self.run(room);
-                left -= room;
+            let rest = (342 - d) as u32; // até o ponto 0 da linha seguinte
+            if left >= rest {
+                self.run(rest);
+                left -= rest;
                 continue;
             }
-            // quantos pontos tem o bloco do caminho rápido que começa aqui (0 = não começa)
-            let block: u32 = match d {
-                257 => 5,
-                262 => 3,
-                265..=313 if (d - 257) & 7 == 0 => 8,
-                321 | 329 => 8,
-                337 => 5,
-                _ => 0,
-            };
-            if block == 0 {
-                // até o começo de um bloco
-                self.run(1);
-                left -= 1;
-            } else if left >= block {
-                // o mesmo que `run` faz com `block` pontos a partir daqui
-                match d {
-                    257 => self.fast_spr_start_to_261(),
-                    262 => self.fast_spr_start_from_262(),
-                    321 => self.fast_bg_fetch_1(),
-                    329 => self.fast_bg_fetch_2(),
-                    337 => self.fast_line_tail(),
-                    _ => self.fast_spr_fetch(((d - 257) >> 3) as usize),
-                }
-                left -= block;
-            } else if d == 257 {
+            let visible = (257 - d).clamp(0, left as i32) as u32;
+            if visible != 0 && self.spr0_may_hit(d, visible)
+                || d <= 257 && d + left as i32 > 257 && self.may_overflow()
+            {
                 break;
-            } else {
-                return n - left;
             }
+            return n - left;
         }
         self.run(left);
         n
+    }
+
+    /// A avaliação de sprites desta linha vai ligar a flag de sprites demais?
+    fn may_overflow(&mut self) -> bool {
+        let h = if self.ctrl & 0x20 != 0 { 16 } else { 8 };
+        self.spr_rows_ready(h);
+        self.status & 0x20 == 0 && self.sprites_on(i32::from(self.scanline)).count_ones() > 8
     }
 
     /// Avança `n` pontos, com atalhos onde nada externo acontece.
@@ -2170,6 +2398,10 @@ impl<'a> Ppu<'a> {
                 continue;
             }
             if rend && sl < 240 {
+                if d == 1 && n >= 341 && self.whole_line() {
+                    n -= 341;
+                    continue;
+                }
                 if (1..=249).contains(&d) && (d - 1) & 7 == 0 && n >= 8 {
                     if self.mask & 0x10 != 0 && !self.spr_line_ok {
                         self.build_spr_line();
@@ -2228,6 +2460,15 @@ impl<'a> Ppu<'a> {
                 };
                 if took != 0 {
                     n -= took;
+                    continue;
+                }
+            }
+            if rend && sl == PRE_LINE && d == 2 && !self.latch_hook {
+                let k = 340 - u32::from(self.odd_frame);
+                // o primeiro tile foi buscado com a tabela de agora
+                if n >= k && (self.pat_addr >> 8) as u8 & 0x10 == self.ctrl & 0x10 {
+                    self.pre_line(k);
+                    n -= k;
                     continue;
                 }
             }
