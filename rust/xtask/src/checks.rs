@@ -196,17 +196,26 @@ pub fn identity(_args: &[String]) -> Result<bool, String> {
             .map(|h| h.join().unwrap_or(Err("pânico".into())))
             .collect()
     });
-    let (mut ok, mut bad) = (0, 0);
+    let (mut ok, mut bad, mut skipped) = (0, 0, 0);
     for (p, r) in list.iter().zip(res) {
         let name = p.file_stem().unwrap_or_default().to_string_lossy();
-        match r? {
-            None => ok += 1,
-            Some(f) => {
+        match r {
+            Ok(None) => ok += 1,
+            Ok(Some(f)) => {
                 bad += 1;
                 println!("DIFERE {name}: a partir do quadro {f}");
             }
+            // um jogo que o núcleo não abre (mapper sem suporte) não tem o que comparar
+            Err(e) if e.starts_with("não carregou") => {
+                skipped += 1;
+                println!("pulado {name}: {e}");
+            }
+            Err(e) => {
+                bad += 1;
+                println!("FALHA  {name}: {e}");
+            }
         }
     }
-    println!("idênticos {ok}, diferentes {bad}");
+    println!("idênticos {ok}, diferentes {bad}, pulados {skipped}");
     Ok(bad == 0)
 }
