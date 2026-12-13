@@ -19,8 +19,8 @@ const PPU_OFFSET: u32 = 1;
 /// o relógio-mestre ao ligar (ver [`Nes::restart`])
 const POWER_ON_TICKS: u32 = 24;
 
-/// página vazia para `prg_page` num console ainda sem cartucho ([`Nes::blank`])
-static NO_PRG: [u8; 0x800] = [0; 0x800];
+/// banco vazio para `prg_page` num console ainda sem cartucho ([`Nes::blank`])
+static NO_PRG: [u8; 0x2000] = [0; 0x2000];
 
 /// bits do controle, na ordem em que o NES lê
 pub mod pad {
@@ -96,7 +96,7 @@ pub struct Board<'a, const REFERENCIA: bool = false> {
     pub pad_strobe: bool,
     /// as 16 páginas de 2 KB de $8000-$FFFF, como a tabela de ponteiros do C: o tamanho fixo
     /// dispensa a checagem de limite na leitura
-    prg_page: [&'a [u8; 0x800]; 16],
+    prg_page: [&'a [u8; 0x2000]; 4],
     pub ram: [u8; 0x800],
     /// na placa: na PSRAM
     pub prg: &'a [u8],
@@ -118,6 +118,12 @@ pub struct Nes<'a, const REFERENCIA: bool = false> {
     pub battery: bool,
 }
 
+/// O próximo ciclo não tem nada a conferir além do acesso ([`Cpu::due`]).
+#[inline(always)]
+fn before_due(cpu: &Cpu) -> bool {
+    (cpu.cycles.wrapping_add(1).wrapping_sub(cpu.due) as i32) < 0
+}
+
 impl<'a, const R: bool> Board<'a, R> {
     /// Refaz a tabela de páginas depois que o mapper trocou bancos.
     fn map_prg(&mut self) {
@@ -125,10 +131,38 @@ impl<'a, const R: bool> Board<'a, R> {
         for (page, &o) in self.prg_page.iter_mut().zip(&self.map.prg) {
             let o = o as usize;
             // INFALLIBLE: o mapper só gera deslocamentos de bancos que existem (banco % total)
-            *page = prg[o..o + 0x800]
+            *page = prg[o..o + 0x2000]
                 .try_into()
                 .expect("banco de PRG fora da ROM");
         }
+    }
+
+    /// O byte da PRG-ROM que o CPU vê em `addr` ($8000-$FFFF).
+    #[inline(always)]
+    fn prg_at(&self, addr: u16) -> u8 {
+        self.prg_page[usize::from(addr >> 13) & 3][usize::from(addr & 0x1FFF)]
+    }
+
+    /// O valor que o cartucho recebe numa escrita: em algumas placas a ROM também responde.
+    #[inline(always)]
+    fn bus_value(&self, addr: u16, v: u8) -> u8 {
+        if self.map.bus_conflicts && addr >= 0x8000 {
+            v & self.prg_at(addr)
+        } else {
+            v
+        }
+    }
+
+    /// Uma escrita que só troca banco de PRG ([`Mapper::prg_only`]), sem pôr nada em dia.
+    /// Devolve `false`, sem fazer nada, se a escrita não é dessas.
+    fn prg_write(&mut self, cpu: &Cpu, addr: u16, v: u8) -> bool {
+        let v = self.bus_value(addr, v);
+        if R || !self.map.prg_only(&self.ppu, addr, v) {
+            return false;
+        }
+        self.map.write(&mut self.ppu, addr, v, cpu.cycles);
+        self.map_prg();
+        true
     }
 
     /// O cartucho conta o que a PPU viu: as subidas de A12 (MMC3) ou a linha pedida (MMC5). A
@@ -359,7 +393,7 @@ impl<'a, const R: bool> Board<'a, R> {
             if self.pad_strobe {
                 self.pad_shift = self.pad;
             }
-        } else if addr >= 0x4020 {
+        } else if addr >= 0x4020 && !self.prg_write(cpu, addr, v) {
             // troca de banco/espelhamento muda o que a PPU desenha a partir de agora
             self.master = self.master.wrapping_add(7);
             self.ppu_sync();
@@ -368,11 +402,7 @@ impl<'a, const R: bool> Board<'a, R> {
             // `ProcessCpuClock` do Mesen): um valor escrito agora só conta do próximo ciclo
             let c = cpu.cycles.wrapping_add(1);
             self.map_catch_up(c);
-            let v = if self.map.bus_conflicts && addr >= 0x8000 {
-                v & self.prg_page[usize::from(addr >> 11) & 15][usize::from(addr & 0x7FF)]
-            } else {
-                v
-            };
+            let v = self.bus_value(addr, v);
             let need = self.map.irq_need();
             self.map.write(&mut self.ppu, addr, v, cpu.cycles);
             self.map_catch_up(c);
@@ -389,16 +419,44 @@ impl<'a, const R: bool> Board<'a, R> {
         }
     }
 
+    /// A memória do cartucho em $6000-$7FFF (`None` = nenhuma ali).
+    #[inline(always)]
+    fn wram_read(&self, addr: u16) -> Option<u8> {
+        let off = usize::from(addr & 0x7FF);
+        match self.map.wram[usize::from(addr >> 11) & 3] {
+            Wram::Ram(o) => Some(self.prg_ram[usize::from(o) + off]),
+            Wram::Rom(o) => Some(self.prg[o as usize + off]),
+            Wram::Open => None,
+        }
+    }
+
+    /// Escrita na RAM do cartucho em $6000-$7FFF. Devolve `false` se não há RAM ali.
+    #[inline(always)]
+    fn wram_write(&mut self, addr: u16, v: u8) -> bool {
+        let Wram::Ram(o) = self.map.wram[usize::from(addr >> 11) & 3] else {
+            return false;
+        };
+        self.prg_ram[usize::from(o) + usize::from(addr & 0x7FF)] = v;
+        true
+    }
+
+    /// Escrita em $6000-$FFFF que não mexe em nada além do cartucho: na RAM dele, ou uma troca
+    /// de banco de PRG. Devolve `false`, sem fazer nada, se não é uma dessas.
+    fn cart_write(&mut self, cpu: &Cpu, addr: u16, v: u8) -> bool {
+        if addr >= 0x8000 {
+            self.prg_write(cpu, addr, v)
+        } else {
+            !R && !self.map.sees_ram_writes && self.wram_write(addr, v)
+        }
+    }
+
     /// $2000-$7FFF: registradores e a área de $6000 (fora da linha: o caminho quente é RAM e PRG).
     #[inline(never)]
     fn read_slow(&mut self, cpu: &mut Cpu, addr: u16) -> u8 {
-        let v = if addr >= 0x6000 {
-            let off = usize::from(addr & 0x7FF);
-            match self.map.wram[usize::from(addr >> 11) - 12] {
-                Wram::Ram(o) => self.prg_ram[usize::from(o) + off],
-                Wram::Rom(o) => self.prg[o as usize + off],
-                Wram::Open => self.io_read(cpu, addr),
-            }
+        let v = if addr >= 0x6000
+            && let Some(v) = self.wram_read(addr)
+        {
+            v
         } else {
             self.io_read(cpu, addr)
         };
@@ -409,7 +467,7 @@ impl<'a, const R: bool> Board<'a, R> {
     #[inline(always)]
     fn raw_read(&mut self, cpu: &mut Cpu, addr: u16) -> u8 {
         let v = if addr >= 0x8000 {
-            self.prg_page[usize::from(addr >> 11) & 15][usize::from(addr & 0x7FF)]
+            self.prg_at(addr)
         } else if addr < 0x2000 {
             self.ram[usize::from(addr & 0x7FF)]
         } else {
@@ -421,13 +479,9 @@ impl<'a, const R: bool> Board<'a, R> {
 
     #[inline(never)]
     fn write_slow(&mut self, cpu: &mut Cpu, addr: u16, v: u8) {
-        if (0x6000..0x8000).contains(&addr)
-            && let Wram::Ram(o) = self.map.wram[usize::from(addr >> 11) - 12]
+        if (0x6000..0x8000).contains(&addr) && self.wram_write(addr, v) && !self.map.sees_ram_writes
         {
-            self.prg_ram[usize::from(o) + usize::from(addr & 0x7FF)] = v;
-            if !self.map.sees_ram_writes {
-                return;
-            }
+            return;
         }
         self.io_write(cpu, addr, v);
         self.irq_to(cpu);
@@ -530,7 +584,7 @@ impl<'a, const R: bool> Board<'a, R> {
                 for _ in 0..pairs {
                     let a = page | usize::from(spr);
                     value = if a >= 0x8000 {
-                        self.prg_page[(a >> 11) & 15][a & 0x7FF]
+                        self.prg_at(a as u16)
                     } else {
                         self.ram[a & 0x7FF]
                     };
@@ -600,6 +654,14 @@ impl<const R: bool> Board<'_, R> {
     /// interrupções.
     #[inline(never)]
     fn read_cycle(&mut self, cpu: &mut Cpu, addr: u16) -> u8 {
+        if (0x6000..0x8000).contains(&addr)
+            && before_due(cpu)
+            && let Some(v) = self.wram_read(addr)
+        {
+            self.open_bus = v;
+            cpu.cycles = cpu.cycles.wrapping_add(1);
+            return v;
+        }
         let watched = cpu.watching();
         cpu.stir();
         self.sync_master(cpu.cycles);
@@ -621,6 +683,11 @@ impl<const R: bool> Board<'_, R> {
     #[inline(never)]
     fn write_cycle(&mut self, cpu: &mut Cpu, addr: u16, v: u8) {
         cpu.stir();
+        if addr >= 0x6000 && before_due(cpu) && self.cart_write(cpu, addr, v) {
+            self.open_bus = v;
+            cpu.cycles = cpu.cycles.wrapping_add(1);
+            return;
+        }
         self.sync_master(cpu.cycles);
         self.start_cycle(cpu);
         self.open_bus = v;
@@ -734,9 +801,9 @@ impl<const R: bool> Bus for Board<'_, R> {
     fn read(&mut self, cpu: &mut Cpu, addr: u16) -> u8 {
         let c = cpu.cycles.wrapping_add(1);
         // ciclo sem nada a conferir e memória comum: só o acesso e a contagem
-        if (c.wrapping_sub(cpu.due) as i32) < 0 {
+        if before_due(cpu) {
             let v = if addr >= 0x8000 {
-                self.prg_page[usize::from(addr >> 11) & 15][usize::from(addr & 0x7FF)]
+                self.prg_at(addr)
             } else if addr < 0x2000 {
                 self.ram[usize::from(addr & 0x7FF)]
             } else {
@@ -752,7 +819,7 @@ impl<const R: bool> Bus for Board<'_, R> {
     #[inline(always)]
     fn write(&mut self, cpu: &mut Cpu, addr: u16, v: u8) {
         let c = cpu.cycles.wrapping_add(1);
-        if (c.wrapping_sub(cpu.due) as i32) < 0 && addr < 0x2000 {
+        if before_due(cpu) && addr < 0x2000 {
             self.open_bus = v;
             self.ram[usize::from(addr & 0x7FF)] = v;
             cpu.cycles = c;
@@ -784,7 +851,7 @@ impl<'a, const R: bool> Nes<'a, R> {
                 pad: [0; 2],
                 pad_shift: [0; 2],
                 pad_strobe: false,
-                prg_page: [&NO_PRG; 16],
+                prg_page: [&NO_PRG; 4],
                 ram: [0; 0x800],
                 prg: &[],
                 map: Mapper::blank(),
@@ -841,7 +908,7 @@ impl<'a, const R: bool> Nes<'a, R> {
         );
         let prg = &rom[off..off + prg];
         // INFALLIBLE: a PRG tem pelo menos 16 KB (conferido acima)
-        let first: &[u8; 0x800] = prg[..0x800].try_into().expect("PRG vazia");
+        let first: &[u8; 0x2000] = prg[..0x2000].try_into().expect("PRG vazia");
         self.cpu = Cpu::BLANK;
         // sem `..`: o compilador cobra aqui todo campo novo do barramento (a PPU já foi acima)
         let Board {
