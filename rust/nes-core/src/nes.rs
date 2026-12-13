@@ -16,6 +16,8 @@ use crate::{Bus, Cpu, Ppu};
 
 const PPU_DIV: u32 = 4;
 const PPU_OFFSET: u32 = 1;
+/// o relógio-mestre ao ligar (ver [`Nes::restart`])
+const POWER_ON_TICKS: u32 = 24;
 
 /// página vazia para `prg_page` num console ainda sem cartucho ([`Nes::blank`])
 static NO_PRG: [u8; 0x800] = [0; 0x800];
@@ -40,7 +42,20 @@ pub enum LoadError {
     /// arquivo menor que o cabeçalho diz, ou sem PRG (-2)
     Truncated,
     /// mapper não suportado (-3)
-    Mapper(u8),
+    Mapper(u16),
+}
+
+/// O número do mapper no cabeçalho, pela regra do Mesen: os bits 2 e 3 do byte 7 dizem o
+/// formato. Em 0 é iNES e em 2 é NES 2.0, com mais 4 bits no byte 8. Qualquer outro valor é um
+/// cabeçalho antigo, com o nome do programa que gerou o arquivo ("DiskDude!") escrito por cima
+/// dos bytes 7 a 15: ali só o byte 6 vale.
+fn mapper_id(header: &[u8]) -> u16 {
+    let low = u16::from(header[6] >> 4);
+    match header[7] & 0x0C {
+        0x00 => low | u16::from(header[7] & 0xF0),
+        0x08 => low | u16::from(header[7] & 0xF0) | u16::from(header[8] & 0x0F) << 8,
+        _ => low,
+    }
 }
 
 impl LoadError {
@@ -291,6 +306,14 @@ impl<'a, const R: bool> Board<'a, R> {
             self.apu_after(cpu, c);
             return v;
         }
+        if addr >= 0x4020 {
+            // registradores do cartucho: o contador dele anda no começo do ciclo, antes do
+            // acesso (o `ProcessCpuClock` do Mesen)
+            self.map_catch_up(cpu.cycles.wrapping_add(1));
+            if let Some(v) = self.map.read(addr, self.open_bus) {
+                return v;
+            }
+        }
         self.open_bus // registradores só de escrita e área de expansão
     }
 
@@ -318,18 +341,24 @@ impl<'a, const R: bool> Board<'a, R> {
             if self.pad_strobe {
                 self.pad_shift = self.pad;
             }
-        } else if addr >= 0x6000 {
+        } else if addr >= 0x4020 {
             // troca de banco/espelhamento muda o que a PPU desenha a partir de agora
             self.master = self.master.wrapping_add(7);
             self.ppu_sync();
             self.master = self.master.wrapping_sub(7);
-            // os contadores andam até o ciclo anterior; o deste ciclo vem no fim dele
-            self.map_catch_up(cpu.cycles);
+            // o contador do cartucho anda no começo do ciclo, antes da escrita (o
+            // `ProcessCpuClock` do Mesen): um valor escrito agora só conta do próximo ciclo
+            let c = cpu.cycles.wrapping_add(1);
+            self.map_catch_up(c);
+            let v = if self.map.bus_conflicts && addr >= 0x8000 {
+                v & self.prg_page[usize::from(addr >> 11) & 15][usize::from(addr & 0x7FF)]
+            } else {
+                v
+            };
             self.map.write(&mut self.ppu, addr, v, cpu.cycles);
-            self.map_catch_up(cpu.cycles);
+            self.map_catch_up(c);
             self.map_prg();
             if addr >= 0x9000 {
-                let c = cpu.cycles.wrapping_add(1);
                 self.apu.expansion_write(c, addr, v, &mut self.dma);
             }
         }
@@ -371,10 +400,12 @@ impl<'a, const R: bool> Board<'a, R> {
             && let Wram::Ram(o) = self.map.wram[usize::from(addr >> 11) - 12]
         {
             self.prg_ram[usize::from(o) + usize::from(addr & 0x7FF)] = v;
-        } else {
-            self.io_write(cpu, addr, v);
-            self.irq_to(cpu);
+            if !self.map.sees_ram_writes {
+                return;
+            }
         }
+        self.io_write(cpu, addr, v);
+        self.irq_to(cpu);
     }
 
     /// Ciclo de DMA: os pedidos de parada e de leitura fantasma do DMC são consumidos aqui (o
@@ -748,10 +779,10 @@ impl<'a, const R: bool> Nes<'a, R> {
         if off + prg + chr > rom.len() || prg == 0 {
             return Err(LoadError::Truncated);
         }
-        let id = (rom[6] >> 4) | (rom[7] & 0xF0);
-        if !Mapper::supported(id) {
+        let id = mapper_id(rom);
+        let Some(id) = u8::try_from(id).ok().filter(|&i| Mapper::supported(i)) else {
             return Err(LoadError::Mapper(id));
-        }
+        };
         let mut chr_ram_size = 0x2000u32;
         if rom[7] & 0x0C == 0x08 && rom[11] & 0x0F != 0 {
             // NES 2.0: tamanho da CHR-RAM = 64 << n
@@ -799,11 +830,14 @@ impl<'a, const R: bool> Nes<'a, R> {
             ppu: _,
             prg_ram,
         } = &mut self.bus;
-        for r in [
-            master, tick0, sync_at, ppu_master, apu_next, map_next, map_prev,
-        ] {
+        for r in [sync_at, ppu_master, apu_next, map_next, map_prev] {
             *r = 0;
         }
+        // O Mesen liga com o relógio-mestre um ciclo adiantado e o CPU dele gasta 8 ciclos na
+        // partida, um a mais que aqui: com dois ciclos de vantagem a PPU fica nos mesmos 6
+        // pontos à frente, e cada escrita do jogo cai no mesmo ponto da tela que lá.
+        *master = POWER_ON_TICKS;
+        *tick0 = POWER_ON_TICKS;
         *open_bus = 0;
         *has_cpu_cycle = map.has_cpu_cycle;
         *map_event = false;
@@ -817,6 +851,10 @@ impl<'a, const R: bool> Nes<'a, R> {
         *dma = Dma::BLANK;
         apu.restart(0);
         prg_ram.fill(0);
+        if off > 16 {
+            // o "trainer" dos copiadores: 512 bytes de código que o jogo espera em $7000
+            prg_ram[0x1000..0x1200].copy_from_slice(&rom[16..off]);
+        }
         self.battery = battery;
         self.bus.map_prg();
         self.bus.apu.set_mapper(id);

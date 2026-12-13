@@ -77,7 +77,7 @@ fn read_folder(system: System, folder: &Path, system_root: bool) -> Result<Vec<E
                     let rom = std::fs::read(e.path()).map_err(|e| e.to_string())?;
                     match nes_core::Nes::<false>::new(&rom) {
                         Ok(_) => None,
-                        Err(LoadError::Mapper(m)) => Some(Warning::Mapper(u16::from(m))),
+                        Err(LoadError::Mapper(m)) => Some(Warning::Mapper(m)),
                         Err(_) => Some(Warning::Invalid),
                     }
                 }

@@ -399,7 +399,7 @@ fn main() -> ! {
             Err(e) => {
                 log!("jogo: {} nao serve ({:?})", names[i], e);
                 let w = match e {
-                    LoadError::Mapper(id) => Warning::Mapper(u16::from(id)),
+                    LoadError::Mapper(id) => Warning::Mapper(id),
                     _ => Warning::Invalid,
                 };
                 let mut buf = [0u8; 48];
