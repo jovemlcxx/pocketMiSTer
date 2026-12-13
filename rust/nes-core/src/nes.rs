@@ -131,11 +131,16 @@ impl<'a, const R: bool> Board<'a, R> {
         }
     }
 
-    /// O MMC3 conta as subidas de A12 que a PPU viu; a linha de IRQ acompanha a flag do mapper.
+    /// O cartucho conta o que a PPU viu: as subidas de A12 (MMC3) ou a linha pedida (MMC5). A
+    /// linha de IRQ acompanha a flag do mapper.
     #[inline(always)]
-    fn drain_a12(&mut self) {
+    fn drain_ppu(&mut self) {
         for _ in 0..self.ppu.take_a12_rises() {
             self.map.a12_rise();
+        }
+        if self.ppu.line_hook && (self.ppu.line_hit || self.ppu.nmi_out) {
+            self.map.mmc5_lines(self.ppu.line_hit, self.ppu.nmi_out);
+            self.ppu.line_hit = false;
         }
     }
 
@@ -145,7 +150,7 @@ impl<'a, const R: bool> Board<'a, R> {
             self.ppu.step();
             self.ppu_master += PPU_DIV;
         }
-        self.drain_a12();
+        self.drain_ppu();
     }
 
     fn ppu_catch_up(&mut self) {
@@ -159,13 +164,20 @@ impl<'a, const R: bool> Board<'a, R> {
                 self.ppu_master += n * PPU_DIV;
             }
             // também as subidas de $2006/$2007, que vêm antes desta sincronização
-            self.drain_a12();
+            self.drain_ppu();
         }
     }
 
     fn ppu_sync(&mut self) {
         self.ppu_catch_up();
+        self.ppu_plan();
+    }
+
+    /// Com a PPU em dia, até onde ela pode andar sozinha: o próximo vblank ou a próxima IRQ do
+    /// cartucho.
+    fn ppu_plan(&mut self) {
         if !R {
+            self.ppu.irq_need = self.map.irq_need();
             // o k-ésimo ponto futuro roda quando master - 1 >= ppu_master + 4k
             let k = self.ppu.dots_to_event(262 * 341);
             self.sync_at = self.ppu_master.wrapping_add(PPU_DIV * k + PPU_OFFSET);
@@ -272,7 +284,7 @@ impl<'a, const R: bool> Board<'a, R> {
             let ran = self.ppu.run_for_status((t - self.ppu_master) >> 2);
             self.ppu_master += ran * PPU_DIV;
         }
-        self.drain_a12();
+        self.drain_ppu();
     }
 
     fn io_read(&mut self, cpu: &mut Cpu, addr: u16) -> u8 {
@@ -310,7 +322,10 @@ impl<'a, const R: bool> Board<'a, R> {
             // registradores do cartucho: o contador dele anda no começo do ciclo, antes do
             // acesso (o `ProcessCpuClock` do Mesen)
             self.map_catch_up(cpu.cycles.wrapping_add(1));
-            if let Some(v) = self.map.read(addr, self.open_bus) {
+            if self.ppu.line_hook {
+                self.catch_up_at(5); // $5204 do MMC5 diz em que ponto da tela a PPU está
+            }
+            if let Some(v) = self.map.read(&self.ppu, addr, self.open_bus) {
                 return v;
             }
         }
@@ -321,6 +336,9 @@ impl<'a, const R: bool> Board<'a, R> {
         if addr < 0x4000 {
             self.catch_up_at(7);
             self.ppu.write_reg(addr, v);
+            if addr & 7 == 0 && self.ppu.line_hook {
+                self.map.mmc5_chr(&mut self.ppu); // o tamanho dos sprites muda os bancos
+            }
             // Escrita na OAM durante o vblank (o DMA de sprites de todo quadro são 256): o
             // próximo evento continua sendo o fim do vblank, qualquer que seja a OAM, e
             // `sync_at` segue valendo. A previsão é refeita quando ele chegar.
@@ -355,9 +373,16 @@ impl<'a, const R: bool> Board<'a, R> {
             } else {
                 v
             };
+            let need = self.map.irq_need();
             self.map.write(&mut self.ppu, addr, v, cpu.cycles);
             self.map_catch_up(c);
             self.map_prg();
+            if self.map.irq_need() != need {
+                self.ppu.event_valid = false;
+            }
+            if !self.ppu.event_valid {
+                self.ppu_plan(); // o cartucho mudou de ideia sobre a IRQ
+            }
             if addr >= 0x9000 {
                 self.apu.expansion_write(c, addr, v, &mut self.dma);
             }
@@ -790,7 +815,7 @@ impl<'a, const R: bool> Nes<'a, R> {
         }
         let vertical = rom[6] & 1 != 0;
         let battery = rom[6] & 2 != 0;
-        let four_screen = rom[6] & 8 != 0; // tratado como vertical por enquanto (precisa de 4 KB de VRAM)
+        let four_screen = rom[6] & 8 != 0;
 
         self.bus.ppu.restart(&rom[off + prg..off + prg + chr]);
         self.bus.ppu.power();

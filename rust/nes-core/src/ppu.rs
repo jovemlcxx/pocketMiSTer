@@ -4,8 +4,8 @@
 //! o caminho rápido, que tem que dar exatamente o mesmo resultado.
 //!
 //! Diferenças de forma em relação ao C, sem mudar o comportamento:
-//! - as páginas de CHR e de tabela de nomes são deslocamentos (em `chr_rom`/`chr_ram` e em
-//!   `vram`) em vez de ponteiros;
+//! - as páginas de CHR e de tabela de nomes são deslocamentos (em `chr_rom` e em `vram`) em vez
+//!   de ponteiros;
 //! - a subida de A12 que o MMC3 conta não chama o mapper: soma em `a12_rises`, que o sistema
 //!   consome logo depois de andar com a PPU ([`Ppu::take_a12_rises`]). O mapper só muda de estado
 //!   em escrita do CPU, e o sistema sincroniza a PPU antes de cada uma, então a ordem é a mesma.
@@ -46,11 +46,47 @@ const SPREAD: [u16; 256] = {
     t
 };
 
-const CHUNK_START: [i32; 42] = [
-    1, 9, 17, 25, 33, 41, 49, 57, 65, 73, 81, 89, 97, 105, 113, 121, 129, 137, 145, 153, 161, 169,
-    177, 185, 193, 201, 209, 217, 225, 233, 241, 249, 257, 265, 273, 281, 289, 297, 305, 313, 321,
-    329,
-];
+/// Quantas linhas a previsão de A12 olha de uma vez com sprites 8x16; passou disso, ela é refeita
+/// de lá (uma escrita no meio da tela a joga fora, e olhar a tela toda cada vez sairia caro).
+const A12_LINES: u32 = 32;
+
+/// A12 seguido busca a busca, como em [`Ppu::track_a12`], para contar as subidas que faltam.
+struct A12Walk {
+    a12: bool,
+    low_since: u32,
+    /// o contador de pontos de agora
+    dots: u32,
+    need: u32,
+}
+
+impl A12Walk {
+    /// Um bloco de 8 pontos de buscas que começa daqui a `k` pontos (1 = o próximo) ou já
+    /// começou, com o padrão em $1000 se `high`. Devolve em quantos pontos sai a última subida
+    /// que faltava, se for nele.
+    fn tile(&mut self, k: i32, high: bool) -> Option<u32> {
+        if self.a12 {
+            // a leitura do nome ou, se ela já passou, a do atributo
+            let fall = if k >= 1 { k } else { k + 2 };
+            if fall >= 1 {
+                self.a12 = false;
+                self.low_since = self.dots.wrapping_add(fall as u32);
+            }
+        }
+        if high && !self.a12 {
+            // os dois planos do padrão
+            let rise = if k >= -3 { k + 4 } else { k + 6 };
+            if rise >= 1 {
+                self.a12 = true;
+                let dots = self.dots.wrapping_add(rise as u32);
+                if dots.wrapping_sub(self.low_since) > 10 {
+                    self.need -= 1;
+                    return (self.need == 0).then_some(rise as u32);
+                }
+            }
+        }
+        None
+    }
+}
 
 /// Para cada rolagem fina (0-7), os pixels do bloco que ainda são do tile que está saindo: um
 /// byte 0xFF por pixel, os pixels 0-3 na primeira palavra e os 4-7 na segunda (o pixel mais à
@@ -68,6 +104,9 @@ const BLEND: [(u32, u32); 8] = [
 
 /// pontos entre a escrita em $2006 e `v` mudar (medido no Visual 2C02, segundo o Mesen)
 const V_DELAY: u8 = 3;
+
+/// onde ficam, em [`Ppu::vram`], as quatro tabelas de nomes de 1 KB
+pub const NAMES: u16 = 0x8000;
 
 /// A paleta ao ligar: a que o blargg leu no console dele (teste `power_up_palette`), como no
 /// Mesen. No chip real ela varia.
@@ -170,15 +209,43 @@ pub struct Ppu<'a> {
     pub db_stamp: [u32; 8],
 
     // memória: padrões e nomes em páginas de 1 KB, mapeadas pelo mapper
-    /// deslocamento de cada página de 1 KB de $0000-$1FFF (em `chr_ram` se `chr_writable`);
+    /// deslocamento de cada página de 1 KB de $0000-$1FFF (em `vram` se `chr_writable`);
     /// mudar só por [`Ppu::set_chr`]
     pub chr: [u32; 8],
     /// as páginas de CHR-ROM, como a tabela de ponteiros do C (tamanho fixo: sem checagem de
     /// limite na busca de padrões)
     chr_page: [&'a [u8; 0x400]; 8],
+    /// As páginas de CHR-ROM das buscas de sprites: as mesmas de `chr_page`, menos no MMC5, que
+    /// tem bancos só para elas ([`Ppu::set_spr_chr`]).
+    spr_page: [&'a [u8; 0x400]; 8],
     pub chr_writable: bool,
     /// deslocamento em `vram` de cada tabela de nomes
     pub nt: [u16; 4],
+    /// a quarta tabela de `vram` é a de preenchimento do MMC5: a PPU só lê
+    pub fill_table: bool,
+    /// MMC2 e MMC4: buscar o plano alto do tile $FD ou $FE troca o banco de 4 KB da metade dele
+    /// ([`Ppu::latch_check`])
+    pub latch_hook: bool,
+    /// no MMC2, em $0000-$0FFF só a linha 0 do tile troca
+    pub latch_narrow: bool,
+    /// por metade da CHR: qual dos dois bancos está à vista (0 = o do tile $FD, 1 = o do $FE)
+    pub latch: [u8; 2],
+    /// por metade da CHR: o deslocamento dos dois bancos
+    pub latch_chr: [[u32; 2]; 2],
+    /// o cartucho conta as linhas pelo começo das buscas (MMC5)
+    pub line_hook: bool,
+    /// MMC5: as buscas do fim da linha anterior saíram, e o começo desta vai contar
+    line_ready: bool,
+    /// MMC5: linhas contadas neste quadro (0 = a PPU não está desenhando)
+    pub line_count: u16,
+    /// MMC5: a linha que o jogo espera (0 = nenhuma)
+    pub line_target: u16,
+    /// MMC5: a contagem passou por `line_target`; quem consome é o sistema
+    pub line_hit: bool,
+    /// Quantas subidas de A12 (`a12_hook`) ou passagens por `line_target` (`line_hook`) faltam
+    /// para o cartucho pedir a IRQ; 0 = ele não vai pedir. Só serve para
+    /// [`Ppu::dots_to_event`].
+    pub irq_need: u32,
     /// o cartucho conta subidas de A12 (MMC3)
     pub a12_hook: bool,
     pub a12_rises: u32,
@@ -236,8 +303,10 @@ pub struct Ppu<'a> {
 
     // vetores grandes no fim: os campos de todo ponto ficam a deslocamento pequeno
     pub chr_rom: &'a [u8],
-    pub chr_ram: [u8; 0x8000],
-    pub vram: [u8; 0x800],
+    /// A RAM que a PPU enxerga, do cartucho e do console: até 32 KB de padrões e, a partir de
+    /// [`NAMES`], quatro tabelas de nomes. O console tem as duas primeiras; as outras são da
+    /// placa de quatro telas, ou a ExRAM e a tabela de preenchimento do MMC5.
+    pub vram: [u8; 0x9000],
     /// mudar só pelo registrador $2004, ou avisar com [`Ppu::oam_changed`]
     pub oam: [u8; 256],
     /// sprites da linha por pixel: cor 0-1, paleta 2-3, atrás 5, sprite 0 bit 6
@@ -283,8 +352,20 @@ impl<'a> Ppu<'a> {
             db_stamp,
             chr,
             chr_page,
+            spr_page,
             chr_writable,
             nt,
+            fill_table,
+            latch_hook,
+            latch_narrow,
+            latch,
+            latch_chr,
+            line_hook,
+            line_ready,
+            line_count,
+            line_target,
+            line_hit,
+            irq_need,
             a12_hook,
             a12_rises,
             a12,
@@ -321,7 +402,6 @@ impl<'a> Ppu<'a> {
             spr_line_ok,
             spr_chunks,
             chr_rom: rom,
-            chr_ram,
             vram,
             oam,
             spr_line,
@@ -340,10 +420,23 @@ impl<'a> Ppu<'a> {
         ] {
             *r = 0;
         }
-        for r in [v, t, v_next, dot, bg_lo, bg_hi, at_lo, at_hi, pat_addr] {
+        for r in [
+            v,
+            t,
+            v_next,
+            dot,
+            bg_lo,
+            bg_hi,
+            at_lo,
+            at_hi,
+            pat_addr,
+            line_count,
+            line_target,
+        ] {
             *r = 0;
         }
         for r in [
+            irq_need,
             a12_rises,
             dots,
             a12_low_since,
@@ -356,6 +449,12 @@ impl<'a> Ppu<'a> {
         for r in [
             w,
             chr_writable,
+            fill_table,
+            latch_hook,
+            latch_narrow,
+            line_hook,
+            line_ready,
+            line_hit,
             a12_hook,
             a12,
             event_valid,
@@ -374,7 +473,10 @@ impl<'a> Ppu<'a> {
         db_stamp.fill(0);
         chr.fill(0);
         chr_page.fill(&NO_CHR);
-        nt.fill(0);
+        spr_page.fill(&NO_CHR);
+        nt.fill(NAMES);
+        latch.fill(0);
+        *latch_chr = [[0; 2]; 2];
         *palette = POWER_ON_PALETTE;
         spr_x.fill(0);
         spr_attr.fill(0);
@@ -382,7 +484,6 @@ impl<'a> Ppu<'a> {
         spr_hi.fill(0);
         spr_addr.fill(0);
         *rom = chr_rom;
-        chr_ram.fill(0);
         vram.fill(0);
         oam.fill(0);
         spr_line.fill(0);
@@ -400,6 +501,7 @@ impl<'a> Ppu<'a> {
     pub fn eject(&mut self) {
         self.chr_rom = &[];
         self.chr_page.fill(&NO_CHR);
+        self.spr_page.fill(&NO_CHR);
     }
 
     /// PPU zerada (como o `static` do C) e ligada.
@@ -419,11 +521,22 @@ impl<'a> Ppu<'a> {
             io_db: 0,
             db_stamp: [0; 8],
             chr_rom,
-            chr_ram: [0; 0x8000],
             chr: [0; 8],
             chr_page: [&NO_CHR; 8],
+            spr_page: [&NO_CHR; 8],
             chr_writable: false,
-            nt: [0; 4],
+            nt: [NAMES; 4],
+            fill_table: false,
+            latch_hook: false,
+            latch_narrow: false,
+            latch: [0; 2],
+            latch_chr: [[0; 2]; 2],
+            line_hook: false,
+            line_ready: false,
+            line_count: 0,
+            line_target: 0,
+            line_hit: false,
+            irq_need: 0,
             a12_hook: false,
             a12_rises: 0,
             a12: false,
@@ -431,7 +544,7 @@ impl<'a> Ppu<'a> {
             a12_low_since: 0,
             next_event_dot: 0,
             event_valid: false,
-            vram: [0; 0x800],
+            vram: [0; 0x9000],
             palette: POWER_ON_PALETTE,
             oam: [0; 256],
             scanline: 0,
@@ -493,6 +606,9 @@ impl<'a> Ppu<'a> {
         self.frame_done = false;
         self.spr_line_ok = false;
         self.event_valid = false;
+        self.line_ready = false;
+        self.line_count = 0;
+        self.line_hit = false;
     }
 
     /// Mapeia a página de 1 KB `slot` ($0000-$1FFF) no deslocamento `off` da CHR-ROM, ou da
@@ -500,12 +616,80 @@ impl<'a> Ppu<'a> {
     pub fn set_chr(&mut self, slot: usize, off: u32) {
         self.chr[slot] = off;
         if !self.chr_writable {
-            let o = off as usize;
-            // INFALLIBLE: o mapper só gera deslocamentos de bancos que existem (banco % total)
-            self.chr_page[slot] = self.chr_rom[o..o + 0x400]
-                .try_into()
-                .expect("banco de CHR fora da ROM");
+            self.chr_page[slot] = self.rom_page(off);
+            self.spr_page[slot] = self.chr_page[slot];
         }
+    }
+
+    /// Como [`Ppu::set_chr`], mas só para as buscas de sprites, e só de CHR-ROM (MMC5).
+    pub fn set_spr_chr(&mut self, slot: usize, off: u32) {
+        self.spr_page[slot] = self.rom_page(off);
+    }
+
+    fn rom_page(&self, off: u32) -> &'a [u8; 0x400] {
+        let o = off as usize;
+        // INFALLIBLE: o mapper só gera deslocamentos de bancos que existem (banco % total)
+        self.chr_rom[o..o + 0x400]
+            .try_into()
+            .expect("banco de CHR fora da ROM")
+    }
+
+    /// MMC2 e MMC4: põe à vista o banco que a trava da metade `side` da CHR escolheu.
+    pub fn latch_apply(&mut self, side: usize) {
+        let base = self.latch_chr[side][usize::from(self.latch[side])];
+        for i in 0..4 {
+            self.set_chr(side * 4 + i, base + i as u32 * 0x400);
+        }
+    }
+
+    /// A busca em `a` ($0000-$1FFF) acabou de sair com o banco antigo: se era o plano alto do
+    /// tile $FD ou $FE, a trava do MMC2/MMC4 muda para as próximas.
+    #[inline(always)]
+    fn latch_check(&mut self, a: u16) {
+        if self.latch_hook && a & 0x0FC8 == 0x0FC8 {
+            self.latch_set(a);
+        }
+    }
+    #[inline(never)]
+    fn latch_set(&mut self, a: u16) {
+        let side = usize::from(a >> 12) & 1;
+        let bank = match a & 0x0030 {
+            0x10 => 0,
+            0x20 => 1,
+            _ => return, // tiles $FC e $FF
+        };
+        if self.latch_narrow && side == 0 && a & 7 != 0 {
+            return;
+        }
+        self.latch[side] = bank;
+        self.latch_apply(side);
+    }
+
+    /// `v` foi para o barramento de endereços sem ser uma busca do desenho.
+    #[inline(always)]
+    fn v_to_bus(&mut self) {
+        self.track_a12(self.v);
+        if self.v & 0x3FFF < 0x2000 {
+            self.latch_check(self.v);
+        }
+    }
+
+    /// MMC5: passou o ponto 3 de uma linha que a PPU está desenhando. O chip reconhece a linha
+    /// nova por três leituras seguidas do mesmo nome, as do fim da linha anterior e a do ponto 1.
+    fn line_start(&mut self) {
+        if self.line_ready {
+            self.line_ready = false;
+            // a primeira linha do quadro zera o contador do chip, que só compara a partir da
+            // segunda
+            self.line_hit |= self.line_count != 0 && self.line_count == self.line_target;
+            self.line_count += 1;
+        }
+    }
+
+    /// MMC5: a PPU parou de buscar (fim do desenho, ou renderização desligada).
+    fn line_break(&mut self) {
+        self.line_ready = false;
+        self.line_count = 0;
     }
 
     /// Subidas de A12 desde a última chamada (o MMC3 conta uma linha por subida).
@@ -530,20 +714,26 @@ impl<'a> Ppu<'a> {
     }
 
     // ---- memória da PPU ----
+    /// Um byte de padrão, pelas páginas do fundo (e de $2007) ou, com `SPRITE`, pelas dos sprites.
     #[inline(always)]
-    fn chr_at(&self, a: u16) -> u8 {
+    fn pattern<const SPRITE: bool>(&self, a: u16) -> u8 {
         let page = usize::from(a >> 10) & 7;
         if self.chr_writable {
             // o deslocamento é sempre menor que a CHR-RAM (32 KB): a máscara só tira a checagem
-            self.chr_ram[(self.chr[page] as usize + usize::from(a & 0x3FF)) & 0x7FFF]
+            self.vram[(self.chr[page] as usize + usize::from(a & 0x3FF)) & 0x7FFF]
+        } else if SPRITE {
+            self.spr_page[page][usize::from(a & 0x3FF)]
         } else {
             self.chr_page[page][usize::from(a & 0x3FF)]
         }
     }
     #[inline(always)]
+    fn chr_at(&self, a: u16) -> u8 {
+        self.pattern::<false>(a)
+    }
+    #[inline(always)]
     fn nt_at(&self, a: u16) -> u8 {
-        // as tabelas ficam em 0 ou 0x400: a máscara só tira a checagem de limite
-        self.vram[(usize::from(self.nt[usize::from(a >> 10) & 3]) + usize::from(a & 0x3FF)) & 0x7FF]
+        self.vram[usize::from(self.nt[usize::from(a >> 10) & 3]) + usize::from(a & 0x3FF)]
     }
 
     /// Acompanha A12 em cada acesso. Uma subida conta para o mapper se A12 ficou baixo por um
@@ -566,7 +756,9 @@ impl<'a> Ppu<'a> {
         let a = a & 0x3FFF;
         self.track_a12(a);
         if a < 0x2000 {
-            self.chr_at(a)
+            let b = self.chr_at(a);
+            self.latch_check(a);
+            b
         } else if a < 0x3F00 {
             self.nt_at(a)
         } else {
@@ -580,11 +772,14 @@ impl<'a> Ppu<'a> {
         if a < 0x2000 {
             if self.chr_writable {
                 let off = self.chr[usize::from(a >> 10)] as usize + usize::from(a & 0x3FF);
-                self.chr_ram[off & 0x7FFF] = v;
+                self.vram[off & 0x7FFF] = v;
             }
+            self.latch_check(a);
         } else if a < 0x3F00 {
-            let off = usize::from(self.nt[usize::from(a >> 10) & 3]) + usize::from(a & 0x3FF);
-            self.vram[off] = v;
+            let table = self.nt[usize::from(a >> 10) & 3];
+            if !(self.fill_table && table == NAMES + 0xC00) {
+                self.vram[usize::from(table) + usize::from(a & 0x3FF)] = v;
+            }
         } else {
             self.palette[pal_index(a)] = v & 0x3F;
         }
@@ -765,10 +960,10 @@ impl<'a> Ppu<'a> {
         if ph != 4 && ph != 6 {
             return;
         }
-        let mut b = self.mem_read(self.spr_addr[n] + if ph == 6 { 8 } else { 0 });
-        if n < usize::from(self.spr_count) && self.spr_attr[n] & 0x40 != 0 {
-            b = reverse8(b); // espelho horizontal
-        }
+        let a = self.spr_addr[n] + if ph == 6 { 8 } else { 0 };
+        self.track_a12(a);
+        let b = self.spr_pattern(n, a);
+        self.latch_check(a);
         if ph == 4 {
             self.spr_lo[n] = b;
         } else {
@@ -874,6 +1069,14 @@ impl<'a> Ppu<'a> {
                 self.status &= !0xE0; // limpa vblank, sprite 0 e overflow
                 self.prevent_vbl = false;
             }
+            if self.line_hook {
+                match d {
+                    _ if !rend => self.line_break(),
+                    3 => self.line_start(),
+                    339 => self.line_ready = true,
+                    _ => {}
+                }
+            }
 
             if rend {
                 // desloca antes de desenhar: o pixel x usa o registrador já deslocado x vezes
@@ -931,7 +1134,7 @@ impl<'a> Ppu<'a> {
                 }
             }
         } else if sl == 240 && d == 0 {
-            self.track_a12(self.v); // acabou o desenho: v volta para o barramento
+            self.draw_end();
         } else if sl == 241 && d == 1 {
             if !self.prevent_vbl {
                 self.status |= 0x80;
@@ -946,7 +1149,7 @@ impl<'a> Ppu<'a> {
             if self.v_wait == 0 {
                 self.v = self.v_next;
                 if !self.drawing() {
-                    self.track_a12(self.v); // sem desenho, v vai para o barramento
+                    self.v_to_bus();
                 }
             }
         }
@@ -1045,9 +1248,15 @@ impl<'a> Ppu<'a> {
                 .v
                 .wrapping_add(if self.ctrl & 0x04 != 0 { 32 } else { 1 })
                 & 0x7FFF;
-            self.track_a12(self.v);
+            self.v_to_bus();
         }
         self.event_valid = false;
+    }
+
+    /// Ponto 0 da linha 240: acabou o desenho, e `v` volta para o barramento.
+    fn draw_end(&mut self) {
+        self.v_to_bus();
+        self.line_break();
     }
 
     pub fn write_reg(&mut self, addr: u16, v: u8) {
@@ -1161,142 +1370,131 @@ impl<'a> Ppu<'a> {
         bits
     }
 
-    /// Próxima subida de A12 que o mapper vai contar, em pontos a partir de agora (0 = nenhuma
-    /// até `limit`). Percorre só as buscas (4 por bloco de 8 pontos), simulando o filtro de
-    /// `track_a12`.
-    fn next_a12_event(&self, limit: u32) -> u32 {
-        if !self.a12_hook || !self.render_on() {
-            return 0;
+    /// Em quantos pontos sai a `irq_need`-ésima subida de A12 que o mapper vai contar (1 = o
+    /// próximo), ou um ponto antes dela em que é preciso prever de novo. `None` = nenhuma até o
+    /// fim do desenho.
+    ///
+    /// Uma subida conta quando A12 ficou baixo por mais de 10 pontos ([`Ppu::track_a12`]). Com a
+    /// renderização estável isso quer dizer uma busca de padrão em $1000 logo depois de outra em
+    /// $0000: entre duas em $1000 ele só desce por 4 pontos, e na virada da linha por menos de 10.
+    /// Então o resto desta linha e o começo da próxima são seguidos busca a busca, a partir do
+    /// estado de agora; daí em diante basta saber a tabela do fundo e a de cada sprite da linha.
+    fn a12_event(&self) -> Option<u32> {
+        let sl = i32::from(self.scanline);
+        if self.irq_need == 0 || !self.render_on() || (240..PRE_LINE).contains(&sl) {
+            return None;
         }
-        let bg_hi = self.ctrl & 0x10 != 0;
-        let scanline = i32::from(self.scanline);
+        if !self.steady() {
+            return Some(1);
+        }
+        let bg = self.ctrl & 0x10 != 0;
         let dot = i32::from(self.dot);
-
         // Um tile pela metade ainda usa a tabela de quando começou. Se $2000 a trocou no meio
-        // dele, prevê só até a busca do padrão, ou até o fim do tile se ela já passou: daí em
-        // diante valem as contas abaixo.
+        // dele, prevê só até a busca do padrão, ou até o fim do tile se ela já passou.
         let ph = (dot - 1) & 7;
         if ph != 0
             && ((1..=256).contains(&dot) || (321..=336).contains(&dot))
-            && (self.pat_addr & 0x1000 != 0) != bg_hi
-            && !(240..PRE_LINE).contains(&scanline)
+            && (self.pat_addr & 0x1000 != 0) != bg
         {
-            return (if ph <= 4 { 5 - ph } else { 8 - ph } as u32).min(limit);
+            return Some(if ph <= 4 { 5 - ph } else { 8 - ph } as u32);
         }
 
-        // caminho analítico para BG em $0000 e sprites 8x8: subida única por linha no ponto 261
-        if !bg_hi && self.ctrl & 0x20 == 0 {
-            if self.ctrl & 0x08 == 0 {
-                return 0;
+        let mut w = A12Walk {
+            a12: self.a12,
+            low_since: self.a12_low_since,
+            dots: self.dots,
+            need: self.irq_need,
+        };
+        if dot <= 256 {
+            // o bloco de agora e o seguinte: dali até o fim do fundo nada mais conta
+            let d0 = ((dot.max(1) - 1) & !7) + 1;
+            for d0 in [d0, d0 + 8] {
+                if d0 <= 249
+                    && let Some(k) = w.tile(d0 - dot + 1, bg)
+                {
+                    return Some(k);
+                }
             }
-            let next_sl = if dot <= 261 && (scanline < 240 || scanline == PRE_LINE) {
-                scanline
-            } else if scanline < 239 {
-                scanline + 1
-            } else if scanline < PRE_LINE {
-                PRE_LINE
+        }
+        if dot <= 320 {
+            let line = if sl < 240 { sl } else { -1000 }; // na linha de pré-render não há sprites
+            let high = if dot > 257 {
+                self.cur_spr_a12()
             } else {
-                0
+                self.predict_spr_a12(line)
             };
-            let k = self.dots_until(next_sl, 261);
-            return if k <= limit { k } else { 0 };
-        }
-
-        let mut a12 = self.a12;
-        let mut low_since = self.a12_low_since;
-        for step in 0..263 {
-            let sl = (scanline + step) % 262;
-            if (240..PRE_LINE).contains(&sl) {
-                continue;
-            }
-            let line_base = if step == 0 { 0 } else { self.dots_until(sl, 1) };
-            if step > 0 && line_base > limit {
-                return 0;
-            }
-            let eval_line = if sl < 240 { sl } else { -1000 };
-
-            if step == 0 && !bg_hi && dot > 257 && self.cur_spr_a12() == 0xFF {
-                a12 = false;
-                low_since = if dot < 321 {
-                    self.dots.wrapping_add((321 - dot + 1) as u32)
-                } else {
-                    self.a12_low_since
-                };
-                continue;
-            }
-
-            // BG em $0000 e A12 baixo há > 10 pontos: o primeiro sprite com A12=1 dispara a subida
-            if !bg_hi
-                && !a12
-                && (step > 0 || (dot <= 257 && self.dots.wrapping_sub(low_since) > 10))
-            {
-                let spr_bits = self.predict_spr_a12(eval_line);
-                if spr_bits != 0 {
-                    let n = spr_bits.trailing_zeros() as i32;
-                    let rise_dot = 257 + (n << 3) + 4;
-                    let k = if step == 0 {
-                        (rise_dot - dot + 1) as u32
-                    } else {
-                        line_base + (rise_dot - 1) as u32
-                    };
-                    return if k <= limit { k } else { 0 };
-                }
-            }
-
-            let mut spr_bits = 0u8;
-            let mut spr_known = false;
-            for (c, &d0) in CHUNK_START.iter().enumerate() {
-                if !bg_hi && !a12 && c < 32 {
-                    continue;
-                }
-                if step == 0 && d0 + 6 < dot {
-                    continue; // bloco já passou
-                }
-                let hi_fetch = if (257..321).contains(&d0) {
-                    if !spr_known {
-                        spr_known = true;
-                        spr_bits = if step == 0 && dot > 257 {
-                            self.cur_spr_a12()
-                        } else {
-                            self.predict_spr_a12(eval_line)
-                        };
-                    }
-                    spr_bits & (1 << ((d0 - 257) >> 3)) != 0
-                } else {
-                    bg_hi
-                };
-                if !hi_fetch && !a12 {
-                    continue; // bloco todo em A12 baixo, que já está baixo
-                }
-                for ph in [0, 2, 4, 6] {
-                    let d = d0 + ph;
-                    if step == 0 && d < dot {
-                        continue;
-                    }
-                    let k = if step == 0 {
-                        (d - dot + 1) as u32
-                    } else {
-                        line_base + (d - 1) as u32
-                    };
-                    if k > limit {
-                        return 0;
-                    }
-                    let dots = self.dots.wrapping_add(k);
-                    let hi = ph >= 4 && hi_fetch;
-                    if hi && !a12 && dots.wrapping_sub(low_since) > 10 {
-                        return k;
-                    }
-                    if !hi && a12 {
-                        low_since = dots;
-                    }
-                    a12 = hi;
+            for n in 0..8 {
+                if let Some(k) = w.tile(257 + 8 * n - dot + 1, high >> n & 1 != 0) {
+                    return Some(k);
                 }
             }
         }
-        0
+        for d0 in [321, 329] {
+            if let Some(k) = w.tile(d0 - dot + 1, bg) {
+                return Some(k);
+            }
+        }
+
+        let mut line = if sl == PRE_LINE { 0 } else { sl + 1 };
+        if line == 240 {
+            return None;
+        }
+        let mut k = self.dots_until(line, 1);
+        if let Some(k) = w.tile(k as i32, bg) {
+            return Some(k);
+        }
+        let mut need = w.need;
+        if self.ctrl & 0x20 == 0 {
+            // sprites 8x8, todos da mesma tabela: uma subida por linha se o fundo usa a outra
+            let spr = self.ctrl & 0x08 != 0;
+            line += need as i32 - 1;
+            return (spr != bg && line < 240)
+                .then(|| self.dots_until(line, if bg { 325 } else { 261 }));
+        }
+        // sprites 8x16: cada um diz a sua tabela
+        for _ in 0..A12_LINES {
+            // as 8 buscas de sprite e a do fundo no ponto 321, cada uma com a de antes
+            let high = u32::from(self.predict_spr_a12(line)) | u32::from(bg) << 8;
+            let mut rises = high & !(high << 1 | u32::from(bg));
+            while rises != 0 {
+                need -= 1;
+                if need == 0 {
+                    return Some(k + 260 + 8 * rises.trailing_zeros());
+                }
+                rises &= rises - 1;
+            }
+            line += 1;
+            if line == 240 {
+                return None;
+            }
+            k += LINE_DOTS as u32;
+        }
+        Some(k)
     }
 
-    /// Pontos até o próximo sinal externo mudar (vblank, A12), no máximo `limit`.
+    /// MMC5: em quantos pontos a contagem de linhas passa por `line_target`.
+    fn line_event(&self) -> Option<u32> {
+        let sl = i32::from(self.scanline);
+        if self.irq_need == 0 || !self.render_on() || (240..PRE_LINE).contains(&sl) {
+            return None;
+        }
+        if !self.steady() {
+            return Some(1);
+        }
+        let next = if sl < 240 && self.dot <= 3 && self.line_ready {
+            sl
+        } else if sl == PRE_LINE {
+            0
+        } else {
+            sl + 1
+        };
+        // a linha `next` é a de número `line_count`, a partir de 0
+        let ahead = i32::from(self.line_target) - i32::from(self.line_count);
+        let line = next + ahead;
+        (self.line_target != 0 && ahead >= 0 && line < 240).then(|| self.dots_until(line, 3))
+    }
+
+    /// Pontos até o próximo sinal externo mudar (vblank, IRQ do cartucho), no máximo `limit`.
     pub fn dots_to_event(&mut self, limit: u32) -> u32 {
         if self.event_valid {
             let rem = self.next_event_dot.wrapping_sub(self.dots) as i32;
@@ -1308,18 +1506,21 @@ impl<'a> Ppu<'a> {
             .dots_until(241, 1)
             .min(self.dots_until(PRE_LINE, 1))
             .min(limit); // vblank, fim do vblank
+        let mut irq = None;
         if self.a12_hook {
             // v no barramento também pode subir A12: no fim do desenho e depois de $2006
             k = k.min(self.dots_until(240, 0));
             if self.v_wait != 0 {
                 k = k.min(u32::from(self.v_wait));
             }
+            if self.ctrl & 0x20 != 0 {
+                self.spr_rows_ready(16); // para `predict_spr_a12`
+            }
+            irq = self.a12_event();
+        } else if self.line_hook {
+            irq = self.line_event();
         }
-        if self.ctrl & 0x20 != 0 {
-            self.spr_rows_ready(16); // para `predict_spr_a12`
-        }
-        let a = self.next_a12_event(k);
-        let res = if a != 0 { a } else { k };
+        let res = irq.map_or(k, |n| k.min(n));
         self.next_event_dot = self.dots.wrapping_add(res);
         self.event_valid = true;
         res
@@ -1350,6 +1551,7 @@ impl<'a> Ppu<'a> {
         }
         self.pat_lo = self.chr_at(pat_addr);
         self.pat_hi = self.chr_at(pat_addr + 8);
+        self.latch_check(pat_addr + 8);
         self.dots = dots0.wrapping_add(8);
         self.inc_x();
     }
@@ -1400,6 +1602,14 @@ impl<'a> Ppu<'a> {
     /// Executa `count` blocos de 8 pontos de linha visível com renderização estável: com o
     /// fundo ligado vão pelo laço enxuto ([`Ppu::bg_run`]) e o resto pixel a pixel.
     fn fast_chunks(&mut self, count: u32) {
+        if self.line_hook && self.dot == 1 {
+            self.line_start();
+        }
+        if self.latch_hook {
+            // `bg_run` não vê as travas do MMC2/MMC4 mudarem no meio da linha
+            self.slow_chunks(count);
+            return;
+        }
         let mask = self.mask;
         let grey = if mask & 0x01 != 0 { 0x30 } else { 0x3F };
         let lut_ok = mask & 0x08 != 0 && self.bg_lut_ready(grey);
@@ -1510,9 +1720,9 @@ impl<'a> Ppu<'a> {
 
             // busca do tile seguinte: nome, atributo e os dois planos do padrão
             let table = usize::from(self.nt[usize::from(v >> 10) & 3]);
-            nt_byte = self.vram[(table + usize::from(v & 0x3FF)) & 0x7FF];
+            nt_byte = self.vram[table + usize::from(v & 0x3FF)];
             let at_off = 0x3C0 | usize::from((v >> 4) & 0x38) | usize::from((v >> 2) & 7);
-            let raw = self.vram[(table + at_off) & 0x7FF];
+            let raw = self.vram[table + at_off];
             // os 2 bits do quadrante do tile: bit 1 do Y grosso e bit 1 do X grosso
             at_byte = (raw >> (((v >> 4) & 4) | (v & 2))) & 3;
             let pat_addr = pat_base | (usize::from(nt_byte) << 4);
@@ -1520,7 +1730,7 @@ impl<'a> Ppu<'a> {
             (pat_lo, pat_hi) = if self.chr_writable {
                 // o deslocamento é sempre menor que a CHR-RAM (32 KB): a máscara só tira a checagem
                 let o = self.chr[page] as usize + off;
-                (self.chr_ram[o & 0x7FFF], self.chr_ram[(o + 8) & 0x7FFF])
+                (self.vram[o & 0x7FFF], self.vram[(o + 8) & 0x7FFF])
             } else {
                 let p = self.chr_page[page];
                 (p[off], p[off | 8])
@@ -1685,6 +1895,9 @@ impl<'a> Ppu<'a> {
         let (bg_on, bg_left) = (mask & 0x08 != 0, mask & 0x02 != 0);
         let (spr_on, spr_left) = (mask & 0x10 != 0, mask & 0x04 != 0);
         let mut d = u32::from(self.dot);
+        if self.line_hook && (d..d + k).contains(&3) {
+            self.line_start();
+        }
         for _ in 0..k {
             self.dots = self.dots.wrapping_add(1);
             // desloca antes de desenhar: o pixel x usa o registrador já deslocado x vezes
@@ -1746,7 +1959,7 @@ impl<'a> Ppu<'a> {
 
     #[inline(always)]
     fn spr_pattern(&self, n: usize, a: u16) -> u8 {
-        let b = self.chr_at(a & 0x1FFF);
+        let b = self.pattern::<true>(a);
         if n < usize::from(self.spr_count) && self.spr_attr[n] & 0x40 != 0 {
             reverse8(b)
         } else {
@@ -1767,6 +1980,7 @@ impl<'a> Ppu<'a> {
         }
         self.spr_lo[n] = self.spr_pattern(n, a_lo);
         self.spr_hi[n] = self.spr_pattern(n, a_lo + 8);
+        self.latch_check(a_lo + 8);
         self.spr_line_ok = false;
         self.dots = dots0.wrapping_add(8);
         self.dot += 8;
@@ -1808,6 +2022,7 @@ impl<'a> Ppu<'a> {
         self.dots = dots0.wrapping_add(2);
         self.track_a12(a_hi);
         self.spr_hi[0] = self.spr_pattern(0, a_hi);
+        self.latch_check(a_hi);
         self.spr_line_ok = false;
         self.dots = dots0.wrapping_add(3);
         self.dot = 265;
@@ -1840,8 +2055,9 @@ impl<'a> Ppu<'a> {
         self.dots = self.dots.wrapping_add(5);
         self.dot = 1;
         self.scanline += 1;
+        self.line_ready = self.line_hook;
         if self.scanline == 240 {
-            self.track_a12(self.v); // como em `step`
+            self.draw_end();
         }
         self.update_nmi();
         self.rendering = self.render_on();
@@ -2019,6 +2235,9 @@ impl<'a> Ppu<'a> {
             let vblank =
                 (240..PRE_LINE).contains(&sl) && !(sl == 240 && d == 0 || sl == 241 && d <= 1);
             let blank_line = !rend && sl < 240; // linha visível sem renderização
+            if blank_line {
+                self.line_break();
+            }
             if vblank || blank_line {
                 let mut k = ((341 - d) as u32).min(n);
                 if blank_line && (1..=256).contains(&d) {
