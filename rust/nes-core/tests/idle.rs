@@ -109,15 +109,79 @@ fn rom() -> Vec<u8> {
     a.abs(0x2C, 0x4015); // BIT $4015: desce a IRQ
     a.put(&[0xE6, 0x13, 0x40]); // INC $13; RTI
 
+    ines(a.0, [nmi, ORG, irq], 0)
+}
+
+/// Programa que passa a vida lendo $2002 em laço: espera o vblank, a flag do sprite 0 descer,
+/// subir, e a de sprites demais, com os sprites em lugares diferentes a cada quadro. Conta em
+/// $10-$13 quantas vezes cada espera acabou e em $14 quanto tempo sobrou até o vblank seguinte.
+fn polling_rom() -> Vec<u8> {
+    let mut a = Asm(Vec::new());
+    a.put(&[0x78, 0xD8, 0xA2, 0xFF, 0x9A]); // SEI; CLD; LDX #$FF; TXS
+    let frame = a.here();
+    let l = a.here();
+    a.abs(0x2C, 0x2002); // BIT $2002
+    a.back(0x10, l); // BPL: o vblank
+    a.put(&[0xE6, 0x10, 0xA9, 0x00]); // INC $10; LDA #0
+    a.abs(0x8D, 0x2003); // STA $2003
+    // sprite 0 em (quadro x 5, quadro x 3); os outros 63 na linha 130, um a cada 4 pontos
+    a.put(&[0xA5, 0x10, 0x0A, 0x65, 0x10]); // LDA $10; ASL A; ADC $10
+    a.put(&[0x29, 0x7F, 0x85, 0x20]); // AND #$7F; STA $20
+    a.abs(0x8D, 0x2004); // Y
+    a.put(&[0xA9, 0x00]);
+    a.abs(0x8D, 0x2004); // tile 0
+    a.abs(0x8D, 0x2004); // atributo
+    a.put(&[0xA5, 0x10, 0x0A, 0x0A, 0x65, 0x10]); // LDA $10; ASL A; ASL A; ADC $10
+    a.put(&[0x29, 0xF7]); // AND #$F7: na coluna 255 a colisão nunca viria
+    a.abs(0x8D, 0x2004); // X
+    a.put(&[0xA2, 0x3F]); // LDX #63
+    let l = a.here();
+    a.put(&[0xA9, 0x82]); // LDA #130
+    a.abs(0x8D, 0x2004);
+    a.put(&[0xA9, 0x00]);
+    a.abs(0x8D, 0x2004);
+    a.abs(0x8D, 0x2004);
+    a.put(&[0x8A, 0x0A, 0x0A]); // TXA; ASL A; ASL A
+    a.abs(0x8D, 0x2004);
+    a.put(&[0xCA]); // DEX
+    a.back(0xD0, l); // BNE
+    a.put(&[0xA9, 0x00]);
+    a.abs(0x8D, 0x2005); // STA $2005
+    a.abs(0x8D, 0x2005);
+    a.put(&[0xA9, 0x1E]); // LDA #$1E
+    a.abs(0x8D, 0x2001); // STA $2001: fundo e sprites
+    let l = a.here();
+    a.abs(0x2C, 0x2002);
+    a.back(0x70, l); // BVS: a flag do sprite 0 do quadro anterior
+    a.put(&[0xE6, 0x11]);
+    let l = a.here();
+    a.abs(0x2C, 0x2002);
+    a.back(0x50, l); // BVC: o sprite 0
+    a.put(&[0xE6, 0x12]);
+    let l = a.here();
+    a.abs(0xAD, 0x2002); // LDA $2002
+    a.put(&[0x29, 0x20]); // AND #$20
+    a.back(0xF0, l); // BEQ: sprites demais
+    a.put(&[0xE6, 0x13, 0xA0, 0x00]); // INC $13; LDY #0
+    let l = a.here();
+    a.put(&[0xC8]); // INY
+    a.abs(0x2C, 0x2002);
+    a.back(0x10, l); // BPL: conta as voltas até o vblank, sem limpar a flag antes da hora
+    a.put(&[0x84, 0x14, 0xE6, 0x10]); // STY $14; INC $10
+    a.abs(0x4C, frame);
+    ines(a.0, [ORG; 3], 0xFF)
+}
+
+/// Cartucho NROM com o programa em $C000, os vetores e a CHR cheia de `chr`.
+fn ines(mut prg: Vec<u8>, vectors: [u16; 3], chr: u8) -> Vec<u8> {
     let mut rom = vec![b'N', b'E', b'S', 0x1A, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    let mut prg = a.0;
     prg.resize(0x4000, 0xEA);
-    for (at, to) in [(0x3FFA, nmi), (0x3FFC, ORG), (0x3FFE, irq)] {
+    for (at, to) in [0x3FFA, 0x3FFC, 0x3FFE].into_iter().zip(vectors) {
         prg[at] = to as u8;
         prg[at + 1] = (to >> 8) as u8;
     }
     rom.extend_from_slice(&prg);
-    rom.resize(16 + 0x4000 + 0x2000, 0);
+    rom.resize(16 + 0x4000 + 0x2000, chr);
     rom
 }
 
@@ -125,12 +189,11 @@ fn regs(c: &Cpu) -> (u16, u8, u8, u8, u8, u8, u32) {
     (c.pc, c.a, c.x, c.y, c.s, c.get_p(false), c.cycles)
 }
 
-#[test]
-fn waits_match_reference() {
-    let rom = rom();
-    let mut fast = Box::new(Nes::<false>::new(&rom).expect("o cartucho carrega"));
-    let mut slow = Box::new(Nes::<true>::new(&rom).expect("o cartucho carrega"));
-    for frame in 0..160u32 {
+/// Roda `frames` quadros nos dois consoles, iguais a cada quadro, e devolve o rápido.
+fn same_as_reference(rom: &[u8], frames: u32) -> Box<Nes<'_, false>> {
+    let mut fast = Box::new(Nes::<false>::new(rom).expect("o cartucho carrega"));
+    let mut slow = Box::new(Nes::<true>::new(rom).expect("o cartucho carrega"));
+    for frame in 0..frames {
         fast.run_frame();
         slow.run_frame();
         assert!(
@@ -146,7 +209,43 @@ fn waits_match_reference() {
             fast.bus.ppu.v, slow.bus.ppu.v,
             "endereço da PPU diferente no quadro {frame}"
         );
+        assert!(
+            fast.bus.ppu.fb == slow.bus.ppu.fb,
+            "imagem diferente no quadro {frame}"
+        );
     }
+    fast
+}
+
+/// Quantos ciclos em média cada uma das próximas `steps` instruções levou: mais de 7, o máximo
+/// de uma instrução, só com voltas contadas de uma vez.
+fn cycles_per_step(nes: &mut Nes, steps: u32) -> u32 {
+    let start = nes.cpu.cycles;
+    for _ in 0..steps {
+        nes.step();
+    }
+    nes.cpu.cycles.wrapping_sub(start) / steps
+}
+
+#[test]
+fn status_polls_match_reference() {
+    let rom = polling_rom();
+    let mut fast = same_as_reference(&rom, 300);
+    let ram = &fast.bus.ram;
+    assert!(
+        ram[0x11..0x14].iter().all(|&n| n > 100),
+        "alguma das esperas não acabou: {:?}",
+        &ram[0x10..0x15]
+    );
+    // o laço do fim, que conta em Y, é feito volta a volta; com todos seriam 3 ciclos em média
+    let each = cycles_per_step(&mut fast, 20_000);
+    assert!(each > 9, "poucas voltas contadas de uma vez: {each} ciclos");
+}
+
+#[test]
+fn waits_match_reference() {
+    let rom = rom();
+    let mut fast = same_as_reference(&rom, 160);
     let ram = &fast.bus.ram;
     assert!(
         ram[0x10] >= 0x60,
@@ -156,13 +255,8 @@ fn waits_match_reference() {
         ram[0x12] != 0 && ram[0x13] != 0,
         "faltou a escrita ou a IRQ"
     );
-    // e as voltas foram mesmo contadas de uma vez: uma instrução não passa de 7 ciclos
-    let (start, steps) = (fast.cpu.cycles, 2000u32);
-    for _ in 0..steps {
-        fast.step();
-    }
     assert!(
-        fast.cpu.cycles.wrapping_sub(start) > steps * 7,
+        cycles_per_step(&mut fast, 2000) > 7,
         "nenhuma volta foi contada de uma vez"
     );
 }

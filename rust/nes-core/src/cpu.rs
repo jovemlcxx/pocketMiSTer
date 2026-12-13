@@ -11,6 +11,10 @@ pub trait Bus {
     const IDLE: bool = false;
     fn read(&mut self, cpu: &mut Cpu, addr: u16) -> u8;
     fn write(&mut self, cpu: &mut Cpu, addr: u16, v: u8);
+    /// Por quantos ciclos ler $2002 ainda devolve com certeza o que a última leitura devolveu.
+    fn status_room(&mut self, _cpu: &Cpu) -> u32 {
+        0
+    }
 }
 
 /// Registradores e estado das interrupções. As flags ficam separadas: mais barato que montar P
@@ -52,6 +56,9 @@ pub struct Cpu {
     idle_regs: u32,
     idle_flags: u32,
     idle_at: u32,
+    /// O barramento avisa que houve uma leitura de $2002 que não mudou nada na PPU: a volta do
+    /// laço continua valendo, mas só enquanto a resposta for a mesma ([`Bus::status_room`]).
+    idle_poll: bool,
 }
 
 impl Cpu {
@@ -82,6 +89,7 @@ impl Cpu {
         idle_regs: 0,
         idle_flags: 0,
         idle_at: 0,
+        idle_poll: false,
     };
 
     /// Fim de ciclo: amostra as linhas de interrupção. `nmi` é o nível atual da linha NMI.
@@ -129,18 +137,19 @@ impl Cpu {
     /// barramento no meio (só leu RAM e ROM), a volta seguinte vai ser idêntica a esta, e a
     /// outra também, até alguma coisa de fora mudar. É o jogo esperando o NMI mexer numa
     /// variável. As voltas que cabem antes de `due` são então contadas de uma vez: só o contador
-    /// de ciclos anda, que é a única coisa que elas mudariam.
+    /// de ciclos anda, que é a única coisa que elas mudariam. Ler $2002 em laço, à espera do
+    /// vblank ou do sprite 0, também vale, até a PPU poder mudar alguma flag dele.
     ///
     /// Aqui fica só o que todo desvio para trás paga: uma conta e, com outro destino ou com o
     /// aviso do barramento, uma escrita.
     #[inline(always)]
-    fn idle(&mut self, t: u16) {
+    fn idle<B: Bus>(&mut self, b: &mut B, t: u16) {
         let t = u32::from(t);
         let state = self.idle_key ^ t;
         if state & !0x3_0000 != 0 {
             self.idle_key = t;
         } else if state != 0x2_0000 {
-            self.idle_again(t, state);
+            self.idle_again(b, t, state);
         }
     }
 
@@ -148,7 +157,7 @@ impl Cpu {
     /// registradores; da terceira em diante compara e, se a volta foi idêntica, conta as que
     /// cabem antes de `due`.
     #[inline(never)]
-    fn idle_again(&mut self, t: u32, state: u32) {
+    fn idle_again<B: Bus>(&mut self, b: &mut B, t: u32, state: u32) {
         let regs = u32::from_le_bytes([self.a, self.x, self.y, self.s]);
         let flags = u32::from_le_bytes([
             self.c,
@@ -163,12 +172,16 @@ impl Cpu {
                 return;
             }
             let period = self.cycles.wrapping_sub(self.idle_at);
-            let room = self.due.wrapping_sub(self.cycles) as i32;
+            let mut room = self.due.wrapping_sub(self.cycles) as i32;
+            if room > period as i32 && self.idle_poll {
+                room = room.min(b.status_room(self) as i32);
+            }
             if period != 0 && room > period as i32 {
                 let turns = (room as u32 - 1) / period;
                 self.cycles = self.cycles.wrapping_add(turns * period);
             }
         }
+        self.idle_poll = false;
         self.idle_key = t | 0x1_0000;
         self.idle_regs = regs;
         self.idle_flags = flags;
@@ -180,6 +193,23 @@ impl Cpu {
     #[inline(always)]
     pub fn stir(&mut self) {
         self.idle_key = u32::MAX;
+    }
+
+    /// Do barramento: o ciclo completo era uma leitura de $2002 que não mudou nada, e a
+    /// observação (`key`, de antes dele) segue. Um laço que já tinha sido descartado volta a ser
+    /// olhado: pode ter sido só uma flag da PPU que mudou no meio da espera.
+    #[inline(always)]
+    pub fn polled(&mut self, key: u32) {
+        if key & 0x2_0000 == 0 {
+            self.idle_key = key;
+        }
+        self.idle_poll = true;
+    }
+
+    /// O que [`Cpu::polled`] recebe.
+    #[inline(always)]
+    pub fn watching(&self) -> u32 {
+        self.idle_key
     }
 
     /// Reset: 5 ciclos antes do vetor, depois o vetor em $FFFC.
@@ -355,7 +385,7 @@ impl Cpu {
             self.rd(b, (self.pc & 0xFF00) | (t & 0x00FF));
         }
         if B::IDLE && off < 0 {
-            self.idle(t);
+            self.idle(b, t);
         }
         self.pc = t;
     }
@@ -837,7 +867,7 @@ impl Cpu {
             0x4C => {
                 let t = s.am_abs(b);
                 if B::IDLE && t < s.pc {
-                    s.idle(t);
+                    s.idle(b, t);
                 }
                 s.pc = t;
             }
