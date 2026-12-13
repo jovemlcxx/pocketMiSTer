@@ -80,3 +80,22 @@ fn eject_drops_the_rom() {
     assert!(nes.bus.ppu.fb == fresh.bus.ppu.fb);
     assert_eq!(nes.cpu, fresh.cpu);
 }
+
+/// Cabeçalho antigo com o nome do programa por cima dos bytes 7 a 15 ("DiskDude!"): só o byte 6
+/// diz o mapper. O "trainer" de 512 bytes vai para $7000, e um mapper acima de 255 (NES 2.0) não
+/// passa pelo de mesmo byte baixo.
+#[test]
+fn header_garbage_trainer_and_big_mapper() {
+    let mut rom = vec![0u8; 16 + 512 + 0x4000];
+    rom[..7].copy_from_slice(b"NES\x1A\x01\x00\x14"); // 16 KB de PRG, mapper 1, com trainer
+    rom[7..16].copy_from_slice(b"DiskDude!");
+    rom[16] = 0xAB;
+    let nes = Box::new(Nes::<false>::new(&rom).expect("o mapper e o 1"));
+    assert_eq!((nes.bus.map.id, nes.bus.prg_ram[0x1000]), (1, 0xAB));
+    drop(nes);
+    rom[7..16].fill(0);
+    rom[7] = 0x08; // NES 2.0
+    rom[8] = 0x01; // mapper 256 + 1
+    let err = Nes::<false>::new(&rom).err();
+    assert_eq!(err, Some(nes_core::nes::LoadError::Mapper(0x101)));
+}

@@ -66,6 +66,17 @@ const BLEND: [(u32, u32); 8] = [
     (0x0000_00FF, 0),
 ];
 
+/// pontos entre a escrita em $2006 e `v` mudar (medido no Visual 2C02, segundo o Mesen)
+const V_DELAY: u8 = 3;
+
+/// A paleta ao ligar: a que o blargg leu no console dele (teste `power_up_palette`), como no
+/// Mesen. No chip real ela varia.
+#[rustfmt::skip]
+const POWER_ON_PALETTE: [u8; 32] = [
+    0x09,0x01,0x00,0x01,0x00,0x02,0x02,0x0D,0x08,0x10,0x08,0x24,0x00,0x00,0x04,0x2C,
+    0x09,0x01,0x34,0x03,0x00,0x04,0x00,0x14,0x08,0x3A,0x00,0x02,0x00,0x20,0x2C,0x08,
+];
+
 /// quantas vezes por quadro a tabela de cores do fundo pode ser refeita; passou disso (paleta
 /// trocada linha a linha), o resto do quadro sai pixel a pixel
 const LUT_BUILDS_PER_FRAME: u8 = 4;
@@ -147,6 +158,10 @@ pub struct Ppu<'a> {
     pub fine_x: u8,
     /// trava de 1ª/2ª escrita em $2005/$2006
     pub w: bool,
+    /// O endereço escrito em $2006 só chega a `v` [`V_DELAY`] pontos depois: o valor que espera
+    /// e quantos pontos faltam (0 = nada esperando).
+    v_next: u16,
+    v_wait: u8,
     /// buffer de leitura de $2007
     pub read_buf: u8,
     /// barramento de dados interno (open bus da PPU)
@@ -189,6 +204,8 @@ pub struct Ppu<'a> {
     pub prevent_vbl: bool,
     /// fundo ou sprites ligados, com o atraso de 1 ponto do chip real
     pub rendering: bool,
+    /// o mesmo com mais um ponto de atraso: é o que os incrementos e as cópias de `v` seguem
+    scrolling: bool,
     pub frame_done: bool,
 
     // pipeline de fundo
@@ -198,6 +215,9 @@ pub struct Ppu<'a> {
     pub at_hi: u16,
     pub nt_byte: u8,
     pub at_byte: u8,
+    /// endereço do padrão do tile que está sendo buscado, montado na leitura do nome: trocar a
+    /// tabela em $2000 no meio do tile só vale para o próximo
+    pat_addr: u16,
     pub pat_lo: u8,
     pub pat_hi: u8,
 
@@ -256,6 +276,8 @@ impl<'a> Ppu<'a> {
             t,
             fine_x,
             w,
+            v_next,
+            v_wait,
             read_buf,
             io_db,
             db_stamp,
@@ -278,6 +300,7 @@ impl<'a> Ppu<'a> {
             nmi_out,
             prevent_vbl,
             rendering,
+            scrolling,
             frame_done,
             bg_lo,
             bg_hi,
@@ -285,6 +308,7 @@ impl<'a> Ppu<'a> {
             at_hi,
             nt_byte,
             at_byte,
+            pat_addr,
             pat_lo,
             pat_hi,
             spr_count,
@@ -311,12 +335,12 @@ impl<'a> Ppu<'a> {
             fb,
         } = self;
         for r in [
-            ctrl, mask, status, oam_addr, fine_x, read_buf, io_db, nt_byte, at_byte, pat_lo,
-            pat_hi, spr_count,
+            ctrl, mask, status, oam_addr, fine_x, v_wait, read_buf, io_db, nt_byte, at_byte,
+            pat_lo, pat_hi, spr_count,
         ] {
             *r = 0;
         }
-        for r in [v, t, dot, bg_lo, bg_hi, at_lo, at_hi] {
+        for r in [v, t, v_next, dot, bg_lo, bg_hi, at_lo, at_hi, pat_addr] {
             *r = 0;
         }
         for r in [
@@ -339,6 +363,7 @@ impl<'a> Ppu<'a> {
             nmi_out,
             prevent_vbl,
             rendering,
+            scrolling,
             frame_done,
             spr0_in_line,
             spr_line_ok,
@@ -350,7 +375,7 @@ impl<'a> Ppu<'a> {
         chr.fill(0);
         chr_page.fill(&NO_CHR);
         nt.fill(0);
-        palette.fill(0);
+        *palette = POWER_ON_PALETTE;
         spr_x.fill(0);
         spr_attr.fill(0);
         spr_lo.fill(0);
@@ -388,6 +413,8 @@ impl<'a> Ppu<'a> {
             t: 0,
             fine_x: 0,
             w: false,
+            v_next: 0,
+            v_wait: 0,
             read_buf: 0,
             io_db: 0,
             db_stamp: [0; 8],
@@ -405,7 +432,7 @@ impl<'a> Ppu<'a> {
             next_event_dot: 0,
             event_valid: false,
             vram: [0; 0x800],
-            palette: [0; 32],
+            palette: POWER_ON_PALETTE,
             oam: [0; 256],
             scanline: 0,
             dot: 0,
@@ -414,6 +441,7 @@ impl<'a> Ppu<'a> {
             nmi_out: false,
             prevent_vbl: false,
             rendering: false,
+            scrolling: false,
             frame_done: false,
             bg_lo: 0,
             bg_hi: 0,
@@ -421,6 +449,7 @@ impl<'a> Ppu<'a> {
             at_hi: 0,
             nt_byte: 0,
             at_byte: 0,
+            pat_addr: 0,
             pat_lo: 0,
             pat_hi: 0,
             spr_count: 0,
@@ -453,6 +482,7 @@ impl<'a> Ppu<'a> {
         self.t = 0;
         self.fine_x = 0;
         self.w = false;
+        self.v_wait = 0;
         self.read_buf = 0;
         self.io_db = 0;
         self.scanline = 0;
@@ -836,6 +866,7 @@ impl<'a> Ppu<'a> {
         let mut sl = i32::from(self.scanline);
         let mut d = i32::from(self.dot);
         let rend = self.rendering;
+        let scroll = self.scrolling;
         self.dots = self.dots.wrapping_add(1);
 
         if sl < 240 || sl == PRE_LINE {
@@ -860,23 +891,19 @@ impl<'a> Ppu<'a> {
                                 self.load_shifters();
                             }
                             self.nt_byte = self.mem_read(0x2000 | (self.v & 0x0FFF));
+                            self.pat_addr = self.bg_pat_addr();
                         }
                         2 => {
                             let a = self.mem_read(self.at_addr());
                             self.at_byte = self.at_bits(a);
                         }
-                        4 => self.pat_lo = self.mem_read(self.bg_pat_addr()),
-                        6 => self.pat_hi = self.mem_read(self.bg_pat_addr() | 8),
-                        7 => self.inc_x(),
+                        4 => self.pat_lo = self.mem_read(self.pat_addr),
+                        6 => self.pat_hi = self.mem_read(self.pat_addr | 8),
                         _ => {}
                     }
                 }
-                if d == 256 {
-                    self.inc_y();
-                }
                 if d == 257 {
                     self.load_shifters();
-                    self.copy_x();
                     self.eval_sprites(if sl < 240 { sl } else { -1000 }); // pré-render: só as buscas vazias
                 }
                 if d == 337 {
@@ -892,6 +919,19 @@ impl<'a> Ppu<'a> {
             } else if sl < 240 && (1..=256).contains(&d) {
                 self.fb[sl as usize][(d - 1) as usize] = self.blank_color();
             }
+            if scroll {
+                if d & 7 == 0 && ((8..=256).contains(&d) || (328..=336).contains(&d)) {
+                    self.inc_x();
+                }
+                if d == 256 {
+                    self.inc_y();
+                }
+                if d == 257 {
+                    self.copy_x();
+                }
+            }
+        } else if sl == 240 && d == 0 {
+            self.track_a12(self.v); // acabou o desenho: v volta para o barramento
         } else if sl == 241 && d == 1 {
             if !self.prevent_vbl {
                 self.status |= 0x80;
@@ -899,7 +939,17 @@ impl<'a> Ppu<'a> {
             self.frame_done = true;
         }
         self.update_nmi();
+        self.scrolling = rend;
         self.rendering = self.render_on(); // uma escrita em $2001 só vale a partir do próximo ponto
+        if self.v_wait != 0 {
+            self.v_wait -= 1;
+            if self.v_wait == 0 {
+                self.v = self.v_next;
+                if !self.drawing() {
+                    self.track_a12(self.v); // sem desenho, v vai para o barramento
+                }
+            }
+        }
 
         // avança; em quadro ímpar com renderização, a linha pré-render perde o último ponto
         if sl == PRE_LINE && d == 339 && rend && self.odd_frame {
@@ -976,13 +1026,27 @@ impl<'a> Ppu<'a> {
         self.io_db = db;
     }
 
-    /// $2007 avança v; o endereço incrementado fica no barramento.
+    /// A PPU está usando o barramento para desenhar: renderização ligada, na tela ou na linha de
+    /// pré-render.
+    #[inline(always)]
+    fn drawing(&self) -> bool {
+        let sl = i32::from(self.scanline);
+        self.rendering && (sl < 240 || sl == PRE_LINE)
+    }
+
+    /// $2007 avança v; o endereço incrementado fica no barramento. No meio do desenho o chip
+    /// anda com o X e o Y ao mesmo tempo, em vez de somar.
     fn inc_v(&mut self) {
-        self.v = self
-            .v
-            .wrapping_add(if self.ctrl & 0x04 != 0 { 32 } else { 1 })
-            & 0x7FFF;
-        self.track_a12(self.v);
+        if self.drawing() {
+            self.inc_x();
+            self.inc_y();
+        } else {
+            self.v = self
+                .v
+                .wrapping_add(if self.ctrl & 0x04 != 0 { 32 } else { 1 })
+                & 0x7FFF;
+            self.track_a12(self.v);
+        }
         self.event_valid = false;
     }
 
@@ -1022,8 +1086,8 @@ impl<'a> Ppu<'a> {
                     self.t = (self.t & 0x00FF) | (u16::from(v & 0x3F) << 8);
                 } else {
                     self.t = (self.t & 0xFF00) | u16::from(v);
-                    self.v = self.t;
-                    self.track_a12(self.v); // v vai para o barramento
+                    self.v_next = self.t;
+                    self.v_wait = V_DELAY;
                 }
                 self.w = !self.w;
                 self.event_valid = false;
@@ -1039,6 +1103,13 @@ impl<'a> Ppu<'a> {
     // =====================================================================================
     // Execução rápida. O resultado tem que ser idêntico ao de `step` ponto a ponto.
     // =====================================================================================
+
+    /// Nenhuma escrita em $2001 ou $2006 ainda a caminho: os atalhos valem.
+    #[inline(always)]
+    fn steady(&self) -> bool {
+        let rend = self.render_on();
+        self.rendering == rend && self.scrolling == rend && self.v_wait == 0
+    }
 
     /// Quantos pontos executar para que o ponto (sl, d) seja o último (1 = o próximo).
     fn dots_until(&self, sl: i32, d: i32) -> u32 {
@@ -1100,6 +1171,18 @@ impl<'a> Ppu<'a> {
         let bg_hi = self.ctrl & 0x10 != 0;
         let scanline = i32::from(self.scanline);
         let dot = i32::from(self.dot);
+
+        // Um tile pela metade ainda usa a tabela de quando começou. Se $2000 a trocou no meio
+        // dele, prevê só até a busca do padrão, ou até o fim do tile se ela já passou: daí em
+        // diante valem as contas abaixo.
+        let ph = (dot - 1) & 7;
+        if ph != 0
+            && ((1..=256).contains(&dot) || (321..=336).contains(&dot))
+            && (self.pat_addr & 0x1000 != 0) != bg_hi
+            && !(240..PRE_LINE).contains(&scanline)
+        {
+            return (if ph <= 4 { 5 - ph } else { 8 - ph } as u32).min(limit);
+        }
 
         // caminho analítico para BG em $0000 e sprites 8x8: subida única por linha no ponto 261
         if !bg_hi && self.ctrl & 0x20 == 0 {
@@ -1221,10 +1304,17 @@ impl<'a> Ppu<'a> {
                 return (rem as u32).min(limit);
             }
         }
-        let k = self
+        let mut k = self
             .dots_until(241, 1)
             .min(self.dots_until(PRE_LINE, 1))
             .min(limit); // vblank, fim do vblank
+        if self.a12_hook {
+            // v no barramento também pode subir A12: no fim do desenho e depois de $2006
+            k = k.min(self.dots_until(240, 0));
+            if self.v_wait != 0 {
+                k = k.min(u32::from(self.v_wait));
+            }
+        }
         if self.ctrl & 0x20 != 0 {
             self.spr_rows_ready(16); // para `predict_spr_a12`
         }
@@ -1253,6 +1343,7 @@ impl<'a> Ppu<'a> {
         let raw = self.nt_at(self.at_addr());
         self.at_byte = self.at_bits(raw);
         let pat_addr = self.bg_pat_addr();
+        self.pat_addr = pat_addr;
         if pat_addr & 0x1000 != 0 {
             self.dots = dots0.wrapping_add(5);
             self.track_a12(pat_addr);
@@ -1478,6 +1569,7 @@ impl<'a> Ppu<'a> {
         self.at_lo = ((whole(a, 1) << 8) | whole(b, 1)) << 7;
         self.at_hi = ((whole(a, 2) << 8) | whole(b, 2)) << 7;
         (self.nt_byte, self.at_byte, self.pat_lo, self.pat_hi) = (nt_byte, at_byte, pat_lo, pat_hi);
+        self.pat_addr = (pat_base | (usize::from(nt_byte) << 4)) as u16;
         true
     }
 
@@ -1633,13 +1725,14 @@ impl<'a> Ppu<'a> {
                         self.load_shifters();
                     }
                     self.nt_byte = self.mem_read(0x2000 | (self.v & 0x0FFF));
+                    self.pat_addr = self.bg_pat_addr();
                 }
                 2 => {
                     let a = self.mem_read(self.at_addr());
                     self.at_byte = self.at_bits(a);
                 }
-                4 => self.pat_lo = self.mem_read(self.bg_pat_addr()),
-                6 => self.pat_hi = self.mem_read(self.bg_pat_addr() | 8),
+                4 => self.pat_lo = self.mem_read(self.pat_addr),
+                6 => self.pat_hi = self.mem_read(self.pat_addr | 8),
                 7 => self.inc_x(),
                 _ => {}
             }
@@ -1747,6 +1840,9 @@ impl<'a> Ppu<'a> {
         self.dots = self.dots.wrapping_add(5);
         self.dot = 1;
         self.scanline += 1;
+        if self.scanline == 240 {
+            self.track_a12(self.v); // como em `step`
+        }
         self.update_nmi();
         self.rendering = self.render_on();
     }
@@ -1797,8 +1893,7 @@ impl<'a> Ppu<'a> {
         let mut left = n;
         while left != 0 {
             let d = i32::from(self.dot);
-            let rend = self.render_on();
-            if !(rend && self.rendering == rend && self.scanline < 240) {
+            if !(self.render_on() && self.steady() && self.scanline < 240) {
                 break;
             }
             if (1..=256).contains(&d) {
@@ -1853,8 +1948,7 @@ impl<'a> Ppu<'a> {
             let mut sl = i32::from(self.scanline);
             let mut d = i32::from(self.dot);
             let rend = self.render_on();
-            if self.rendering != rend {
-                // $2001 acabou de mudar
+            if !self.steady() {
                 self.step();
                 n -= 1;
                 continue;
@@ -1921,7 +2015,9 @@ impl<'a> Ppu<'a> {
                     continue;
                 }
             }
-            let vblank = (240..PRE_LINE).contains(&sl) && !(sl == 241 && d <= 1); // nada acontece
+            // nada acontece (fora v no barramento em 240 e a flag em 241)
+            let vblank =
+                (240..PRE_LINE).contains(&sl) && !(sl == 240 && d == 0 || sl == 241 && d <= 1);
             let blank_line = !rend && sl < 240; // linha visível sem renderização
             if vblank || blank_line {
                 let mut k = ((341 - d) as u32).min(n);
