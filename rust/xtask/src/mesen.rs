@@ -14,8 +14,8 @@
 //! Super Mario Bros. 3, que parecia alinhamento de CPU e PPU ao ligar e era o atraso do $2006.
 
 use crate::roms;
-use nes_core::Nes;
 use nes_core::nes::pad;
+use nes_core::{Nes, trial};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -77,7 +77,7 @@ fn reference(
 ) -> Result<Vec<Frame>, String> {
     let dir = exe.parent().unwrap_or(Path::new("."));
     let (lua, out) = (dir.join(format!("{k}.lua")), dir.join(format!("{k}.txt")));
-    let press: Vec<String> = roms::SCRIPT
+    let press: Vec<String> = trial::SCRIPT
         .iter()
         .map(|&(b, from, dur)| format!("{{\"{}\",{from},{}}}", button(b), from + dur))
         .collect();
@@ -126,7 +126,7 @@ fn ours(rom: &[u8], frames: u32) -> Result<Vec<Frame>, String> {
         Box::new(Nes::<false>::new(rom).map_err(|e| format!("não abre no nes-core ({e:?})"))?);
     Ok((0..frames)
         .map(|f| {
-            nes.bus.pad = [roms::buttons(f), 0];
+            nes.bus.pad = [trial::buttons(f), 0];
             nes.run_frame();
             let ram = [&nes.bus.ram[..0x100], &nes.bus.ram[0x200..]].concat();
             let mut v = vec![roms::fnv(&ram)];
@@ -136,34 +136,72 @@ fn ours(rom: &[u8], frames: u32) -> Result<Vec<Frame>, String> {
         .collect())
 }
 
-/// Trechos de quadros seguidos (um quadro sim, um não, é o mesmo trecho).
+/// Quadros seguidos com diferença (um quadro sim, um não, é o mesmo trecho).
+struct Span {
+    first: usize,
+    last: usize,
+    frames: usize,
+    /// quantas linhas diferem no pior quadro, e a faixa da tela em que todas caem
+    rows: usize,
+    top: usize,
+    bottom: usize,
+}
+
 #[derive(Default)]
-struct Spans(Vec<(usize, usize, usize, usize)>);
+struct Spans(Vec<Span>);
 
 impl Spans {
-    /// O quadro `f` tem `rows` linhas diferentes.
-    fn add(&mut self, f: usize, rows: usize) {
+    /// O quadro `f` difere nas linhas `rows`.
+    fn add(&mut self, f: usize, rows: &[usize]) {
+        let (top, bottom) = (rows[0], rows[rows.len() - 1]);
         match self.0.last_mut() {
-            Some(r) if f - r.1 <= 2 => *r = (r.0, f, r.2.max(rows), r.3 + 1),
-            _ => self.0.push((f, f, rows, 1)),
+            Some(s) if f - s.last <= 2 => {
+                s.last = f;
+                s.frames += 1;
+                s.rows = s.rows.max(rows.len());
+                s.top = s.top.min(top);
+                s.bottom = s.bottom.max(bottom);
+            }
+            _ => self.0.push(Span {
+                first: f,
+                last: f,
+                frames: 1,
+                rows: rows.len(),
+                top,
+                bottom,
+            }),
         }
     }
     fn count(&self) -> usize {
-        self.0.iter().map(|r| r.3).sum()
+        self.0.iter().map(|s| s.frames).sum()
     }
-    /// Os primeiros trechos, para saber que quadros olhar.
+    /// Os primeiros trechos, para saber que quadros e que parte da tela olhar.
     fn list(&self) -> String {
-        let spans = self.0.iter().take(8);
-        let text: Vec<String> = spans
-            .map(|&(s, e, rows, k)| format!("{s}-{e} ({k} quadros, até {rows} linhas)"))
+        let text: Vec<String> = self
+            .0
+            .iter()
+            .take(8)
+            .map(|s| {
+                format!(
+                    "{}-{} ({} quadros, até {} linhas entre {} e {})",
+                    s.first, s.last, s.frames, s.rows, s.top, s.bottom
+                )
+            })
             .collect();
         text.join(", ")
     }
 }
 
+/// As linhas da tela em que os dois quadros diferem.
+fn diff(x: &Frame, y: &Frame) -> Vec<usize> {
+    (0..nes_core::ppu::H)
+        .filter(|&r| x[1 + r] != y[1 + r])
+        .collect()
+}
+
 /// Uma linha de resultado; `true` quando nenhum quadro passou de [`NEAR`] linhas diferentes.
 fn compare(a: &[Frame], b: &[Frame]) -> (bool, String) {
-    let rows = |x: &Frame, y: &Frame| x[1..].iter().zip(&y[1..]).filter(|(p, q)| p != q).count();
+    let rows = |x: &Frame, y: &Frame| diff(x, y).len();
     // a partida: os quadros até o primeiro igual, e no máximo [`BOOT`] (um jogo que só fica
     // igual depois disso tem diferença para mostrar)
     let start = a
@@ -178,11 +216,12 @@ fn compare(a: &[Frame], b: &[Frame]) -> (bool, String) {
         ram += usize::from(x[0] == y[0]);
         // o jogo um quadro adiantado ou atrasado: a imagem é a do quadro vizinho do Mesen
         let neighbor = |k: usize| b.get(k).is_some_and(|y| rows(x, y) <= NEAR);
-        match rows(x, y) {
+        let d = diff(x, y);
+        match d.len() {
             0 => equal += 1,
-            n if n <= NEAR => near.add(f, n),
+            n if n <= NEAR => near.add(f, &d),
             _ if neighbor(f + 1) || neighbor(f.wrapping_sub(1)) => shifted += 1,
-            n => far.add(f, n),
+            _ => far.add(f, &d),
         }
     }
     let n = a.len() - start;

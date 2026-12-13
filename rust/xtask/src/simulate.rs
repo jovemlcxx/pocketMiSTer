@@ -15,6 +15,7 @@ use interface::lang::Language;
 use interface::screens::{self, Folder, Home};
 use interface::{theme, video};
 use nes_core::nes::LoadError;
+use nes_core::trial;
 use std::path::{Path, PathBuf};
 
 const HOMEBREW: [&str; 3] = ["Micro Mages", "Full Quiet", "Kharzoid"];
@@ -155,7 +156,7 @@ fn game_frame() -> Option<(Box<[[u8; 256]; 240]>, bool)> {
     let mut nes = Box::new(nes_core::Nes::<false>::new(&rom).ok()?);
     let mut overscan = Overscan::default();
     for f in 0..1000 {
-        nes.bus.pad = [roms::buttons(f), 0];
+        nes.bus.pad = [trial::buttons(f), 0];
         nes.run_frame();
         overscan.update(&nes.bus.ppu.fb);
     }

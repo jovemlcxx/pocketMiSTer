@@ -1,7 +1,7 @@
 //! nestest, blargg e identidade, rodando o núcleo direto (sem binário externo).
 
 use crate::roms;
-use nes_core::Nes;
+use nes_core::{Nes, trial};
 use std::path::{Path, PathBuf};
 
 fn read_file(p: &Path) -> Result<Vec<u8>, String> {
@@ -151,7 +151,7 @@ fn hashes<const R: bool>(rom: &[u8], frames: u32) -> Result<Vec<(u32, u32, u32)>
     let mut nes = Box::new(Nes::<R>::new(rom).map_err(|e| format!("não carregou ({})", e.code()))?);
     let mut v = Vec::with_capacity(frames as usize);
     for f in 0..frames {
-        nes.bus.pad = [roms::buttons(f), 0];
+        nes.bus.pad = [trial::buttons(f), 0];
         nes.run_frame();
         v.push((
             roms::fnv(nes.bus.ppu.fb.as_flattened()),

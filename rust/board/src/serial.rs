@@ -8,6 +8,9 @@
 //!   stty -F /dev/ttyACM0 1200                            reinicia a placa em BOOTSEL
 //!   printf '\377\010\000' > /dev/ttyACM0                 aperta Start (0xFF, 7 bits baixos, 5 altos)
 //!
+//! `cargo xtask board` pede o autoteste (`selftest.rs`) com o quadro 0xFE e o número do jogo em
+//! que ele começa, do mesmo jeito: 7 bits baixos, 7 altos.
+//!
 //! Tudo roda na interrupção da USB, no núcleo 0. O resto do firmware só escreve no log e lê os
 //! botões, e o núcleo 1 (vídeo) não pode usar nada daqui.
 
@@ -82,11 +85,18 @@ const _: () = {
 struct Usb {
     dev: UsbDevice<'static, hal::usb::UsbBus>,
     port: SerialPort<'static, hal::usb::UsbBus>,
-    /// bytes já recebidos do quadro de botões em andamento (0 = esperando o 0xFF)
-    rx_n: u8,
-    rx_low: u8,
+    rx: Rx,
     /// o PC estava com a porta aberta (DTR) da última vez
     open: bool,
+}
+
+/// O quadro que está chegando do PC: o primeiro byte diz o que ele é.
+#[derive(Default)]
+struct Rx {
+    kind: u8,
+    /// bytes já recebidos (0 = esperando o primeiro)
+    n: u8,
+    low: u8,
 }
 
 static USB: Mutex<RefCell<Option<Usb>>> = Mutex::new(RefCell::new(None));
@@ -97,6 +107,8 @@ static LOG: Mutex<RefCell<Ring>> = Mutex::new(RefCell::new(Ring {
 }));
 /// botões mandados pelo PC, no formato do controle de SNES (`pads::snes`)
 static TEST_PAD: AtomicU16 = AtomicU16::new(0);
+/// autoteste pedido pelo PC: o número do primeiro jogo, mais 1 (0 = nenhum pedido)
+static SELF_TEST: AtomicU16 = AtomicU16::new(0);
 
 /// Liga a USB como porta serial. Se algo falhar a placa segue sem ela.
 pub fn init(
@@ -130,8 +142,7 @@ pub fn init(
         *USB.borrow(cs).borrow_mut() = Some(Usb {
             dev,
             port,
-            rx_n: 0,
-            rx_low: 0,
+            rx: Rx::default(),
             open: false,
         });
     });
@@ -142,6 +153,14 @@ pub fn init(
 /// Botões de teste que o PC mandou por último (0 = nenhum).
 pub fn test_pad() -> u16 {
     TEST_PAD.load(Ordering::Relaxed)
+}
+
+/// O autoteste que o PC pediu: o número do primeiro jogo. Cada pedido vale uma vez.
+pub fn take_self_test() -> Option<usize> {
+    SELF_TEST
+        .swap(0, Ordering::Relaxed)
+        .checked_sub(1)
+        .map(usize::from)
 }
 
 /// Destino do `log!`.
@@ -171,22 +190,22 @@ macro_rules! log {
 }
 pub(crate) use log;
 
-/// Um byte vindo do PC. Quadro de botões: 0xFF, os 7 bits baixos, os 5 altos (cada um < 0x80).
-fn rx(usb_rx_n: &mut u8, low: &mut u8, b: u8) {
-    match (*usb_rx_n, b) {
-        (_, 0xFF) => *usb_rx_n = 1,
-        (1, b) if b < 0x80 => {
-            *low = b;
-            *usb_rx_n = 2;
-        }
+/// Um byte vindo do PC. Quadros: 0xFF (botões) ou 0xFE (autoteste), e o valor em dois bytes, os
+/// 7 bits baixos e os altos (cada um < 0x80).
+fn rx(rx: &mut Rx, b: u8) {
+    match (rx.n, b) {
+        (_, 0xFE | 0xFF) => (rx.kind, rx.n) = (b, 1),
+        (1, b) if b < 0x80 => (rx.low, rx.n) = (b, 2),
         (2, b) if b < 0x80 => {
-            TEST_PAD.store(
-                u16::from(*low) | (u16::from(b & 0x1F) << 7),
-                Ordering::Relaxed,
-            );
-            *usb_rx_n = 0;
+            let value = u16::from(rx.low) | (u16::from(b) << 7);
+            if rx.kind == 0xFF {
+                TEST_PAD.store(value & 0x0FFF, Ordering::Relaxed);
+            } else {
+                SELF_TEST.store(value + 1, Ordering::Relaxed);
+            }
+            rx.n = 0;
         }
-        _ => *usb_rx_n = 0,
+        _ => rx.n = 0,
     }
 }
 
@@ -197,8 +216,7 @@ fn USBCTRL_IRQ() {
         let Some(Usb {
             dev,
             port,
-            rx_n,
-            rx_low,
+            rx: frame,
             open,
         }) = usb.as_mut()
         else {
@@ -208,7 +226,7 @@ fn USBCTRL_IRQ() {
             let mut buf = [0u8; 16];
             while let Ok(n @ 1..) = port.read(&mut buf) {
                 for &b in &buf[..n] {
-                    rx(rx_n, rx_low, b);
+                    rx(frame, b);
                 }
             }
         }

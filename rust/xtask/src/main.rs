@@ -5,6 +5,7 @@
 //!   blargg [pasta]          placar das ROMs de teste do blargg (padrão: ../referencias/nes-test-roms)
 //!   identity                PPU rápida contra a referência, quadro a quadro (imagem, RAM, ciclos)
 //!   mesen Mesen.exe roms    nes-core contra o Mesen2, linha a linha da imagem em cada quadro
+//!   board                   autoteste da placa: todo jogo do cartão, com o tempo e a imagem conferidos
 //!   clip rom saida INICIO   vídeo de 60 quadros 4:3 (precisa do ffmpeg)
 //!   schematic [pasta]       os dois SVGs do manual (hardware/)
 //!   pack saida.bin roms     jogos para gravar na flash da placa (picotool load -o 0x10800000)
@@ -12,6 +13,7 @@
 //!   simulate [sd] [saida]   telas do frontend em PNG, em cada modo de vídeo
 //!   background imagem saida.fnd  papel de parede do menu (pocketmister/background.fnd no cartão)
 
+mod board;
 mod checks;
 mod clip;
 mod mesen;
@@ -31,6 +33,7 @@ fn main() -> ExitCode {
         Some("blargg") => checks::blargg(rest),
         Some("identity") => checks::identity(rest),
         Some("mesen") => mesen::mesen(rest),
+        Some("board") => board::board(rest),
         Some("clip") => clip::clip(rest),
         Some("schematic") => schematic::schematic(rest),
         Some("pack") => pack::pack(rest),
@@ -40,7 +43,7 @@ fn main() -> ExitCode {
         Some("uf2") => uf2::uf2(rest),
         _ => {
             eprintln!(
-                "uso: cargo xtask <nestest|blargg|identity|mesen|clip|schematic|pack|simulate|background|backgrounds|uf2> [args]"
+                "uso: cargo xtask <nestest|blargg|identity|mesen|board|clip|schematic|pack|simulate|background|backgrounds|uf2> [args]"
             );
             return ExitCode::from(2);
         }

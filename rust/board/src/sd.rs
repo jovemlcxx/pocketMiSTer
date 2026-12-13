@@ -12,6 +12,7 @@ use core::convert::Infallible;
 use core::ops::ControlFlow;
 use embedded_hal::delay::DelayNs;
 use embedded_hal::spi::{ErrorType, Operation, SpiDevice};
+use embedded_sdmmc::sdcard::spi::AcquireOpts;
 use embedded_sdmmc::{
     BlockDevice, Directory, LfnBuffer, Mode, SdCard, ShortFileName, TimeSource, Timestamp,
     VolumeIdx, VolumeManager,
@@ -227,7 +228,13 @@ impl<D: DelayNs + Copy> Card<D> {
     /// Inicia o cartão e confere se a primeira partição é FAT. `None` sem cartão ou sem FAT (o
     /// motivo vai para o log).
     pub fn open(peri_hz: u32, delay: D) -> Option<Self> {
-        let sd = SdCard::new(Spi::new(peri_hz, delay), delay);
+        // Sem cartão cada tentativa espera 0,3 s pela resposta. Com as 50 do padrão eram 15 s, e
+        // a rede de segurança do `main.rs` reiniciava a placa em BOOTSEL aos 8.
+        let options = AcquireOpts {
+            acquire_retries: 5,
+            ..AcquireOpts::default()
+        };
+        let sd = SdCard::new_with_options(Spi::new(peri_hz, delay), delay, options);
         match sd.num_bytes() {
             Ok(n) => log!("sd: cartao de {} MB", n >> 20),
             Err(e) => {
