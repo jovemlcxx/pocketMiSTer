@@ -344,6 +344,11 @@ impl Cpu {
         if !take {
             return;
         }
+        if self.run_irq {
+            // um desvio tomado não vê a IRQ que só chegou agora: ela espera mais uma instrução
+            // (branch_delays_irq, do blargg)
+            self.run_irq = self.prev_run_irq;
+        }
         self.dummy_pc(b);
         let t = self.pc.wrapping_add(off as u16);
         if (t ^ self.pc) & 0xFF00 != 0 {
@@ -386,6 +391,8 @@ impl Cpu {
         self.set_i(true);
         let lo = u16::from(self.rd(b, vector));
         self.pc = lo | u16::from(self.rd(b, vector + 1)) << 8;
+        // a primeira instrução da rotina sempre roda, mesmo com uma NMI chegando nestes ciclos
+        self.prev_need_nmi = false;
     }
 
     /// Executa uma instrução (ou atende uma interrupção pendente).

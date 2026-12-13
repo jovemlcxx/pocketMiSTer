@@ -27,6 +27,7 @@ pub fn blargg(dir: &Path) -> Vec<PathBuf> {
     let any = |_: &str| true;
     folder("instr_test-v5/rom_singles", &any);
     folder("instr_misc/rom_singles", &any);
+    folder("cpu_interrupts_v2/rom_singles", &any);
     folder("ppu_vbl_nmi/rom_singles", &any);
     folder("ppu_open_bus", &|n| n == "ppu_open_bus.nes");
     folder("oam_read", &|n| n == "oam_read.nes");

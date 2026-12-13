@@ -1,7 +1,7 @@
-//! Mappers 0 (NROM), 1 (MMC1), 2 (UxROM), 3 (CNROM), 4 (MMC3), 7 (AxROM), 11 (Color Dreams),
-//! 16 (Bandai FCG), 23/25 (VRC2 e VRC4), 24/26 (VRC6), 33 (Taito TC0190), 34 (BNROM e
-//! NINA-001), 69 (Sunsoft FME-7), 91 e 118 (TxSROM). Referências: NESdev Wiki e os mappers do
-//! Mesen.
+//! Mappers 0 (NROM), 1 (MMC1), 2 (UxROM), 3 (CNROM), 4 (MMC3), 5 (MMC5), 7 (AxROM), 9 (MMC2),
+//! 10 (MMC4), 11 (Color Dreams), 16 (Bandai FCG), 19 (Namco 163), 23/25 (VRC2 e VRC4), 24/26
+//! (VRC6), 33 (Taito TC0190), 34 (BNROM e NINA-001), 64 (RAMBO-1), 69 (Sunsoft FME-7), 91, 111
+//! (GTROM) e 118 (TxSROM). Referências: NESdev Wiki e os mappers do Mesen.
 //! Porte de `firmware/src/nes/mapper.c`. Diferenças de forma, sem mudar o comportamento:
 //! - as páginas do CPU de $6000-$FFFF ficam aqui como deslocamentos ([`Mapper::prg`],
 //!   [`Mapper::wram`]) em vez de ponteiros na tabela do sistema;
@@ -9,6 +9,13 @@
 //!   acompanha a outra), então o sistema copia a flag depois de cada chamada.
 
 use crate::Ppu;
+use crate::ppu::NAMES;
+
+/// as duas tabelas de nomes do console e, no MMC5, a ExRAM e a de preenchimento
+const NT_A: u16 = NAMES;
+const NT_B: u16 = NAMES + 0x400;
+const NT_EXRAM: u16 = NAMES + 0x800;
+const NT_FILL: u16 = NAMES + 0xC00;
 
 /// O que aparece numa página de 2 KB de $6000-$7FFF.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +75,15 @@ pub struct Mapper {
     pub vrc_enable_after_ack: bool,
     /// VRC4: banco de 1 KB de cada página da CHR (4 bits baixos e 5 altos, escritos à parte)
     pub bank: [u16; 8],
+    /// MMC5: modo da CHR, modo da ExRAM e os dois fatores da multiplicação
+    chr_mode: u8,
+    ram_mode: u8,
+    factor: [u8; 2],
+    /// MMC5: a linha pedida chegou e o jogo ainda não leu $5204
+    irq_pending: bool,
+    /// Namco 163: a RAM de 128 bytes do chip e o endereço (bit 7 = avança a cada acesso)
+    chip_ram: [u8; 128],
+    chip_addr: u8,
     /// true para os mappers com contador de ciclos de CPU: chamar [`Mapper::cpu_cycle`] a cada
     /// ciclo
     pub has_cpu_cycle: bool,
@@ -81,7 +97,20 @@ impl Mapper {
     pub fn supported(id: u8) -> bool {
         matches!(
             id,
-            0 | 1 | 2 | 3 | 4 | 7 | 11 | 16 | 23 | 24 | 25 | 26 | 33 | 34 | 69 | 91 | 118 | 159
+            0..=5
+                | 7
+                | 9..=11
+                | 16
+                | 19
+                | 23..=26
+                | 33
+                | 34
+                | 64
+                | 69
+                | 91
+                | 111
+                | 118
+                | 159
         )
     }
 
@@ -129,7 +158,13 @@ impl Mapper {
             vrc_cycle_mode: false,
             vrc_enable_after_ack: false,
             bank: [0; 8],
-            has_cpu_cycle: matches!(id, 16 | 23..=26 | 69),
+            chr_mode: 0,
+            ram_mode: 0,
+            factor: [0; 2],
+            irq_pending: false,
+            chip_ram: [0; 128],
+            chip_addr: 0,
+            has_cpu_cycle: matches!(id, 16 | 19 | 23..=26 | 69),
             bus_conflicts: false,
             sees_ram_writes: false,
         }
@@ -150,11 +185,20 @@ impl Mapper {
         four_screen: bool,
         ppu: &mut Ppu,
     ) -> Self {
-        // 159 é a placa do 16 com outra EEPROM, e a EEPROM não é emulada ([`Mapper::read`])
-        let id = if id == 159 { 16 } else { id };
+        let (id, chr_ram_size) = match id {
+            // a placa do 16 com outra EEPROM, e a EEPROM não é emulada ([`Mapper::read`])
+            159 => (16, chr_ram_size),
+            // dois bancos de padrões nos 16 KB de baixo e dois de tabelas de nomes nos de cima
+            111 => (111, 0x4000),
+            _ => (id, chr_ram_size),
+        };
         let mut m = Self::raw(id, prg_size, chr_ram_size, vertical_mirroring, four_screen);
         ppu.chr_writable = ppu.chr_rom.is_empty();
-        ppu.a12_hook = false;
+        ppu.a12_hook = matches!(id, 4 | 91 | 118);
+        ppu.line_hook = id == 5;
+        ppu.fill_table = id == 5;
+        ppu.latch_hook = matches!(id, 9 | 10);
+        ppu.latch_narrow = id == 9;
         m.mirroring(
             ppu,
             if m.vertical_mirroring {
@@ -175,11 +219,27 @@ impl Mapper {
                 m.reg[6] = 0;
                 m.reg[7] = 1;
                 m.mmc3_update(ppu);
-                ppu.a12_hook = true;
+            }
+            5 => {
+                // 4 bancos de 8 KB, com o último em $E000
+                m.control = 3;
+                m.reg[3] = 0xFF;
+                m.mmc5_prg();
             }
             7 => {
                 m.prg_32k(0);
                 m.mirroring(ppu, Mirror::SingleA);
+            }
+            9 | 10 => {
+                if id == 9 {
+                    for (slot, bank) in [(0, 0), (1, -3), (2, -2), (3, -1)] {
+                        m.prg_8k(slot, bank);
+                    }
+                }
+                ppu.latch = [1; 2];
+                ppu.latch_chr = [[0; 2]; 2];
+                ppu.latch_apply(0);
+                ppu.latch_apply(1);
             }
             11 => {
                 m.prg_32k(0);
@@ -190,6 +250,7 @@ impl Mapper {
                 // $6000-$7FFF são registradores (FCG-1/2) e a leitura da EEPROM
                 m.wram = [Wram::Open; 4];
             }
+            19 | 69 => m.prg_8k(3, -1),
             23 | 25 => m.vrc4_update(ppu),
             34 => {
                 m.prg_32k(0);
@@ -197,10 +258,11 @@ impl Mapper {
                 m.bus_conflicts = ppu.chr_rom.is_empty();
                 m.sees_ram_writes = !m.bus_conflicts;
             }
-            69 => m.prg_8k(3, -1),
-            91 => {
+            64 => m.rambo1_update(ppu),
+            91 => m.wram = [Wram::Open; 4],
+            111 => {
                 m.wram = [Wram::Open; 4];
-                ppu.a12_hook = true;
+                m.gtrom_write(ppu, 0);
             }
             _ => {}
         }
@@ -260,12 +322,14 @@ impl Mapper {
         }
     }
 
+    /// Espelhamento das tabelas de nomes. Uma placa com as quatro telas não espelha nada.
     fn mirroring(&self, ppu: &mut Ppu, mode: Mirror) {
         ppu.nt = match mode {
-            Mirror::Vertical => [0, 0x400, 0, 0x400],
-            Mirror::Horizontal => [0, 0, 0x400, 0x400],
-            Mirror::SingleA => [0; 4],
-            Mirror::SingleB => [0x400; 4],
+            _ if self.four_screen => [NT_A, NT_B, NAMES + 0x800, NAMES + 0xC00],
+            Mirror::Vertical => [NT_A, NT_B, NT_A, NT_B],
+            Mirror::Horizontal => [NT_A, NT_A, NT_B, NT_B],
+            Mirror::SingleA => [NT_A; 4],
+            Mirror::SingleB => [NT_B; 4],
         };
     }
 
@@ -368,7 +432,7 @@ impl Mapper {
                 if self.id == 118 {
                     // TxSROM: o bit 7 do banco de CHR escolhe a tabela de nomes. Os bancos de
                     // 2 KB valem por duas tabelas; com as metades da CHR trocadas, são os de 1 KB
-                    let table = u16::from(v >> 7) * 0x400;
+                    let table = NT_A + u16::from(v >> 7) * 0x400;
                     match (self.select & 0x80 != 0, r) {
                         (false, 0) => ppu.nt[..2].fill(table),
                         (false, 1) => ppu.nt[2..].fill(table),
@@ -379,18 +443,7 @@ impl Mapper {
                 self.reg[r] = v;
                 self.mmc3_update(ppu);
             }
-            0xA000 => {
-                if !self.four_screen && self.id != 118 {
-                    self.mirroring(
-                        ppu,
-                        if v & 1 != 0 {
-                            Mirror::Horizontal
-                        } else {
-                            Mirror::Vertical
-                        },
-                    );
-                }
-            }
+            0xA000 if self.id != 118 => self.mirror_bit(ppu, v),
             0xC000 => self.irq_latch = v,
             0xC001 => {
                 self.irq_counter = 0;
@@ -402,6 +455,270 @@ impl Mapper {
             }
             0xE001 => self.irq_enabled = true,
             _ => {} // $A001: proteção da PRG-RAM, ignorada
+        }
+    }
+
+    /// O bit 0 escolhe o espelhamento, como em quase todos os chips da Nintendo.
+    fn mirror_bit(&self, ppu: &mut Ppu, v: u8) {
+        let mode = if v & 1 != 0 {
+            Mirror::Horizontal
+        } else {
+            Mirror::Vertical
+        };
+        self.mirroring(ppu, mode);
+    }
+
+    // ---- MMC2 (9) e MMC4 (10) ----
+    /// Dois bancos de 4 KB para cada metade da CHR; a PPU troca de um para o outro ao buscar os
+    /// tiles $FD e $FE ([`Ppu::latch_apply`]).
+    fn mmc2_write(&mut self, ppu: &mut Ppu, addr: u16, v: u8) {
+        match addr >> 12 {
+            0xA if self.id == 9 => self.prg_8k(0, i32::from(v & 0x0F)),
+            0xA => self.prg_16k(0, i32::from(v & 0x0F)),
+            r @ 0xB..=0xE => {
+                let r = usize::from(r - 0xB);
+                let bank = usize::from(v & 0x1F) * 0x1000 % ppu.chr_rom.len().max(0x1000);
+                ppu.latch_chr[r >> 1][r & 1] = bank as u32;
+                ppu.latch_apply(r >> 1);
+            }
+            0xF => self.mirror_bit(ppu, v),
+            _ => {}
+        }
+    }
+
+    // ---- MMC5 (5) ----
+    // shortcut: só o que o Castlevania III usa. Faltam a divisão vertical da tela ($5200), os
+    // atributos estendidos da ExRAM (modo 1), a PRG-RAM em bancos ou em $8000-$DFFF, os bits
+    // altos da CHR ($5130) e o som; completar quando entrar outro jogo de MMC5 na coleção.
+    fn mmc5_prg(&mut self) {
+        let bank = |i: usize| i32::from(self.reg[i] & 0x7F);
+        let b = [bank(0), bank(1), bank(2), bank(3)];
+        match self.control {
+            0 => self.prg_32k(b[3] >> 2),
+            1 => {
+                self.prg_16k(0, b[1] >> 1);
+                self.prg_16k(1, b[3] >> 1);
+            }
+            mode => {
+                if mode == 2 {
+                    self.prg_16k(0, b[1] >> 1);
+                } else {
+                    self.prg_8k(0, b[0]);
+                    self.prg_8k(1, b[1]);
+                }
+                self.prg_8k(2, b[2]);
+                self.prg_8k(3, b[3]);
+            }
+        }
+    }
+
+    /// Com sprites de 16 linhas, $5120-$5127 (`reg[4..12]`) valem para eles e $5128-$512B
+    /// (`reg[12..]`) para o fundo; com sprites de 8, os primeiros valem para tudo. O sistema
+    /// chama isto também quando o jogo escreve em $2000, que é onde o tamanho muda.
+    pub fn mmc5_chr(&self, ppu: &mut Ppu) {
+        let count = (ppu.chr_rom.len() / 0x400) as u32;
+        if count == 0 {
+            return;
+        }
+        // páginas de 1 KB por banco: 8, 4, 2 ou 1
+        let size = 8usize >> self.chr_mode;
+        let page = |bank: u8, slot: usize| {
+            (u32::from(bank) * size as u32 + (slot % size) as u32) % count * 0x400
+        };
+        let large = ppu.ctrl & 0x20 != 0;
+        for slot in 0..8 {
+            let last = slot | (size - 1); // vale o registrador da última página do banco
+            let sprite = page(self.reg[4 + last], slot);
+            if large {
+                ppu.set_chr(slot, page(self.reg[12 + (last & 3)], slot));
+                ppu.set_spr_chr(slot, sprite);
+            } else {
+                ppu.set_chr(slot, sprite);
+            }
+        }
+    }
+
+    fn mmc5_write(&mut self, ppu: &mut Ppu, addr: u16, v: u8) {
+        match addr {
+            0x5100 => {
+                self.control = v & 3;
+                self.mmc5_prg();
+            }
+            0x5101 => {
+                self.chr_mode = v & 3;
+                self.mmc5_chr(ppu);
+            }
+            0x5104 => self.ram_mode = v & 3,
+            0x5105 => {
+                for (i, nt) in ppu.nt.iter_mut().enumerate() {
+                    *nt = NAMES + u16::from(v >> (i * 2) & 3) * 0x400;
+                }
+            }
+            0x5106 => ppu.vram[usize::from(NT_FILL)..][..0x3C0].fill(v),
+            0x5107 => ppu.vram[usize::from(NT_FILL)..][0x3C0..0x400].fill((v & 3) * 0x55),
+            0x5114..=0x5117 => {
+                self.reg[usize::from(addr - 0x5114)] = v;
+                self.mmc5_prg();
+            }
+            0x5120..=0x512B => {
+                self.reg[4 + usize::from(addr - 0x5120)] = v;
+                self.mmc5_chr(ppu);
+            }
+            0x5203 => {
+                ppu.line_target = u16::from(v);
+                ppu.event_valid = false;
+            }
+            0x5204 => {
+                self.irq_enabled = v & 0x80 != 0;
+                self.irq_flag = self.irq_enabled && self.irq_pending;
+            }
+            0x5205 => self.factor[0] = v,
+            0x5206 => self.factor[1] = v,
+            0x5C00..=0x5FFF if self.ram_mode != 3 => {
+                // nos modos em que a ExRAM é tabela de nomes, fora do desenho entra 0
+                let open = self.ram_mode == 2 || ppu.line_count != 0;
+                ppu.vram[usize::from(NT_EXRAM + (addr & 0x3FF))] = if open { v } else { 0 };
+            }
+            _ => {}
+        }
+    }
+
+    fn mmc5_read(&mut self, ppu: &Ppu, addr: u16) -> Option<u8> {
+        let product = u16::from(self.factor[0]) * u16::from(self.factor[1]);
+        match addr {
+            0x5204 => {
+                let v = u8::from(self.irq_pending) << 7 | u8::from(ppu.line_count != 0) << 6;
+                self.irq_pending = false;
+                self.irq_flag = false;
+                Some(v)
+            }
+            0x5205 => Some(product as u8),
+            0x5206 => Some((product >> 8) as u8),
+            0x5C00..=0x5FFF if self.ram_mode >= 2 => {
+                Some(ppu.vram[usize::from(NT_EXRAM + (addr & 0x3FF))])
+            }
+            _ => None,
+        }
+    }
+
+    /// A PPU passou pela linha pedida (`hit`), ou o CPU está entrando na NMI (`nmi`): ler o vetor
+    /// dela faz o chip esquecer a linha.
+    pub fn mmc5_lines(&mut self, hit: bool, nmi: bool) {
+        self.irq_pending = (self.irq_pending || hit) && !nmi;
+        self.irq_flag = self.irq_enabled && self.irq_pending;
+    }
+
+    // ---- Namco 163 (19) ----
+    // shortcut: sem o som do chip e sem a proteção da PRG-RAM ($F800); nenhum jogo da coleção
+    // põe a CHR-ROM no lugar de uma tabela de nomes, nem o contrário, e isso também falta.
+    fn namco_write(&mut self, ppu: &mut Ppu, addr: u16, v: u8) {
+        match addr & 0xF800 {
+            0x4800 => {
+                self.chip_ram[usize::from(self.chip_addr & 0x7F)] = v;
+                self.chip_step();
+            }
+            0x5000 => {
+                self.irq_counter16 = (self.irq_counter16 & 0xFF00) | u16::from(v);
+                self.irq_flag = false;
+            }
+            0x5800 => {
+                self.irq_counter16 = (self.irq_counter16 & 0x00FF) | u16::from(v) << 8;
+                self.irq_flag = false;
+            }
+            r @ 0x8000..=0xB800 => {
+                self.chr_1k(ppu, usize::from((r - 0x8000) >> 11), i32::from(v));
+            }
+            r @ 0xC000..=0xD800 => {
+                ppu.nt[usize::from((r - 0xC000) >> 11)] = NT_A + u16::from(v & 1) * 0x400;
+            }
+            r @ 0xE000..=0xF000 => {
+                self.prg_8k(usize::from((r - 0xE000) >> 11), i32::from(v & 0x3F));
+            }
+            0xF800 => self.chip_addr = v,
+            _ => {}
+        }
+    }
+
+    fn namco_read(&mut self, addr: u16) -> Option<u8> {
+        match addr & 0xF800 {
+            0x4800 => {
+                let v = self.chip_ram[usize::from(self.chip_addr & 0x7F)];
+                self.chip_step();
+                Some(v)
+            }
+            0x5000 => Some(self.irq_counter16 as u8),
+            0x5800 => Some((self.irq_counter16 >> 8) as u8),
+            _ => None,
+        }
+    }
+
+    /// Depois de um acesso à RAM do chip: o endereço avança se o bit 7 dele pede.
+    fn chip_step(&mut self) {
+        if self.chip_addr & 0x80 != 0 {
+            self.chip_addr = 0x80 | (self.chip_addr.wrapping_add(1) & 0x7F);
+        }
+    }
+
+    // ---- RAMBO-1 da Tengen (64) ----
+    // shortcut: sem a IRQ. O único jogo da coleção (Shinobi) nunca a liga, e o vetor dele é um
+    // RTI; outro jogo com o chip vai precisar do contador, por linha ou por ciclos.
+    fn rambo1_update(&mut self, ppu: &mut Ppu) {
+        let r = self.reg.map(i32::from);
+        let order = if self.select & 0x40 != 0 {
+            [15, 6, 7]
+        } else {
+            [6, 7, 15]
+        };
+        for (slot, i) in order.into_iter().enumerate() {
+            self.prg_8k(slot, r[i]);
+        }
+        self.prg_8k(3, -1);
+        // dois bancos de 2 KB, ou quatro de 1 KB com o bit 5, e quatro de 1 KB na outra metade
+        let odd = if self.select & 0x20 != 0 {
+            [r[8], r[9]]
+        } else {
+            [r[0] + 1, r[1] + 1]
+        };
+        let inv = if self.select & 0x80 != 0 { 4 } else { 0 };
+        let banks = [r[0], odd[0], r[1], odd[1], r[2], r[3], r[4], r[5]];
+        for (slot, bank) in banks.into_iter().enumerate() {
+            self.chr_1k(ppu, slot ^ inv, bank);
+        }
+    }
+
+    fn rambo1_write(&mut self, ppu: &mut Ppu, addr: u16, v: u8) {
+        match addr & 0xE001 {
+            0x8000 => self.select = v, // só vale no próximo $8001
+            0x8001 => {
+                self.reg[usize::from(self.select & 0x0F)] = v;
+                self.rambo1_update(ppu);
+            }
+            0xA000 => self.mirror_bit(ppu, v),
+            _ => {}
+        }
+    }
+
+    // ---- GTROM (111) ----
+    // shortcut: a gravação da própria flash (o save dos jogos desta placa) não existe aqui, e
+    // $3000-$3EFF espelha $2000-$2EFF, que no cartucho é RAM à parte.
+    fn gtrom_write(&mut self, ppu: &mut Ppu, v: u8) {
+        self.prg_32k(i32::from(v & 0x0F));
+        self.chr_8k(ppu, i32::from(v >> 4 & 1));
+        let names = 0x4000 + u16::from(v >> 5 & 1) * 0x2000;
+        ppu.nt = [names, names + 0x400, names + 0x800, names + 0xC00];
+    }
+
+    /// Quantas subidas de A12 (ou, no MMC5, passagens pela linha pedida) faltam para a IRQ
+    /// ligar; 0 = não vai ligar. É o que a PPU usa para prever até onde pode andar sozinha.
+    pub fn irq_need(&self) -> u32 {
+        if !self.irq_enabled || self.irq_flag {
+            0
+        } else if self.id == 5 {
+            1
+        } else if self.irq_counter == 0 || self.irq_reload {
+            u32::from(self.irq_latch) + 1
+        } else {
+            u32::from(self.irq_counter)
         }
     }
 
@@ -652,6 +969,7 @@ impl Mapper {
             2 if addr >= 0x8000 => self.prg_16k(0, i32::from(v & 0x0F)),
             3 if addr >= 0x8000 => self.chr_8k(ppu, i32::from(v & 3)),
             4 | 118 if addr >= 0x8000 => self.mmc3_write(ppu, addr, v),
+            5 => self.mmc5_write(ppu, addr, v),
             7 if addr >= 0x8000 => {
                 self.prg_32k(i32::from(v & 0x0F));
                 let screen = if v & 0x10 != 0 {
@@ -661,11 +979,13 @@ impl Mapper {
                 };
                 self.mirroring(ppu, screen);
             }
+            9 | 10 => self.mmc2_write(ppu, addr, v),
             11 if addr >= 0x8000 => {
                 self.prg_32k(i32::from(v & 0x0F));
                 self.chr_8k(ppu, i32::from(v >> 4));
             }
             16 if addr >= 0x6000 => self.bandai_write(ppu, addr, v),
+            19 => self.namco_write(ppu, addr, v),
             23 | 25 => self.vrc4_write(ppu, addr, v),
             24 | 26 => self.vrc6_write(ppu, addr, v),
             33 if addr >= 0x8000 => match addr & 0xA003 {
@@ -698,15 +1018,19 @@ impl Mapper {
                 0x8000.. => self.prg_32k(i32::from(v)),
                 _ => {}
             },
+            64 if addr >= 0x8000 => self.rambo1_write(ppu, addr, v),
             69 => self.fme7_write(ppu, addr, v),
             91 if (0x6000..0x8000).contains(&addr) => self.m91_write(ppu, addr, v),
+            111 if addr & 0xD000 == 0x5000 => self.gtrom_write(ppu, v),
             _ => {}
         }
     }
 
     /// Leitura do CPU em $4020-$7FFF fora da RAM: `None` deixa o barramento aberto responder.
-    pub fn read(&mut self, addr: u16, open_bus: u8) -> Option<u8> {
+    pub fn read(&mut self, ppu: &Ppu, addr: u16, open_bus: u8) -> Option<u8> {
         match self.id {
+            5 => self.mmc5_read(ppu, addr),
+            19 => self.namco_read(addr),
             // Bandai: o bit 4 é a saída da EEPROM do save. shortcut: sem a EEPROM a linha fica
             // sempre em 0 (o jogo lê "aceito" e dados zerados, e roda sem save); para salvar,
             // emular a 24C01/24C02 aqui e na escrita de $800D
@@ -735,6 +1059,13 @@ impl Mapper {
                 self.irq_flag = true;
             }
             self.irq_counter16 = self.irq_counter16.wrapping_sub(n as u16);
+        } else if self.id == 19 {
+            // com o bit 15 ligado, conta até $7FFF, pede a IRQ e fica lá
+            let left = u32::from(0x7FFF - (self.irq_counter16 & 0x7FFF));
+            if self.irq_counter16 & 0x8000 != 0 && left != 0 {
+                self.irq_counter16 += n.min(left) as u16;
+                self.irq_flag |= n >= left;
+            }
         } else if self.vrc_irq() {
             if !self.irq_enabled {
                 return;
@@ -769,6 +1100,9 @@ impl Mapper {
             16 | 69 if self.irq_count_enabled && self.irq_enabled => {
                 Some(u32::from(self.irq_counter16) + 1)
             }
+            19 if (0x8000..0xFFFF).contains(&self.irq_counter16) => {
+                Some(u32::from(0xFFFF - self.irq_counter16))
+            }
             23..=26 if self.irq_enabled => {
                 let s = 0x100 - u32::from(self.irq_counter);
                 if self.vrc_cycle_mode {
@@ -785,7 +1119,7 @@ impl Mapper {
 
 #[cfg(test)]
 mod tests {
-    use super::Mapper;
+    use super::{Mapper, NT_A, NT_B, NT_EXRAM, NT_FILL};
     use crate::Ppu;
 
     /// 128 KB de CHR-ROM para os testes de banco
@@ -802,7 +1136,7 @@ mod tests {
         let mut ppu = Ppu::new(&CHR);
         let mut m = mapper(7, &mut ppu);
         m.write(&mut ppu, 0x8000, 0x13, 0);
-        assert_eq!((m.prg[0], ppu.nt), (3 * 0x8000, [0x400; 4]));
+        assert_eq!((m.prg[0], ppu.nt), (3 * 0x8000, [NT_B; 4]));
 
         let mut m = mapper(11, &mut ppu);
         m.write(&mut ppu, 0xFFFF, 0x52, 0);
@@ -814,7 +1148,7 @@ mod tests {
         m.write(&mut ppu, 0xA003, 9, 0); // 1 KB de CHR em $1C00
         assert_eq!(
             (m.prg[0], ppu.nt, ppu.chr[1], ppu.chr[7]),
-            (5 * 0x2000, [0, 0, 0x400, 0x400], 7 * 0x400, 9 * 0x400)
+            (5 * 0x2000, [NT_A, NT_A, NT_B, NT_B], 7 * 0x400, 9 * 0x400)
         );
 
         let mut m = mapper(91, &mut ppu);
@@ -893,18 +1227,154 @@ mod tests {
         let mut ppu = Ppu::new(&CHR);
         let mut m = mapper(118, &mut ppu);
         for (select, bank, nt) in [
-            (0u8, 0x80u8, [0x400, 0x400, 0x400, 0x400]), // R0, de 2 KB: tabelas 0 e 1
-            (1, 0x00, [0x400, 0x400, 0, 0]),             // R1: tabelas 2 e 3
-            (0x82, 0x00, [0, 0x400, 0, 0]),              // CHR trocada: R2 a R5, uma cada
-            (0x85, 0x80, [0, 0x400, 0, 0x400]),
-            (0x80, 0x00, [0, 0x400, 0, 0x400]), // e aí R0 não mexe nelas
+            (0u8, 0x80u8, [NT_B, NT_B, NT_B, NT_B]), // R0, de 2 KB: tabelas 0 e 1
+            (1, 0x00, [NT_B, NT_B, NT_A, NT_A]),     // R1: tabelas 2 e 3
+            (0x82, 0x00, [NT_A, NT_B, NT_A, NT_A]),  // CHR trocada: R2 a R5, uma cada
+            (0x85, 0x80, [NT_A, NT_B, NT_A, NT_B]),
+            (0x80, 0x00, [NT_A, NT_B, NT_A, NT_B]), // e aí R0 não mexe nelas
         ] {
             m.write(&mut ppu, 0x8000, select, 0);
             m.write(&mut ppu, 0x8001, bank, 0);
             assert_eq!(ppu.nt, nt, "registrador {select:02X}");
         }
         m.write(&mut ppu, 0xA000, 1, 0);
-        assert_eq!(ppu.nt, [0, 0x400, 0, 0x400]);
+        assert_eq!(ppu.nt, [NT_A, NT_B, NT_A, NT_B]);
+    }
+
+    /// MMC2 e MMC4: buscar o tile $FD ou $FE troca o banco da metade dele, e só dela.
+    #[test]
+    fn mmc2_latches() {
+        for id in [9u8, 10] {
+            let mut ppu = Ppu::new(&CHR);
+            let mut m = mapper(id, &mut ppu);
+            for (reg, bank) in [(0xB000, 1), (0xC000, 2), (0xD000, 3), (0xE000, 4)] {
+                m.write(&mut ppu, reg, bank, 0);
+            }
+            // ligado, o banco à vista é o do tile $FE
+            assert_eq!((ppu.chr[0], ppu.chr[7]), (0x2000, 0x4C00));
+            let fetch = |ppu: &mut Ppu, addr: u16| {
+                // uma leitura de $2007 põe o endereço no barramento como uma busca
+                ppu.v = addr;
+                ppu.read_reg(0x2007);
+            };
+            fetch(&mut ppu, 0x1FDB);
+            assert_eq!((ppu.chr[0], ppu.chr[7]), (0x2000, 0x3C00), "mapper {id}");
+            fetch(&mut ppu, 0x0FD8);
+            assert_eq!((ppu.chr[0], ppu.chr[7]), (0x1000, 0x3C00), "mapper {id}");
+            // no MMC2, a metade de baixo só olha a linha 0 do tile
+            fetch(&mut ppu, 0x0FEC);
+            let low = if id == 9 { 0x1000 } else { 0x2000 };
+            assert_eq!((ppu.chr[0], ppu.chr[7]), (low, 0x3C00), "mapper {id}");
+        }
+    }
+
+    /// MMC5 como o Castlevania III o usa: PRG de 16 + 8 + 8 KB, CHR à parte para os sprites de 16
+    /// linhas, as quatro origens das tabelas de nomes e $5204.
+    #[test]
+    fn mmc5_banks_and_tables() {
+        let mut ppu = Ppu::new(&CHR);
+        let mut m = mapper(5, &mut ppu);
+        assert_eq!(m.prg[12], 0x3E000, "ligado, o último banco está em $E000");
+        for (addr, v) in [(0x5100, 2), (0x5115, 0x84), (0x5116, 0x87), (0x5101, 3)] {
+            m.write(&mut ppu, addr, v, 0);
+        }
+        assert_eq!((m.prg[0], m.prg[8], m.prg[12]), (0x8000, 0xE000, 0x3E000));
+
+        m.write(&mut ppu, 0x5121, 5, 0);
+        m.write(&mut ppu, 0x5129, 9, 0);
+        assert_eq!(ppu.chr[1], 5 * 0x400, "sprites de 8 linhas: um conjunto só");
+        ppu.ctrl = 0x20;
+        m.mmc5_chr(&mut ppu);
+        assert_eq!((ppu.chr[1], ppu.chr[5]), (9 * 0x400, 9 * 0x400));
+
+        m.write(&mut ppu, 0x5105, 0b11_10_01_00, 0);
+        assert_eq!(ppu.nt, [NT_A, NT_B, NT_EXRAM, NT_FILL]);
+        m.write(&mut ppu, 0x5106, 0x77, 0);
+        m.write(&mut ppu, 0x5107, 2, 0);
+        ppu.v = 0x2C05;
+        ppu.write_reg(0x2007, 0x11); // a tabela de preenchimento não aceita escrita
+        let fill = usize::from(NT_FILL);
+        assert_eq!((ppu.vram[fill + 5], ppu.vram[fill + 0x3C0]), (0x77, 0xAA));
+        // a ExRAM, com a PPU fora do desenho, só recebe 0
+        m.write(&mut ppu, 0x5C01, 0x33, 0);
+        ppu.line_count = 1;
+        m.write(&mut ppu, 0x5C02, 0x44, 0);
+        let exram = usize::from(NT_EXRAM);
+        assert_eq!((ppu.vram[exram + 1], ppu.vram[exram + 2]), (0, 0x44));
+
+        m.write(&mut ppu, 0x5204, 0x80, 0);
+        m.mmc5_lines(true, false);
+        assert!(m.irq_flag);
+        assert_eq!(m.read(&ppu, 0x5204, 0), Some(0xC0));
+        assert_eq!((m.irq_flag, m.read(&ppu, 0x5204, 0)), (false, Some(0x40)));
+        m.write(&mut ppu, 0x5205, 200, 0);
+        m.write(&mut ppu, 0x5206, 100, 0);
+        assert_eq!(
+            (m.read(&ppu, 0x5205, 0), m.read(&ppu, 0x5206, 0)),
+            (Some(0x20), Some(0x4E))
+        );
+    }
+
+    /// Namco 163, RAMBO-1 e GTROM: cada registrador no seu lugar.
+    #[test]
+    fn namco_rambo_and_gtrom_decode() {
+        let mut ppu = Ppu::new(&CHR);
+        let mut m = mapper(19, &mut ppu);
+        for (addr, v) in [(0x8800, 9), (0xD800, 0xE1), (0xE800, 0xC3), (0xF800, 0xFF)] {
+            m.write(&mut ppu, addr, v, 0);
+        }
+        assert_eq!((ppu.chr[1], ppu.nt[3], m.prg[4]), (9 * 0x400, NT_B, 0x6000));
+        // a RAM do chip, com o endereço dando a volta de $7F para 0
+        m.write(&mut ppu, 0x4800, 0x12, 0);
+        m.write(&mut ppu, 0x4800, 0x34, 0);
+        m.write(&mut ppu, 0xF800, 0x7F, 0);
+        assert_eq!(m.read(&ppu, 0x4800, 0), Some(0x12));
+        assert_eq!(m.read(&ppu, 0x4800, 0), Some(0x12), "sem o bit 7, não anda");
+        m.write(&mut ppu, 0x5000, 0xF0, 0);
+        m.write(&mut ppu, 0x5800, 0xFF, 0);
+        assert_eq!(m.next_irq_in(), Some(15));
+        m.cpu_cycles(20);
+        assert_eq!((m.irq_flag, m.read(&ppu, 0x5000, 0)), (true, Some(0xFF)));
+
+        let mut m = mapper(64, &mut ppu);
+        for (r, v) in [
+            (0u8, 4u8),
+            (1, 6),
+            (2, 20),
+            (6, 1),
+            (7, 2),
+            (15, 3),
+            (8, 31),
+        ] {
+            m.write(&mut ppu, 0x8000, r, 0);
+            m.write(&mut ppu, 0x8001, v, 0);
+        }
+        assert_eq!((m.prg[0], m.prg[4], m.prg[8]), (0x2000, 0x4000, 0x6000));
+        assert_eq!((ppu.chr[1], ppu.chr[4]), (5 * 0x400, 20 * 0x400));
+        // PRG rodada, metades da CHR trocadas e bancos de 1 KB
+        m.write(&mut ppu, 0x8000, 0xE0 | 9, 0);
+        m.write(&mut ppu, 0x8001, 33, 0);
+        assert_eq!((m.prg[0], m.prg[4], m.prg[8]), (0x6000, 0x2000, 0x4000));
+        assert_eq!(
+            (ppu.chr[5], ppu.chr[7], ppu.chr[0]),
+            (31 * 0x400, 33 * 0x400, 20 * 0x400)
+        );
+
+        let mut ppu = Ppu::new(&[]);
+        let mut m = mapper(111, &mut ppu);
+        assert_eq!(ppu.nt, [0x4000, 0x4400, 0x4800, 0x4C00]);
+        m.write(&mut ppu, 0x5000, 0x33, 0);
+        assert_eq!(
+            (m.prg[0], ppu.chr[0], ppu.nt[1]),
+            (3 * 0x8000, 0x2000, 0x6400)
+        );
+        m.write(&mut ppu, 0x6000, 0, 0);
+        m.write(&mut ppu, 0x8000, 0, 0);
+        assert_eq!(
+            m.prg[0],
+            3 * 0x8000,
+            "só $5000 e $7000 chegam ao registrador"
+        );
     }
 
     /// Mapper 34 com CHR-ROM: os registradores da NINA-001 e também a PRG em $8000.
@@ -935,7 +1405,7 @@ mod tests {
             x >> 16
         };
         let mut ppu = Ppu::new(&[]);
-        for id in [16u8, 23, 24, 69] {
+        for id in [16u8, 19, 23, 24, 69] {
             for _ in 0..2000 {
                 let mut a = Mapper::new(id, 0x20000, 0x2000, false, false, &mut ppu);
                 a.irq_latch = rnd() as u8;
@@ -945,6 +1415,9 @@ mod tests {
                 a.vrc_cycle_mode = rnd() % 3 == 0;
                 a.vrc_prescaler = (rnd() % 342) as i16;
                 a.irq_counter16 = (rnd() % 3000) as u16;
+                if id == 19 {
+                    a.irq_counter16 |= 0xF000; // perto do fim da contagem, com ela ligada
+                }
                 let mut b = a.clone();
                 let n = rnd() % 5000;
                 let predicted = a.next_irq_in();
