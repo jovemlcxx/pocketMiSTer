@@ -121,6 +121,8 @@ const POWER_ON_PALETTE: [u8; 32] = [
     0x09,0x01,0x34,0x03,0x00,0x04,0x00,0x14,0x08,0x3A,0x00,0x02,0x00,0x20,0x2C,0x08,
 ];
 
+const CROWDED_UNKNOWN: u8 = 0xFF;
+
 /// quantas vezes por quadro a tabela de cores do fundo pode ser refeita; passou disso (paleta
 /// trocada linha a linha), o resto do quadro sai pixel a pixel
 const LUT_BUILDS_PER_FRAME: u8 = 4;
@@ -209,6 +211,8 @@ pub struct Ppu<'a> {
     /// e quantos pontos faltam (0 = nada esperando).
     v_next: u16,
     v_wait: u8,
+    /// a última leitura de $2002 não mudou nada na PPU: outra igual logo depois daria no mesmo
+    pub quiet_poll: bool,
     /// buffer de leitura de $2007
     pub read_buf: u8,
     /// barramento de dados interno (open bus da PPU)
@@ -328,6 +332,9 @@ pub struct Ppu<'a> {
     spr_rows: [u64; H],
     /// 0 = por fazer
     spr_rows_h: u8,
+    /// a primeira linha com mais de 8 sprites (H = nenhuma), se `spr_rows_h` vale;
+    /// [`CROWDED_UNKNOWN`] = por procurar
+    crowded: u8,
     /// A cor final (já com o modo cinza) de 4 pixels de fundo de uma vez, por atributo: o índice
     /// junta 4 bits do plano alto e 4 do baixo. Vale para a paleta e o cinza guardados em
     /// `lut_pal` e `lut_grey`; [`Ppu::bg_lut_ready`] a refaz quando eles mudam.
@@ -358,6 +365,7 @@ impl<'a> Ppu<'a> {
             w,
             v_next,
             v_wait,
+            quiet_poll,
             read_buf,
             io_db,
             db_stamp,
@@ -419,6 +427,7 @@ impl<'a> Ppu<'a> {
             spr_line,
             spr_rows,
             spr_rows_h,
+            crowded,
             bg_lut,
             lut_pal,
             lut_grey,
@@ -460,6 +469,7 @@ impl<'a> Ppu<'a> {
         }
         for r in [
             w,
+            quiet_poll,
             chr_writable,
             fill_table,
             latch_hook,
@@ -502,6 +512,7 @@ impl<'a> Ppu<'a> {
         spr_line.fill(0);
         spr_rows.fill(0);
         *spr_rows_h = 0;
+        *crowded = CROWDED_UNKNOWN;
         bg_lut.as_flattened_mut().fill(0);
         lut_pal.fill(0);
         *lut_grey = 0;
@@ -549,6 +560,7 @@ impl<'a> Ppu<'a> {
             w: false,
             v_next: 0,
             v_wait: 0,
+            quiet_poll: false,
             read_buf: 0,
             io_db: 0,
             db_stamp: [0; 8],
@@ -610,6 +622,7 @@ impl<'a> Ppu<'a> {
             spr_chunks: 0,
             spr_rows: [0; H],
             spr_rows_h: 0,
+            crowded: CROWDED_UNKNOWN,
             bg_lut: [[0; 256]; 4],
             lut_pal: [0; 16],
             lut_grey: 0,
@@ -903,6 +916,7 @@ impl<'a> Ppu<'a> {
             return;
         }
         self.spr_rows_h = h;
+        self.crowded = CROWDED_UNKNOWN;
         self.spr_rows.fill(0);
         for (i, e) in self.oam.as_chunks::<4>().0.iter().enumerate() {
             // o sprite cobre as linhas y a y+h-1 (as que existem na tela)
@@ -913,6 +927,32 @@ impl<'a> Ppu<'a> {
                     *row |= 1 << i;
                 }
             }
+        }
+    }
+
+    /// A altura dos sprites, em linhas.
+    #[inline(always)]
+    fn spr_height(&self) -> u8 {
+        if self.ctrl & 0x20 != 0 { 16 } else { 8 }
+    }
+
+    /// A primeira linha, de `from` em diante, com mais de 8 sprites (240 = nenhuma): é no ponto
+    /// 257 dela que a flag de sprites demais liga.
+    fn crowded_from(&mut self, from: i32) -> i32 {
+        self.spr_rows_ready(self.spr_height());
+        let rows = &self.spr_rows;
+        let scan = |from: usize| {
+            let more = rows.iter().skip(from).position(|r| r.count_ones() > 8);
+            more.map_or(H, |n| from + n)
+        };
+        if self.crowded == CROWDED_UNKNOWN {
+            self.crowded = scan(0) as u8;
+        }
+        let first = i32::from(self.crowded);
+        if from <= first {
+            first
+        } else {
+            scan(from as usize) as i32
         }
     }
 
@@ -929,7 +969,7 @@ impl<'a> Ppu<'a> {
     /// Avaliação de sprites no ponto 257 da linha `line`: escolhe os da linha seguinte e busca
     /// os padrões.
     fn eval_sprites(&mut self, line: i32) {
-        let h: u32 = if self.ctrl & 0x20 != 0 { 16 } else { 8 };
+        let h = u32::from(self.spr_height());
         self.spr_count = 0;
         self.spr0_in_line = false;
         self.spr_line_ok = false;
@@ -1210,6 +1250,7 @@ impl<'a> Ppu<'a> {
     pub fn read_reg(&mut self, addr: u16) -> u8 {
         match addr & 7 {
             2 => {
+                self.quiet_poll = self.status & 0x80 == 0 && !self.w;
                 self.db_apply(0x1F, self.status & 0xE0);
                 self.status &= 0x7F;
                 self.w = false;
@@ -2381,9 +2422,42 @@ impl<'a> Ppu<'a> {
 
     /// A avaliação de sprites desta linha vai ligar a flag de sprites demais?
     fn may_overflow(&mut self) -> bool {
-        let h = if self.ctrl & 0x20 != 0 { 16 } else { 8 };
-        self.spr_rows_ready(h);
-        self.status & 0x20 == 0 && self.sprites_on(i32::from(self.scanline)).count_ones() > 8
+        let line = i32::from(self.scanline);
+        self.status & 0x20 == 0 && self.crowded_from(line) == line
+    }
+
+    /// Por quantos pontos, a partir de agora, $2002 com certeza continua dando o que a última
+    /// leitura deu. Uma conta por baixo, e só das flags que mudam no meio da tela: as do vblank
+    /// são eventos ([`Ppu::dots_to_event`]).
+    pub fn status_room(&mut self) -> u32 {
+        if (self.status ^ self.io_db) & 0xE0 != 0 || self.status & 0x80 != 0 || !self.steady() {
+            return 0;
+        }
+        let far = FRAME_DOTS as u32;
+        let (sl, d) = (i32::from(self.scanline), i32::from(self.dot));
+        if !self.render_on() || (240..PRE_LINE).contains(&sl) {
+            return far;
+        }
+        let sl = if sl == PRE_LINE { -1 } else { sl };
+        let mut room = far;
+        if self.status & 0x40 == 0 && self.mask & 0x18 == 0x18 {
+            // o sprite 0 nesta linha, e nas que a OAM de agora dá a ele
+            if sl >= 0 && d <= 256 && self.spr0_may_hit(d.max(1), (257 - d.max(1)) as u32) {
+                return 0;
+            }
+            let y = i32::from(self.oam[0]);
+            let line = (y + 1).max(sl + 1);
+            if line <= (y + i32::from(self.spr_height())).min(239) {
+                room = self.dots_until(line, 1) - 1;
+            }
+        }
+        if self.status & 0x20 == 0 {
+            let line = self.crowded_from(if d <= 257 { sl.max(0) } else { sl + 1 });
+            if line < 240 {
+                room = room.min(self.dots_until(line, 257) - 1);
+            }
+        }
+        room
     }
 
     /// Avança `n` pontos, com atalhos onde nada externo acontece.

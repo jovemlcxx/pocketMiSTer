@@ -600,13 +600,18 @@ impl<const R: bool> Board<'_, R> {
     /// interrupções.
     #[inline(never)]
     fn read_cycle(&mut self, cpu: &mut Cpu, addr: u16) -> u8 {
+        let watched = cpu.watching();
         cpu.stir();
         self.sync_master(cpu.cycles);
-        if self.dma.need_halt {
+        let halted = self.dma.need_halt;
+        if halted {
             self.process_pending_dma(cpu, addr);
         }
         self.start_cycle(cpu);
         let v = self.raw_read(cpu, addr);
+        if !R && addr & 0xE007 == 0x2002 && !halted && self.ppu.quiet_poll {
+            cpu.polled(watched);
+        }
         self.cycle_end(cpu);
         self.plan(cpu);
         v
@@ -718,6 +723,13 @@ impl<const R: bool> Board<'_, R> {
 impl<const R: bool> Bus for Board<'_, R> {
     /// A referência faz todo ciclo completo: não teria volta nenhuma para contar.
     const IDLE: bool = !R;
+
+    fn status_room(&mut self, cpu: &Cpu) -> u32 {
+        self.sync_master(cpu.cycles);
+        let until = self.ppu_master + PPU_DIV * self.ppu.status_room();
+        until.saturating_sub(self.master) / 12
+    }
+
     #[inline(always)]
     fn read(&mut self, cpu: &mut Cpu, addr: u16) -> u8 {
         let c = cpu.cycles.wrapping_add(1);
