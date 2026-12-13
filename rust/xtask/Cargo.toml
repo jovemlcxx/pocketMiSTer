@@ -11,3 +11,4 @@ nes-core = { path = "../nes-core" }
 image = { version = "0.25", default-features = false, features = ["jpeg", "webp", "png"] }
 interface = { path = "../interface" }
 color_quant = "1"
+serialport = { version = "4.10", default-features = false }

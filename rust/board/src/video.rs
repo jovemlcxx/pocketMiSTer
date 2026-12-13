@@ -498,9 +498,16 @@ fn wait_blank(late: u32) {
 /// metade da velocidade.
 pub fn show_nes(fb: &[[u8; W]; H], crop: bool) {
     wait_blank(COPY_LATE);
+    copy_nes(fb, crop);
+}
+
+/// A cópia de [`show_nes`], sem esperar o apagamento: fora dele a imagem pode sair com metade de
+/// um quadro e metade do outro. Direto, só o autoteste usa.
+pub fn copy_nes(fb: &[[u8; W]; H], crop: bool) {
     let sides = SIDES_DIRTY.swap(false, Ordering::Relaxed);
     let cut = if crop { 8 } else { 0 };
-    // SAFETY: entre as linhas 480 e 519 o núcleo 1 não lê DISPLAY (ver `run`).
+    // SAFETY: entre as linhas 480 e 519 o núcleo 1 não lê DISPLAY (ver `run`); no autoteste ele
+    // pode ler um byte antigo ou novo, e as duas coisas são cores válidas.
     let display = unsafe { &mut *core::ptr::addr_of_mut!(DISPLAY) };
     for (d, s) in display.iter_mut().zip(fb) {
         if sides {

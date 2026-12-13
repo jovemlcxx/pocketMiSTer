@@ -1,4 +1,4 @@
-//! Caminhos do repositório, a lista de ROMs de teste e o roteiro de botões dos jogos.
+//! Caminhos do repositório e a lista de ROMs de teste.
 
 use std::path::{Path, PathBuf};
 
@@ -40,27 +40,6 @@ pub fn blargg(dir: &Path) -> Vec<PathBuf> {
     folder("apu_reset", &any);
     folder("dmc_dma_during_read4", &any);
     out
-}
-
-/// Botões dos jogos: Start várias vezes para passar das telas de título, depois andar, pular e
-/// atirar (o mesmo roteiro dos casos gravados e do `identity.sh`).
-pub const SCRIPT: &[(u8, u32, u32)] = &[
-    (nes_core::nes::pad::START, 240, 5),
-    (nes_core::nes::pad::START, 420, 5),
-    (nes_core::nes::pad::START, 600, 5),
-    (nes_core::nes::pad::START, 800, 5),
-    (nes_core::nes::pad::START, 1000, 5),
-    (nes_core::nes::pad::RIGHT, 900, 600),
-    (nes_core::nes::pad::A, 1100, 10),
-    (nes_core::nes::pad::B, 1200, 30),
-];
-
-/// Controle 1 no quadro `f` segundo o roteiro.
-pub fn buttons(f: u32) -> u8 {
-    SCRIPT
-        .iter()
-        .filter(|(_, from, dur)| f >= *from && f < from + dur)
-        .fold(0, |m, (b, _, _)| m | b)
 }
 
 pub fn fnv(bytes: &[u8]) -> u32 {

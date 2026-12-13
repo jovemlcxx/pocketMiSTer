@@ -9,6 +9,7 @@ pub mod mapper;
 pub mod nes;
 pub mod pack;
 pub mod ppu;
+pub mod trial;
 
 pub use cpu::{Bus, Cpu};
 pub use mapper::Mapper;

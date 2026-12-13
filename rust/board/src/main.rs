@@ -9,7 +9,8 @@
 //!   `picotool load pacote.bin -t bin -o 0x10800000`).
 //! - Controles: SNES nos pinos do pico-infonesPlus (`pads.rs`) e um controle USB na porta
 //!   PIO-USB (`usbh.rs`), que vale como controle 1.
-//! - Porta serial pela USB (`serial.rs`): log, botões de teste e reinício em BOOTSEL.
+//! - Porta serial pela USB (`serial.rs`): log, botões de teste, reinício em BOOTSEL e o autoteste
+//!   com todos os jogos do cartão (`selftest.rs`, pedido por `cargo xtask board`).
 //!
 //! Relógio de 252 MHz (10 x o pixel do 640x480). Ainda sem som (o DVI não leva áudio; HDMI com
 //! áudio é passo seguinte). Ver `rust/MAP.md`.
@@ -23,6 +24,7 @@
 mod pads;
 mod psram;
 mod sd;
+mod selftest;
 mod serial;
 mod usbh;
 mod video;
@@ -343,7 +345,24 @@ fn main() -> ! {
     loop {
         // SAFETY: NES só é usado pelo núcleo 0, neste laço.
         let nes = unsafe { &mut *addr_of_mut!(NES) };
-        let k = choose(canvas, &mut ui, list, &mut pad1, &mut timer);
+        let k = match choose(canvas, &mut ui, list, &mut pad1, &mut timer) {
+            Choice::Game(k) => k,
+            Choice::SelfTest(from) => {
+                match &card {
+                    Some(card) if on_card > 0 && psram_len > 0 => selftest::run(
+                        nes,
+                        card,
+                        psram_len,
+                        &games[..on_card],
+                        from,
+                        |t| pads::read_both(&mut pad1, &mut pad2, t).0 & QUIT == QUIT,
+                        &mut timer,
+                    ),
+                    _ => log!("autoteste: precisa do cartao e da PSRAM"),
+                }
+                continue;
+            }
+        };
         // de volta à origem pelo nome: o item da lista é o mesmo `&str` de `names`
         let Some(i) = names[..n]
             .iter()
@@ -448,18 +467,32 @@ fn notice(
     }
 }
 
-/// O frontend até escolherem um jogo; devolve a posição dele em `list`.
+/// botões que abrem o menu dentro do jogo
+const QUIT: u16 = pads::snes::SELECT | pads::snes::START;
+
+/// O que fazer ao sair do frontend.
+enum Choice {
+    /// abrir o jogo desta posição da lista
+    Game(usize),
+    /// o PC pediu o autoteste, a partir deste jogo do cartão
+    SelfTest(usize),
+}
+
+/// O frontend até escolherem um jogo ou o PC pedir o autoteste.
 fn choose(
     canvas: &mut Canvas,
     ui: &mut Menu,
     list: &[Item],
     pad: &mut pads::Pad<impl OutputPin, impl OutputPin, impl InputPin>,
     timer: &mut Delay,
-) -> usize {
+) -> Choice {
     ui.ignore_held();
     loop {
         if let Some(k) = ui.input(read_pad1(pad, timer), list) {
-            return k;
+            return Choice::Game(k);
+        }
+        if let Some(from) = serial::take_self_test() {
+            return Choice::SelfTest(from);
         }
         video::set_monitor(ui.monitor);
         ui.draw(canvas, list, VERSION);
@@ -477,7 +510,6 @@ fn play(
     pad2: &mut pads::Pad<impl OutputPin, impl OutputPin, impl InputPin>,
     timer: &mut Delay,
 ) {
-    let combo = pads::snes::SELECT | pads::snes::START;
     let mut overscan = Overscan::default();
     // botões que já estavam seguros (o A que abriu o jogo, o que fechou o menu) só chegam ao
     // jogo depois de soltos
@@ -494,7 +526,7 @@ fn play(
         let s1 = s1 | usbh::pad() | serial::test_pad();
         held_before &= s1;
         let s1 = s1 & !held_before;
-        if s1 & combo == combo {
+        if s1 & QUIT == QUIT {
             match game_menu(nes, canvas, ui, title, overscan.crop, pad1, timer) {
                 GameAction::Resume => {}
                 GameAction::Reset => nes.reset(),
