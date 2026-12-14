@@ -264,20 +264,21 @@ pub fn simulate(args: &[String]) -> Result<bool, String> {
         // 4 e 5. o jogo, com e sem o menu do jogo por cima
         if let Some(fb) = &game {
             let mut t = Box::<Canvas>::default();
-            t.nes_image(fb, true);
+            t.nes_image(fb, 8);
             let options = [
                 (tx.resume, ""),
                 (tx.reset, ""),
                 (tx.save_state, "1"),
                 (tx.load_state, "1"),
-                (tx.shader, tx.scanlines),
+                (tx.shader, "OSSC TV"),
+                (tx.strength, "100%"),
                 (tx.settings, ""),
                 (tx.quit_to_menu, ""),
             ];
-            screens::game_menu(&mut t, "Kirby's Adventure", &options, 4, tx);
+            screens::game_menu(&mut t, "Kirby's Adventure", &options, 5, tx);
             rendered.push(("4-game-menu", t));
             let mut t = Box::<Canvas>::default();
-            t.nes_image(fb, true);
+            t.nes_image(fb, 8);
             rendered.push(("5-game", t));
         }
 
