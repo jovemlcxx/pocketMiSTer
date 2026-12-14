@@ -12,6 +12,7 @@ use interface::background::{Background, Style};
 use interface::canvas::{Canvas, Overscan};
 use interface::catalog::{self, Item, Kind, System, Warning};
 use interface::lang::Language;
+use interface::menu;
 use interface::screens::{self, Folder, Home};
 use interface::{theme, video};
 use nes_core::nes::LoadError;
@@ -463,10 +464,15 @@ fn options(out_dir: &Path, sd: &Path, list: &[Item]) -> Result<(), String> {
         (tx.background, "landscape"),
         (tx.lang, tx.lang_name),
         (tx.monitor, "4:3"),
+        (tx.overclock, menu::OVERCLOCK),
     ];
     screens::settings(&mut t, &*default_bg, &items, 1, tx);
     compose(&t, mode)
         .save(out_dir.join("settings.png"))
+        .map_err(|e| e.to_string())?;
+    screens::restart(&mut t, &*default_bg, tx);
+    compose(&t, mode)
+        .save(out_dir.join("restart.png"))
         .map_err(|e| e.to_string())?;
 
     sheet(&color_sheet, 3)

@@ -24,8 +24,10 @@ const BODY_H: usize = ROWS * ROW_H;
 const LIST_X: usize = X + COLUMN_W;
 const LIST_W: usize = PANEL_W - COLUMN_W;
 const LEGEND_Y: usize = 212;
-/// caracteres que cabem num item da lista (margem de 4 pixels de cada lado e 6 colunas à direita)
-const NAME_MAX: usize = (LIST_W - 8) / 8 - 6;
+/// caracteres que cabem numa linha do painel (margem de 4 pixels de cada lado) e no nome de um
+/// item da lista, que deixa 6 colunas à direita
+const LINE_MAX: usize = (LIST_W - 8) / 8;
+const NAME_MAX: usize = LINE_MAX - 6;
 /// espaço entre o botão e a ação, e entre um item da legenda e o seguinte
 const LEGEND_GAP: usize = 4;
 const LEGEND_SPACING: usize = 6;
@@ -72,6 +74,10 @@ fn frame(
 ) {
     if let Some(f) = background {
         f.draw(t);
+    }
+    // direto no papel de parede: o contorno deixa ler também nos esquemas de barra escura
+    for (dx, y) in [(0, 14), (1, 13), (1, 15), (2, 14)] {
+        t.text_right(X + PANEL_W - 1 + dx, y, info, PANEL);
     }
     t.text_right(X + PANEL_W, 14, info, BAR);
     t.rect(X, HEADER_Y, PANEL_W, HEADER_H, BAR);
@@ -408,7 +414,7 @@ pub fn message(
     frame(t, Some(background), title, "", side, "");
     for (i, l) in lines.iter().enumerate().take(ROWS - 1) {
         let y = BODY_Y + (i + 1) * ROW_H + 2;
-        t.text_clipped(LIST_X + 4, y, l, (LIST_W - 8) / 8, TEXT);
+        t.text_clipped(LIST_X + 4, y, l, LINE_MAX, TEXT);
     }
     legend(t, items);
 }
@@ -440,6 +446,22 @@ fn settings_legend(tx: &Texts) -> [LegendItem<'_>; 2] {
     [(&[Button::Dpad], tx.change), (&[Button::B], tx.back)]
 }
 
+/// O aviso antes de a placa reiniciar para trocar de relógio: A confirma, B desiste.
+pub fn restart(t: &mut Canvas, background: &dyn Wallpaper, tx: &Texts) {
+    message(
+        t,
+        background,
+        tx.overclock,
+        tx.settings,
+        &tx.restarting,
+        &restart_legend(tx),
+    );
+}
+
+fn restart_legend(tx: &Texts) -> [LegendItem<'_>; 2] {
+    [(&[Button::A], tx.restart), (&[Button::B], tx.back)]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -449,7 +471,7 @@ mod tests {
     #[test]
     fn legends_fit() {
         for tx in [&PT_BR, &EN] {
-            let todas: [&[LegendItem]; 4] = [
+            let todas: [&[LegendItem]; 5] = [
                 &games_legend(tx),
                 &[
                     (&[Button::A], tx.enter),
@@ -457,9 +479,13 @@ mod tests {
                 ],
                 &[(&[Button::A], tx.ok), (&[Button::B], tx.back_to_game)],
                 &settings_legend(tx),
+                &restart_legend(tx),
             ];
             for l in todas {
                 assert!(legend_width(l) <= PANEL_W, "{} px", X + legend_width(l));
+            }
+            for l in tx.restarting {
+                assert!(l.len() <= LINE_MAX, "{l}");
             }
         }
     }
