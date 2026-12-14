@@ -212,6 +212,42 @@ fn fast_ppu_matches_reference() {
     }
 }
 
+/// Escrever sprites por $2004 com a tela ligada muda só parte do índice de sprites por linha, e o
+/// resultado tem que ser o de refazê-lo inteiro. As duas PPUs dos outros testes usam o mesmo
+/// índice, e não veriam o erro.
+#[test]
+fn sprite_index_follows_single_writes() {
+    let mut rng = Rng(7);
+    let chr: Vec<u8> = (0..0x2000).map(|_| rng.next() as u8).collect();
+    let [mut a, mut b] = [9, 9].map(|seed| new_ppu(&mut Rng(seed), 0, &chr));
+    for p in [&mut a, &mut b] {
+        (0..8).for_each(|k| p.set_chr(k, k as u32 * 0x400));
+        p.write_reg(0x2001, 0x1E);
+    }
+    for round in 0..600 {
+        let size = rng.next() as u8 & 0x20;
+        for _ in 0..rng.next() % 24 {
+            let (at, v) = (rng.next() as u8, rng.next() as u8);
+            for p in [&mut a, &mut b] {
+                p.write_reg(0x2003, at);
+                p.write_reg(0x2004, v);
+            }
+        }
+        b.oam_changed(); // este refaz tudo
+        for p in [&mut a, &mut b] {
+            if round % 8 == 0 {
+                p.write_reg(0x2000, size);
+            }
+            p.run(3000);
+        }
+        assert_eq!(state(&a), state(&b), "rodada {round}");
+        for p in [&mut a, &mut b] {
+            p.settle();
+        }
+        assert!(a.fb == b.fb, "rodada {round}: imagem");
+    }
+}
+
 /// Com a tela parada, a previsão cai bem na subida pedida: é o que deixa a PPU andar muitas
 /// linhas de uma vez entre duas IRQs do MMC3.
 #[test]
