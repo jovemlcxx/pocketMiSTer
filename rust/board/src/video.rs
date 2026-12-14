@@ -31,6 +31,8 @@ use core::ptr::{addr_of, addr_of_mut};
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use interface::canvas::{Canvas, HEIGHT, WIDTH};
 use interface::menu::Menu;
+use interface::shader::{self, SHADERS};
+use interface::theme::NES_PALETTE;
 use interface::video::{column, game_width};
 use nes_core::ppu::{H, W};
 use rp235x_hal::pac;
@@ -87,6 +89,15 @@ static IMAGE_W: AtomicU32 = AtomicU32::new(H_ACTIVE as u32);
 static GAME_W: AtomicU32 = AtomicU32::new(H_ACTIVE as u32);
 /// o shader de scanlines
 static SCANLINES: AtomicBool = AtomicBool::new(false);
+/// A máscara do shader (ver [`build_mask`]): a palavra de cada pista para cada cor do NES em cada
+/// célula, e a célula de cada ponto. `MASK` é `linhas << 8 | palavras até repetir`; 0 = sem
+/// máscara. Só o jogo tem máscara; as scanlines valem nos menus também.
+static mut CELLS: [[[u32; 3]; 64]; shader::CELLS] = [[[0; 3]; 64]; shader::CELLS];
+static mut PATTERN: [[[u8; 2]; shader::PERIOD]; shader::ROWS] =
+    [[[0; 2]; shader::PERIOD]; shader::ROWS];
+static MASK: AtomicU32 = AtomicU32::new(0);
+/// o shader e a intensidade da máscara montada
+static SHADER: AtomicU32 = AtomicU32::new(0);
 /// A tela está com um jogo, e não com o frontend; o núcleo 1 confere a cada quadro.
 static IN_GAME: AtomicBool = AtomicBool::new(false);
 
@@ -317,8 +328,30 @@ unsafe fn clear_sides(layout: &Layout) {
     }
 }
 
-/// Codifica a linha `row` da tela no buffer dela, com as colunas onde `layout` manda.
-fn encode_row(row: usize, layout: &Layout) {
+/// Refaz as tabelas da máscara `mask`. Roda no núcleo 0, com o menu na tela, quando o núcleo 1 não
+/// usa máscara; no máximo um quadro de jogo sai com as duas misturadas.
+fn build_mask(mask: shader::Mask, strength: usize) {
+    MASK.store(0, Ordering::Release);
+    let Some(tile) = shader::tile(mask) else {
+        return;
+    };
+    // SAFETY: só o núcleo 0 escreve nas duas, e o que o núcleo 1 lê no meio são cores válidas.
+    let (cells, pattern) = unsafe { (&mut *addr_of_mut!(CELLS), &mut *addr_of_mut!(PATTERN)) };
+    for (table, &cell) in cells.iter_mut().zip(&tile.cells[..tile.used]) {
+        let gain = shader::gains(cell).map(|g| shader::fade(g, strength));
+        for (out, rgb) in table.iter_mut().zip(&NES_PALETTE) {
+            let level = |c: usize| LEVEL[usize::from(shader::shade(rgb[c], gain[c]))];
+            // pista 0 = azul, 1 = verde, 2 = vermelho
+            *out = [level(2), level(1), level(0)];
+        }
+    }
+    *pattern = tile.pattern;
+    MASK.store((tile.rows << 8 | tile.period) as u32, Ordering::Release);
+}
+
+/// Codifica a linha `row` da tela no buffer dela, com as colunas onde `layout` manda e, se `mask`
+/// não é 0, pelas cores da máscara.
+fn encode_row(row: usize, layout: &Layout, mask: u32) {
     // SAFETY: o buffer `row & 1` não está saindo agora (ver `run`), e DISPLAY e COLOR só são
     // escritos pelo núcleo 0 fora da janela em que o núcleo 1 lê.
     unsafe {
@@ -327,7 +360,19 @@ fn encode_row(row: usize, layout: &Layout) {
         let lines = &mut (*core::ptr::addr_of_mut!(LINES))[row & 1];
         let [blue, green, red] = lines.each_mut().map(|l| &mut l[layout.image.clone()]);
         let out = blue.iter_mut().zip(green).zip(red);
-        if let Some(first) = layout.doubled {
+        let (rows, period) = ((mask >> 8) as usize, (mask & 0xFF) as usize);
+        if mask != 0 {
+            let cells = &*addr_of!(CELLS);
+            let pattern = &(&(*addr_of!(PATTERN))[row % rows])[..period];
+            // a máscara é presa aos pontos da saída, e não à imagem
+            let phases = pattern.iter().cycle().skip(layout.image.start % period);
+            for ((((b, g), r), &[x, y]), &[p, q]) in out.zip(&layout.columns).zip(phases) {
+                let first = &cells[usize::from(p)][usize::from(src[usize::from(x)] & 63)];
+                let second = &cells[usize::from(q)][usize::from(src[usize::from(y)] & 63)];
+                let mix = |lane: usize| first[lane] & FIRST | second[lane] & !FIRST;
+                [*b, *g, *r] = [mix(0), mix(1), mix(2)];
+            }
+        } else if let Some(first) = layout.doubled {
             for (((b, g), r), &c) in out.zip(&src[first..]) {
                 [*b, *g, *r] = color[usize::from(c)];
             }
@@ -509,16 +554,17 @@ pub fn run(sys_hz: u32) -> ! {
     // SAFETY: o vídeo ainda não ligou.
     unsafe { clear_sides(&layouts[shown]) };
     for row in 0..2 {
-        encode_row(row, &layouts[shown]);
+        encode_row(row, &layouts[shown], 0);
     }
     start(words);
     let mut f = 0u32;
+    let mut mask = 0;
     loop {
         let base = frame_start(f);
         // linhas 2..239: o buffer da linha k fica livre quando a tela passa da linha 2k-2
         for row in 2..HEIGHT {
             wait_line(base + 2 * row as u32 - 2);
-            encode_row(row, &layouts[shown]);
+            encode_row(row, &layouts[shown], mask);
             let out = base + 2 * row as u32;
             if LINE.load(Ordering::Acquire).wrapping_sub(out) as i32 >= 0 {
                 LATE.store(LATE.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
@@ -538,8 +584,14 @@ pub fn run(sys_hz: u32) -> ! {
             // SAFETY: no apagamento vertical nenhum buffer de linha está saindo.
             unsafe { clear_sides(&layouts[shown]) };
         }
-        encode_row(0, &layouts[shown]);
-        encode_row(1, &layouts[shown]);
+        // o frontend usa 256 cores, e não tem máscara
+        mask = if shown == 1 {
+            MASK.load(Ordering::Acquire)
+        } else {
+            0
+        };
+        encode_row(0, &layouts[shown], mask);
+        encode_row(1, &layouts[shown], mask);
         f += 1;
     }
 }
@@ -550,7 +602,12 @@ pub fn set_picture(ui: &Menu) {
     IMAGE_W.store(ui.monitor.width(H_ACTIVE) as u32, Ordering::Relaxed);
     let game = game_width(ui.monitor, ui.pixel_perfect, H_ACTIVE);
     GAME_W.store(game as u32, Ordering::Relaxed);
-    SCANLINES.store(ui.scanlines, Ordering::Relaxed);
+    SCANLINES.store(ui.shader != 0, Ordering::Relaxed);
+    let built = (ui.shader | ui.strength << 8) as u32;
+    if SHADER.load(Ordering::Relaxed) != built {
+        SHADER.store(built, Ordering::Relaxed);
+        build_mask(SHADERS[ui.shader].1, ui.strength);
+    }
 }
 
 /// Quantas linhas saíram atrasadas desde o boot.
@@ -581,20 +638,18 @@ fn wait_blank(late: u32) {
     while (LINE.load(Ordering::Acquire).wrapping_sub(target) as i32) < 0 {}
 }
 
-/// Mostra o quadro do NES no meio da tela; com `crop` somem os 8 pontos de cada lado
-/// (`Menu::show_edges`). Chamado pelo núcleo 0 uma vez por quadro, espera o
+/// Mostra o quadro do NES no meio da tela, sem `cut` pontos de cada lado (`menu::CROPS`). Chamado pelo núcleo 0 uma vez por quadro, espera o
 /// apagamento; a cópia (61 KB) acaba antes da linha 520. Um quadro que chega até [`COPY_LATE`]
 /// linhas atrasado (0,9 ms) ainda entra neste apagamento, em vez de esperar o próximo e cair para
 /// metade da velocidade.
-pub fn show_nes(fb: &[[u8; W]; H], crop: bool) {
+pub fn show_nes(fb: &[[u8; W]; H], cut: usize) {
     wait_blank(COPY_LATE);
-    copy_nes(fb, crop);
+    copy_nes(fb, cut);
 }
 
 /// A cópia de [`show_nes`], sem esperar o apagamento: fora dele a imagem pode sair com metade de
 /// um quadro e metade do outro. Direto, só o autoteste usa.
-pub fn copy_nes(fb: &[[u8; W]; H], crop: bool) {
-    let cut = if crop { 8 } else { 0 };
+pub fn copy_nes(fb: &[[u8; W]; H], cut: usize) {
     // SAFETY: entre as linhas 480 e 519 o núcleo 1 não lê DISPLAY (ver `run`); no autoteste ele
     // pode ler um byte antigo ou novo, e as duas coisas são cores válidas.
     let display = unsafe { &mut *core::ptr::addr_of_mut!(DISPLAY) };

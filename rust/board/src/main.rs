@@ -39,7 +39,7 @@ use embedded_hal::delay::DelayNs;
 use embedded_hal::digital::{InputPin, OutputPin};
 use interface::canvas::{Button, Canvas, HEIGHT, WIDTH};
 use interface::catalog::{self, Item, Kind, System, Warning};
-use interface::menu::{GameAction, GameMenu, Menu, button};
+use interface::menu::{CROPS, GameAction, GameMenu, Menu, button};
 use interface::screens;
 use interface::video::Monitor;
 use nes_core::nes::LoadError;
@@ -311,12 +311,8 @@ fn main() -> ! {
     let canvas = unsafe { &mut *addr_of_mut!(CANVAS) };
     canvas.palette = interface::theme::default_palette();
     let mut ui = Menu::default();
-    // shortcut: o monitor do usuário é ultrawide e os ajustes ainda não ficam gravados no cartão;
-    // quando ficarem, o padrão volta a ser o do `Menu`.
+    // shortcut: sem CONFIG.INI a placa liga em 21:9, o monitor do usuário; tirar quando houver outro usuário
     ui.monitor = Monitor::Ultrawide;
-    if let Some(settings) = boot.settings {
-        ui.unpack(settings);
-    }
     ui.overclock = boot.overclock;
     video::set_picture(&ui);
     let tx = ui.lang.texts();
@@ -381,10 +377,42 @@ fn main() -> ! {
     catalog::sort_items(System::Nes, &mut list[..n]);
     let list = &list[..n];
 
+    // os ajustes, favoritos e recentes do cartão; os que passaram por um reinício valem mais
+    let mut store = Store {
+        card: card.as_ref(),
+    };
+    if let Some(c) = store.card {
+        let buf = canvas.px.as_flattened_mut();
+        match c.read(CONFIG, buf) {
+            Ok(Some(len)) => {
+                ui.load(core::str::from_utf8(&buf[..len]).unwrap_or(""), list);
+                log!("ajustes: lidos do cartao ({} bytes)", len);
+            }
+            Ok(None) => log!("ajustes: o cartao ainda nao tem"),
+            Err(_) => {
+                // gravar agora apagaria o que está lá
+                log!("ajustes: nao deu para ler; nada sera gravado");
+                store.card = None;
+            }
+        }
+    }
+    if let Some(settings) = boot.settings {
+        ui.unpack(settings);
+    }
+    video::set_picture(&ui);
+
     loop {
         // SAFETY: NES só é usado pelo núcleo 0, neste laço.
         let nes = unsafe { &mut *addr_of_mut!(NES) };
-        let k = match choose(canvas, &mut ui, list, boot.overclock, &mut pad1, &mut timer) {
+        let k = match choose(
+            canvas,
+            &mut ui,
+            list,
+            &store,
+            boot.overclock,
+            &mut pad1,
+            &mut timer,
+        ) {
             Choice::Game(k) => k,
             Choice::SelfTest(range, minutes) => {
                 match &card {
@@ -454,8 +482,19 @@ fn main() -> ! {
             Ok(()) => {
                 log!("jogo: {} ({} bytes)", names[i], rom.len());
                 ui.played(k);
+                store.settings(&mut ui, list, canvas);
+                let mut battery = Battery::load(&store, nes, rom, canvas);
                 play(
-                    nes, canvas, &mut ui, title, &mut pad1, &mut pad2, &mut timer,
+                    nes,
+                    canvas,
+                    &mut ui,
+                    list,
+                    &store,
+                    &mut battery,
+                    title,
+                    &mut pad1,
+                    &mut pad2,
+                    &mut timer,
                 );
                 nes.eject();
             }
@@ -469,6 +508,122 @@ fn main() -> ! {
                 let why = screens::warning_text(System::Nes, w, tx, &mut buf);
                 notice(canvas, &ui, title, &[why], &mut pad1, &mut timer);
             }
+        }
+    }
+}
+
+/// o arquivo dos ajustes, favoritos e recentes, na pasta da placa no cartão
+const CONFIG: &str = "CONFIG.INI";
+
+/// Onde as coisas são gravadas. Sem cartão (ou com um arquivo que não deu para ler) não grava.
+struct Store<'a> {
+    card: Option<&'a sd::Card<Delay>>,
+}
+
+impl Store<'_> {
+    /// Grava os ajustes, favoritos e recentes, se algum mudou. A tela do frontend serve de
+    /// rascunho: quem chama a redesenha depois.
+    fn settings(&self, ui: &mut Menu, list: &[Item], canvas: &mut Canvas) {
+        let changed = ui.take_dirty();
+        let Some(card) = self.card.filter(|_| changed) else {
+            return;
+        };
+        let mut text = Text {
+            buf: canvas.px.as_flattened_mut(),
+            len: 0,
+        };
+        let ok =
+            ui.save(list, &mut text).is_ok() && card.write(CONFIG, &text.buf[..text.len], false);
+        log!(
+            "ajustes: {} ({} bytes)",
+            if ok { "gravados" } else { "nao gravaram" },
+            text.len
+        );
+    }
+}
+
+/// Texto formatado num buffer emprestado.
+struct Text<'a> {
+    buf: &'a mut [u8],
+    len: usize,
+}
+
+impl core::fmt::Write for Text<'_> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let end = self.len + s.len();
+        let to = self.buf.get_mut(self.len..end).ok_or(core::fmt::Error)?;
+        to.copy_from_slice(s.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
+/// O save de um jogo com bateria: a RAM do cartucho num arquivo com o nome tirado da ROM.
+struct Battery {
+    /// `None`: o jogo não tem bateria, não há cartão ou o save não deu para ler
+    name: Option<[u8; 12]>,
+    /// a soma da RAM que está no cartão, e a vista na última conferida
+    saved: u32,
+    seen: u32,
+}
+
+impl Battery {
+    fn load(store: &Store, nes: &mut Nes<'static>, rom: &[u8], canvas: &mut Canvas) -> Self {
+        let mut battery = Battery {
+            name: None,
+            saved: 0,
+            seen: 0,
+        };
+        let Some(card) = store.card.filter(|_| nes.battery) else {
+            return battery;
+        };
+        let mut name = Text {
+            buf: &mut [0; 12],
+            len: 0,
+        };
+        let id = trial::digest(trial::DIGEST, rom);
+        if core::fmt::Write::write_fmt(&mut name, format_args!("{id:08X}.SAV")).is_err() {
+            return battery;
+        }
+        let mut file = [0; 12];
+        file.copy_from_slice(name.buf);
+        let name = core::str::from_utf8(&file).unwrap_or("");
+        let buf = canvas.px.as_flattened_mut();
+        match card.read(name, buf) {
+            Ok(Some(len)) if len == nes.bus.prg_ram.len() => {
+                nes.bus.prg_ram.copy_from_slice(&buf[..len]);
+                log!("save: {} lido", name);
+            }
+            Ok(None) => log!("save: {} ainda nao existe", name),
+            _ => {
+                log!("save: {} nao serve; nada sera gravado", name);
+                return battery;
+            }
+        }
+        battery.name = Some(file);
+        battery.saved = trial::digest(trial::DIGEST, &nes.bus.prg_ram);
+        battery.seen = battery.saved;
+        battery
+    }
+
+    /// Grava se a RAM mudou. Com `settled` espera ela ficar igual de uma chamada para a outra: um
+    /// jogo que usa essa RAM o tempo todo não pode travar a cada segundo para gravar.
+    fn save(&mut self, store: &Store, nes: &Nes<'static>, settled: bool) {
+        let (Some(card), Some(file)) = (store.card, self.name) else {
+            return;
+        };
+        let now = trial::digest(trial::DIGEST, &nes.bus.prg_ram);
+        let steady = now == self.seen;
+        self.seen = now;
+        if now == self.saved || settled && !steady {
+            return;
+        }
+        let name = core::str::from_utf8(&file).unwrap_or("");
+        if card.write(name, &nes.bus.prg_ram, true) {
+            self.saved = now;
+            log!("save: {} gravado", name);
+        } else {
+            log!("save: {} nao gravou", name);
         }
     }
 }
@@ -549,6 +704,7 @@ fn choose(
     canvas: &mut Canvas,
     ui: &mut Menu,
     list: &[Item],
+    store: &Store,
     overclock: bool,
     pad: &mut pads::Pad<impl OutputPin, impl OutputPin, impl InputPin>,
     timer: &mut Delay,
@@ -558,6 +714,7 @@ fn choose(
         if let Some(k) = ui.input(read_pad1(pad, timer), list) {
             return Choice::Game(k);
         }
+        store.settings(ui, list, canvas);
         if let Some((range, minutes)) = serial::take_self_test() {
             return Choice::SelfTest(range, minutes);
         }
@@ -583,10 +740,17 @@ fn choose(
 }
 
 /// Roda o jogo até escolherem "Voltar ao menu" no menu do jogo (Select + Start no controle 1).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "o console, a tela, os ajustes e os controles do laco do jogo"
+)]
 fn play(
     nes: &mut Nes<'static>,
     canvas: &mut Canvas,
     ui: &mut Menu,
+    list: &[Item],
+    store: &Store,
+    battery: &mut Battery,
     title: &str,
     pad1: &mut pads::Pad<impl OutputPin, impl OutputPin, impl InputPin>,
     pad2: &mut pads::Pad<impl OutputPin, impl OutputPin, impl InputPin>,
@@ -608,8 +772,12 @@ fn play(
         held_before &= s1;
         let s1 = s1 & !held_before;
         if s1 & QUIT == QUIT {
-            match game_menu(nes, canvas, ui, title, pad1, timer) {
-                GameAction::Resume | GameAction::Shader => {}
+            // desligar a placa com o menu aberto não perde o save
+            battery.save(store, nes, false);
+            let action = game_menu(nes, canvas, ui, title, pad1, timer);
+            store.settings(ui, list, canvas);
+            match action {
+                GameAction::Resume | GameAction::Shader | GameAction::Strength => {}
                 GameAction::Reset => nes.reset(),
                 GameAction::Quit => return,
             }
@@ -638,9 +806,13 @@ fn play(
         busy += (timer.get_counter() - started).to_micros();
         fetches += u64::from(acc);
         misses += u64::from(miss);
-        video::show_nes(&nes.bus.ppu.fb, !ui.show_edges);
+        video::show_nes(&nes.bus.ppu.fb, CROPS[ui.crop]);
         alive();
         frames += 1;
+        // uma conferida por segundo, para o save não depender de abrir o menu
+        if frames % 60 == 0 {
+            battery.save(store, nes, true);
+        }
         if frames == 300 {
             let now = timer.get_counter();
             let us = (now - since).to_micros().max(1);
@@ -676,7 +848,11 @@ fn game_menu(
         match m.input(read_pad1(pad, timer)) {
             // o shader troca com o menu aberto
             Some(GameAction::Shader) => {
-                ui.scanlines = !ui.scanlines;
+                ui.next_shader();
+                video::set_picture(ui);
+            }
+            Some(GameAction::Strength) => {
+                ui.next_strength();
                 video::set_picture(ui);
             }
             Some(a) => return a,

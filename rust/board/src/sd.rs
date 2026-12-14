@@ -299,6 +299,68 @@ impl<D: DelayNs + Copy> Card<D> {
     }
 }
 
+/// Um arquivo de [`HOME`] que existe (ou pode existir) e não deu para ler.
+#[derive(Debug)]
+pub struct ReadError;
+
+/// A pasta da placa no cartão: ajustes e saves. Os nomes nela são 8.3.
+const HOME: &str = "PMISTER";
+
+impl<D: DelayNs + Copy> Card<D> {
+    /// Lê `name` de [`HOME`] para `buf` e devolve o tamanho; `Ok(None)` se não existe. Com erro
+    /// (o cartão falhou, ou não cabe) quem chama não deve gravar por cima.
+    pub fn read(&self, name: &str, buf: &mut [u8]) -> Result<Option<usize>, ReadError> {
+        let volume = self
+            .volumes
+            .open_volume(VolumeIdx(0))
+            .map_err(|_| ReadError)?;
+        let root = volume.open_root_dir().map_err(|_| ReadError)?;
+        let home = match root.open_dir(HOME) {
+            Ok(home) => home,
+            Err(embedded_sdmmc::Error::NotFound) => return Ok(None),
+            Err(_) => return Err(ReadError),
+        };
+        let file = match home.open_file_in_dir(name, Mode::ReadOnly) {
+            Ok(file) => file,
+            Err(embedded_sdmmc::Error::NotFound) => return Ok(None),
+            Err(_) => return Err(ReadError),
+        };
+        let size = file.length() as usize;
+        let buf = buf.get_mut(..size).ok_or(ReadError)?;
+        let mut got = 0;
+        while got < size {
+            match file.read(&mut buf[got..]) {
+                Ok(0) | Err(_) => return Err(ReadError),
+                Ok(n) => got += n,
+            }
+        }
+        Ok(Some(size))
+    }
+
+    /// Grava `data` em `name` dentro de [`HOME`]. Com `in_place` escreve por cima, sem zerar o
+    /// arquivo antes (um save tem tamanho fixo, e desligar no meio não o deixa vazio).
+    pub fn write(&self, name: &str, data: &[u8], in_place: bool) -> bool {
+        let done = || -> Option<()> {
+            let volume = self.volumes.open_volume(VolumeIdx(0)).ok()?;
+            let root = volume.open_root_dir().ok()?;
+            if root.open_dir(HOME).is_err() {
+                root.make_dir_in_dir(HOME).ok()?;
+            }
+            let home = root.open_dir(HOME).ok()?;
+            let mode = if in_place {
+                Mode::ReadWriteCreateOrAppend
+            } else {
+                Mode::ReadWriteCreateOrTruncate
+            };
+            let file = home.open_file_in_dir(name, mode).ok()?;
+            file.seek_from_start(0).ok()?;
+            file.write(data).ok()?;
+            file.close().ok()
+        };
+        done().is_some()
+    }
+}
+
 /// Acrescenta a `games`, a partir da posição `n`, os jogos de NES de uma pasta.
 fn scan<B: BlockDevice>(
     dir: &Directory<'_, B, Clock, 4, 4, 1>,

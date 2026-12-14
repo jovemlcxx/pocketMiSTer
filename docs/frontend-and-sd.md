@@ -10,8 +10,10 @@ O que já está na placa em 14/12/2026:
 - o frontend: sistemas, lista em ordem alfabética, favoritos, recentes, ajustes e o menu dentro do jogo (ADR-016);
 - os ajustes de cores, fundo, idioma, monitor e overclock (ADR-022).
 
-Falta gravar qualquer coisa no cartão: ajustes, favoritos, recentes e saves se perdem ao desligar. Faltam também as
-subpastas e o índice em cache.
+Na pasta `PMISTER` do cartão ficam `CONFIG.INI` (ajustes, favoritos e recentes, um por linha, `chave = valor`) e um
+arquivo `.SAV` de 8 KB por jogo com bateria, com o nome tirado da soma da ROM. O save é gravado ao abrir o menu do jogo
+e, enquanto se joga, quando a RAM do cartucho muda e fica um segundo parada. O overclock não é gravado: a placa sempre
+liga em 252 MHz. Faltam os saves por EEPROM (Bandai), as subpastas e o índice em cache.
 
 ## 1. Árvore do cartão SD
 
@@ -120,36 +122,27 @@ frontend mostra como estão.
 
 ### 2.5 Ajustes
 
-Hoje os ajustes ficam só na memória. Trocar o overclock reinicia a placa, e os outros ajustes passam pelo reinício, mas
-tudo se perde ao desligar.
-
-O plano é gravar em `pocketmister/config.ini`, texto simples, uma chave por linha, para dar para editar no PC:
+Os ajustes são gravados em `PMISTER/CONFIG.INI` a cada mudança, junto com os favoritos e os recentes. Dá para editar no
+PC; o que o firmware não entende ele ignora.
 
 ```ini
-[interface]
-language = pt-br               ; pt-br ou en (só esses dois)
-colors = mister                ; mister, light, famicom, super, gameboy, amber, phosphor, ocean, mono
-background = landscape.fnd     ; um arquivo de pocketmister/backgrounds/
-
-[video]
-mode = 640x480                 ; só este está ligado na placa (ADR-023)
-monitor = 21:9                 ; 4:3, 16:9, 21:9: estreita a imagem para o monitor que estica o sinal
-pixel_perfect = no             ; cada ponto do jogo em 2x2; só com o monitor em 4:3
-shader = scanlines             ; none, scanlines (ossc e pvm ainda não existem)
-
-[audio]
-volume = 80
-
-[controls]
-turbo = no
-menu_combo = select+start
-
-[system]
-clock_mhz = 252                ; 252 ou 336 (overclock)
+language = pt-br        ; pt-br ou en
+colors = MiSTer         ; o nome em inglês do esquema, como aparece no menu
+background = Landscape
+monitor = 21:9          ; 4:3, 16:9 ou 21:9
+pixel_perfect = no
+edges = 8               ; 8, 16 ou 0 pontos cortados de cada lado
+shader = OSSC TV        ; vazio = nenhum
+strength = 100%         ; 33%, 66% ou 100%, só nas máscaras
+favorite = Kirby's Adventure (USA).nes
+recent = Kirby's Adventure (USA).nes
 ```
 
-O relógio precisa de um cuidado: se ele for lido do cartão antes de ligar o vídeo e a placa não aguentar, ela trava a
-cada boot. Por isso o firmware só pode ligar direto em 336 se a última vez nele terminou bem.
+Não escreva comentários nas linhas do arquivo de verdade: o valor vai até o fim da linha. O nome em `favorite` e
+`recent` é o mesmo que a lista do firmware guarda.
+
+O relógio do sistema fica fora de propósito: se ele fosse lido do cartão antes de ligar o vídeo e a placa não
+aguentasse, ela travaria a cada boot.
 
 ## 3. Frontend
 

@@ -3,14 +3,16 @@
 //! botões seguros a cada quadro e desenha o que `draw` mandar. A placa e os testes do PC rodam o
 //! mesmo código.
 //!
-//! shortcut: favoritos, recentes e ajustes ficam só na memória (somem ao desligar); gravar no
-//! cartão (`favorites.txt`, `recent.txt`, `config.ini`) vem com a escrita no SD.
+//! O que vai para o cartão sai de [`Menu::save`] e volta por [`Menu::load`].
 
 use crate::background::Style;
 use crate::canvas::Canvas;
 use crate::catalog::{Item, Kind, ListPos, System};
 use crate::lang::{Language, Texts};
 use crate::screens::{self, Folder, Home};
+use core::fmt::{self, Write};
+
+use crate::shader::{SHADERS, STRENGTHS};
 use crate::theme::{self, SCHEMES};
 use crate::video::Monitor;
 
@@ -40,8 +42,10 @@ const RECENT: usize = 10;
 const PAGE: usize = 11;
 /// os sistemas, depois Favoritos, Recentes e Ajustes
 const HOME_ITEMS: usize = System::ALL.len() + 3;
-/// cores, fundo, idioma, monitor, pixel perfeito, bordas, shader e overclock
-const SETTINGS_ITEMS: usize = 8;
+/// cores, fundo, idioma, monitor, pixel perfeito, bordas, shader, intensidade e overclock
+const SETTINGS_ITEMS: usize = 9;
+/// pontos do NES cortados de cada lado: o padrão, mais (o Kirby suja até o 16º) e nada
+pub const CROPS: [usize; 3] = [8, 16, 0];
 
 /// o relógio do overclock, como aparece nos ajustes (`MODES` no `clock.rs` da placa)
 pub const OVERCLOCK: &str = "336 MHz";
@@ -115,9 +119,12 @@ pub struct Menu {
     pub pixel_perfect: bool,
     /// mostra os 8 pontos de cada lado da imagem, que a TV de tubo escondia e onde muitos jogos
     /// deixam sujeira da rolagem
-    pub show_edges: bool,
-    /// o shader de scanlines: uma linha preta a cada duas
-    pub scanlines: bool,
+    /// quanto sai de cada lado do jogo, índice de [`CROPS`]
+    pub crop: usize,
+    /// o número do shader em `shader::SHADERS`; 0 = nenhum
+    pub shader: usize,
+    /// a força da máscara do shader, índice de `shader::STRENGTHS`
+    pub strength: usize,
     screen: Screen,
     /// para onde o B volta dos ajustes
     back: Screen,
@@ -129,6 +136,8 @@ pub struct Menu {
     recent: [u16; RECENT],
     recent_len: usize,
     keys: Keys,
+    /// algo que vai para o cartão mudou (ver [`Menu::take_dirty`])
+    dirty: bool,
 }
 
 impl Default for Menu {
@@ -140,8 +149,10 @@ impl Default for Menu {
             monitor: Monitor::Standard,
             overclock: false,
             pixel_perfect: false,
-            show_edges: false,
-            scanlines: false,
+            crop: 0,
+            dirty: false,
+            shader: 0,
+            strength: STRENGTHS.len() - 1,
             screen: Screen::Home,
             back: Screen::Home,
             home: 0,
@@ -262,6 +273,7 @@ impl Menu {
                 } else if let Some(g) = game {
                     if p & Y != 0 {
                         self.favorite[g] = !self.favorite[g];
+                        self.dirty = true;
                     }
                     if p & (A | START) != 0 {
                         return Some(g);
@@ -291,6 +303,7 @@ impl Menu {
     /// Troca o valor do ajuste marcado pelo seguinte (`dir` = 1) ou pelo anterior (-1).
     fn change(&mut self, dir: isize) {
         let next = |i: usize, n: usize| (i as isize + dir).rem_euclid(n as isize) as usize;
+        self.dirty = true;
         match self.setting {
             0 => self.scheme = next(self.scheme, SCHEMES.len()),
             1 => {
@@ -314,8 +327,9 @@ impl Menu {
                 self.monitor = Monitor::ALL[next(k, Monitor::ALL.len())];
             }
             4 => self.pixel_perfect = !self.pixel_perfect,
-            5 => self.show_edges = !self.show_edges,
-            6 => self.scanlines = !self.scanlines,
+            5 => self.crop = next(self.crop, CROPS.len()),
+            6 => self.shader = next(self.shader, SHADERS.len()),
+            7 => self.strength = next(self.strength, STRENGTHS.len()),
             _ => self.overclock = !self.overclock,
         }
     }
@@ -330,11 +344,31 @@ impl Menu {
     }
 
     fn shader_name(&self, tx: &Texts) -> &'static str {
-        if self.scanlines {
-            tx.scanlines
-        } else {
-            tx.no_shader
+        match SHADERS[self.shader].0 {
+            "" => tx.no_shader,
+            name => name,
         }
+    }
+
+    /// só as máscaras têm força; as linhas pretas são sempre pretas
+    fn strength_name(&self) -> &'static str {
+        if SHADERS[self.shader].1.is_empty() {
+            "-"
+        } else {
+            STRENGTHS[self.strength]
+        }
+    }
+
+    /// A intensidade seguinte, para o menu do jogo.
+    pub fn next_strength(&mut self) {
+        self.strength = (self.strength + 1) % STRENGTHS.len();
+        self.dirty = true;
+    }
+
+    /// O shader seguinte, para o menu do jogo.
+    pub fn next_shader(&mut self) {
+        self.shader = (self.shader + 1) % SHADERS.len();
+        self.dirty = true;
     }
 
     /// Os ajustes num número, para eles passarem por um reinício da placa. O overclock fica de
@@ -344,12 +378,12 @@ impl Menu {
         let monitor = Monitor::ALL.iter().position(|&m| m == self.monitor);
         u32::from_le_bytes([
             self.scheme as u8,
-            style.unwrap_or(0) as u8,
+            style.unwrap_or(0) as u8 | ((STRENGTHS.len() - 1 - self.strength) as u8) << 4,
             monitor.unwrap_or(0) as u8,
             u8::from(self.lang == Language::En)
                 | u8::from(self.pixel_perfect) << 1
-                | u8::from(self.scanlines) << 2
-                | u8::from(self.show_edges) << 3,
+                | [0, 1, 2][self.crop] << 2
+                | (self.shader as u8) << 4,
         ])
     }
 
@@ -357,10 +391,11 @@ impl Menu {
     pub fn unpack(&mut self, packed: u32) {
         let [scheme, style, monitor, flags] = packed.to_le_bytes().map(usize::from);
         self.pixel_perfect = flags & 2 != 0;
-        self.scanlines = flags & 4 != 0;
-        self.show_edges = flags & 8 != 0;
+        self.shader = (flags >> 4).min(SHADERS.len() - 1);
+        self.crop = (flags >> 2 & 3).min(CROPS.len() - 1);
         self.scheme = scheme % SCHEMES.len();
-        self.style = Style::ALL[style % Style::ALL.len()];
+        self.style = Style::ALL[(style & 15) % Style::ALL.len()];
+        self.strength = (STRENGTHS.len() - 1).saturating_sub(style >> 4);
         self.monitor = Monitor::ALL[monitor % Monitor::ALL.len()];
         self.lang = if flags & 1 != 0 {
             Language::En
@@ -421,8 +456,9 @@ impl Menu {
                     (tx.lang, tx.lang_name),
                     (tx.monitor, self.monitor.name()),
                     (tx.pixel_perfect, self.pixel_perfect_name(tx)),
-                    (tx.edges, if self.show_edges { tx.full } else { tx.cropped }),
+                    (tx.edges, [tx.cropped, tx.cropped_more, tx.full][self.crop]),
                     (tx.shader, self.shader_name(tx)),
+                    (tx.strength, self.strength_name()),
                     (
                         tx.overclock,
                         if self.overclock { OVERCLOCK } else { tx.off },
@@ -443,6 +479,7 @@ impl Menu {
 
     /// O jogo `game` (posição em `games`) abriu: vai para o começo dos recentes.
     pub fn played(&mut self, game: usize) {
+        self.dirty = true;
         let g = game as u16;
         let n = self.recent_len;
         let k = self.recent[..n]
@@ -454,6 +491,99 @@ impl Menu {
         if k == n {
             self.recent_len = (n + 1).min(RECENT);
         }
+    }
+
+    /// `true` uma vez depois de cada mudança de ajuste, favorito ou recente.
+    pub fn take_dirty(&mut self) -> bool {
+        core::mem::take(&mut self.dirty)
+    }
+
+    /// Os ajustes (menos o overclock), os favoritos e os recentes em texto, uma chave por linha:
+    /// o arquivo que vai para o cartão.
+    pub fn save(&self, games: &[Item], out: &mut impl Write) -> fmt::Result {
+        let lang = if self.lang == Language::En {
+            "en"
+        } else {
+            "pt-br"
+        };
+        writeln!(out, "language = {lang}")?;
+        writeln!(out, "colors = {}", SCHEMES[self.scheme].name_en)?;
+        writeln!(out, "background = {}", self.style.name().1)?;
+        writeln!(out, "monitor = {}", self.monitor.name())?;
+        let pixel = if self.pixel_perfect { "yes" } else { "no" };
+        writeln!(out, "pixel_perfect = {pixel}")?;
+        writeln!(out, "edges = {}", CROPS[self.crop])?;
+        writeln!(out, "shader = {}", SHADERS[self.shader].0)?;
+        writeln!(out, "strength = {}", STRENGTHS[self.strength])?;
+        for (game, _) in games.iter().zip(&self.favorite).filter(|(_, f)| **f) {
+            writeln!(out, "favorite = {}", game.name)?;
+        }
+        // o mais antigo primeiro: é a ordem em que `load` os põe de volta
+        for &i in self.recent[..self.recent_len].iter().rev() {
+            if let Some(game) = games.get(usize::from(i)) {
+                writeln!(out, "recent = {}", game.name)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Põe de volta o que [`Menu::save`] escreveu. Chave ou valor que não conhece fica como está.
+    pub fn load(&mut self, text: &str, games: &[Item]) {
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let value = value.trim();
+            let is = |name: &str| name.eq_ignore_ascii_case(value);
+            let game = || games.iter().take(MAX_GAMES).position(|g| g.name == value);
+            match key.trim() {
+                "language" if is("en") => self.lang = Language::En,
+                "language" if is("pt-br") => self.lang = Language::PtBr,
+                "colors" => {
+                    if let Some(i) = SCHEMES.iter().position(|s| is(s.name_en)) {
+                        self.scheme = i;
+                    }
+                }
+                "background" => {
+                    if let Some(&s) = Style::ALL.iter().find(|s| is(s.name().1)) {
+                        self.style = s;
+                    }
+                }
+                "monitor" => {
+                    if let Some(&m) = Monitor::ALL.iter().find(|m| is(m.name())) {
+                        self.monitor = m;
+                    }
+                }
+                "pixel_perfect" => self.pixel_perfect = is("yes"),
+                "edges" => {
+                    if let Some(i) = CROPS.iter().position(|&c| value.parse() == Ok(c)) {
+                        self.crop = i;
+                    }
+                }
+                "shader" => {
+                    if let Some(i) = SHADERS.iter().position(|s| is(s.0)) {
+                        self.shader = i;
+                    }
+                }
+                "strength" => {
+                    if let Some(i) = STRENGTHS.iter().position(|&s| is(s)) {
+                        self.strength = i;
+                    }
+                }
+                "favorite" => {
+                    if let Some(g) = game() {
+                        self.favorite[g] = true;
+                    }
+                }
+                "recent" => {
+                    if let Some(g) = game() {
+                        self.played(g);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.dirty = false;
     }
 
     /// Os botões seguros agora só contam depois de soltos (voltando de um jogo, por exemplo).
@@ -469,17 +599,20 @@ pub enum GameAction {
     Reset,
     /// liga e desliga as scanlines, sem sair do menu
     Shader,
+    /// troca a força da máscara, sem sair do menu
+    Strength,
     Quit,
 }
 
-const GAME_OPTIONS: [GameAction; 4] = [
+const GAME_OPTIONS: [GameAction; 5] = [
     GameAction::Resume,
     GameAction::Reset,
     GameAction::Shader,
+    GameAction::Strength,
     GameAction::Quit,
 ];
 
-/// Menu dentro do jogo (Select + Start): continuar, reset, shader e voltar à lista. B e Start
+/// Menu dentro do jogo (Select + Start): continuar, reset, shader, intensidade e voltar à lista. B e Start
 /// continuam.
 pub struct GameMenu {
     sel: usize,
@@ -512,9 +645,10 @@ impl GameMenu {
     pub fn draw(&self, t: &mut Canvas, fb: &[[u8; 256]; 240], game: &str, menu: &Menu) {
         let tx = menu.lang.texts();
         theme::apply(&mut t.palette, &SCHEMES[menu.scheme % SCHEMES.len()]);
-        t.nes_image(fb, !menu.show_edges);
+        t.nes_image(fb, CROPS[menu.crop]);
         let options = GAME_OPTIONS.map(|a| match a {
             GameAction::Shader => (label(a, tx), menu.shader_name(tx)),
+            GameAction::Strength => (label(a, tx), menu.strength_name()),
             _ => (label(a, tx), ""),
         });
         screens::game_menu(t, game, &options, self.sel, tx);
@@ -526,6 +660,7 @@ fn label(a: GameAction, tx: &Texts) -> &'static str {
         GameAction::Resume => tx.resume,
         GameAction::Reset => tx.reset,
         GameAction::Shader => tx.shader,
+        GameAction::Strength => tx.strength,
         GameAction::Quit => tx.quit_to_menu,
     }
 }
@@ -655,6 +790,44 @@ mod tests {
         assert_eq!(m.monitor, Monitor::Ultrawide);
     }
 
+    /// ajustes, favoritos e recentes vão para o texto do cartão e voltam
+    #[test]
+    fn settings_favorites_and_recents_round_trip_as_text() {
+        extern crate std;
+        use std::string::String;
+        let games = NAMES.map(game);
+        let mut m = Menu {
+            lang: Language::En,
+            scheme: 2,
+            style: Style::Plain,
+            monitor: Monitor::Wide,
+            pixel_perfect: true,
+            crop: 1,
+            shader: 3,
+            strength: 0,
+            ..Menu::default()
+        };
+        m.favorite[4] = true;
+        m.played(5);
+        m.played(2);
+        assert!(m.take_dirty() && !m.take_dirty());
+        let mut text = String::new();
+        m.save(&games, &mut text).unwrap();
+        let mut back = Menu::default();
+        back.load(&text, &games);
+        let mut again = String::new();
+        back.save(&games, &mut again).unwrap();
+        assert_eq!(again, text);
+        assert_eq!(back.pack(), m.pack());
+        assert!(back.favorite[4] && back.recent[..back.recent_len] == [2, 5]);
+        // lixo no arquivo não muda nada nem derruba
+        back.load(
+            "colors = nada\n???\nrecent = nao existe\nedges = 999",
+            &games,
+        );
+        assert_eq!(back.pack(), m.pack());
+    }
+
     /// o overclock liga e desliga, e os outros ajustes passam por um reinício
     #[test]
     fn overclock_and_settings_survive_a_restart() {
@@ -664,8 +837,8 @@ mod tests {
         assert!(m.overclock);
         tap(&mut m, &games, &[LEFT]);
         assert!(!m.overclock);
-        // os outros sete: cada um num valor que não é o primeiro
-        for _ in 0..7 {
+        // os outros oito: cada um num valor que não é o primeiro
+        for _ in 0..8 {
             tap(&mut m, &games, &[UP, LEFT]);
         }
         let mut after = Menu::default();
@@ -674,7 +847,8 @@ mod tests {
         assert_eq!(after.style, Style::Plain);
         assert_eq!(after.lang, Language::En);
         assert_eq!(after.monitor, Monitor::Ultrawide);
-        assert!(after.pixel_perfect && after.scanlines && after.show_edges);
+        assert_eq!(after.strength, 1);
+        assert!(after.pixel_perfect && after.shader != 0 && after.crop != 0);
         // um número qualquer não derruba o menu
         after.unpack(u32::MAX);
         after.draw(&mut Canvas::default(), &games, "");

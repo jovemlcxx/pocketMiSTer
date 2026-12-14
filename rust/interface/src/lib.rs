@@ -11,5 +11,6 @@ pub mod catalog;
 pub mod lang;
 pub mod menu;
 pub mod screens;
+pub mod shader;
 pub mod theme;
 pub mod video;
