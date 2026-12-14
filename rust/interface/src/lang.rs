@@ -155,12 +155,12 @@ pub const PT_BR: Texts = Texts {
     ],
     restart: "reiniciar",
     change: "mudar",
-    reading_card: "lendo o cartao SD...",
-    opening: "abrindo...",
-    too_big: "jogo maior que a PSRAM",
-    card_error: "erro de leitura no cartao",
-    no_psram: "sem PSRAM: so jogos da flash",
-    empty_file: "arquivo vazio: copie de novo",
+    reading_card: "Lendo o cartao SD...",
+    opening: "Abrindo...",
+    too_big: "Jogo maior que a PSRAM",
+    card_error: "Erro de leitura no cartao",
+    no_psram: "Sem PSRAM: so jogos da flash",
+    empty_file: "Arquivo vazio: copie de novo",
 };
 
 pub const EN: Texts = Texts {
@@ -215,12 +215,12 @@ pub const EN: Texts = Texts {
     ],
     restart: "restart",
     change: "change",
-    reading_card: "reading the SD card...",
-    opening: "opening...",
-    too_big: "game larger than the PSRAM",
+    reading_card: "Reading the SD card...",
+    opening: "Opening...",
+    too_big: "Game larger than the PSRAM",
     card_error: "SD card read error",
-    no_psram: "no PSRAM: flash games only",
-    empty_file: "empty file: copy it again",
+    no_psram: "No PSRAM: flash games only",
+    empty_file: "Empty file: copy it again",
 };
 
 #[cfg(test)]
