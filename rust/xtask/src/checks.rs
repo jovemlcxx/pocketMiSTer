@@ -216,7 +216,14 @@ fn hashes<const R: bool>(rom: &[u8], frames: u32) -> Result<Vec<[u32; 4]>, Strin
 /// Teste de identidade: o console rápido tem que produzir, quadro a quadro, a mesma imagem, a mesma
 /// RAM, o mesmo som e os mesmos ciclos que a referência ponto a ponto, sem atalhos. Os dois saem
 /// do código atual a cada execução, então não há referência gravada para ficar velha.
-pub fn identity(_args: &[String]) -> Result<bool, String> {
+/// `cargo xtask identity [quadros]`, 1500 se não disser.
+pub fn identity(args: &[String]) -> Result<bool, String> {
+    let frames: u32 = match args.first() {
+        Some(n) => n
+            .parse()
+            .map_err(|_| "uso: cargo xtask identity [quadros]")?,
+        None => 1500,
+    };
     let r = roms::repo();
     let mut list = roms::games();
     list.push(r.join("referencias/nes-test-roms/mmc3_test_2/rom_singles/4-scanline_timing.nes"));
@@ -231,7 +238,10 @@ pub fn identity(_args: &[String]) -> Result<bool, String> {
             .map(|p| {
                 s.spawn(move || {
                     let rom = read_file(p)?;
-                    let (a, b) = (hashes::<false>(&rom, 1500)?, hashes::<true>(&rom, 1500)?);
+                    let (a, b) = (
+                        hashes::<false>(&rom, frames)?,
+                        hashes::<true>(&rom, frames)?,
+                    );
                     Ok(if a == b && !a.is_empty() {
                         None
                     } else {

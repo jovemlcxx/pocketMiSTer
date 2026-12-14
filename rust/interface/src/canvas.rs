@@ -6,6 +6,9 @@ use font8x8::legacy::BASIC_LEGACY;
 
 pub const WIDTH: usize = 320;
 pub const HEIGHT: usize = 240;
+/// Quantos pontos do NES cabem na largura de uma TV 4:3: 256 de imagem e o resto de borda. Cada
+/// ponto sai com 8/7 da altura dele de largura, como na TV e no MiSTer.
+pub const NES_VIEW: usize = 280;
 /// colunas de texto na fonte 8x8
 pub const COLS: usize = WIDTH / 8;
 
@@ -46,27 +49,22 @@ fn glyph(c: char) -> &'static [u8; 8] {
     &BASIC_LEGACY[base as usize]
 }
 
-/// Decide o recorte de overscan da imagem do NES, como a TV de tubo fazia: quando o jogo apaga a
-/// coluna esquerda (os 8 pixels de cada linha numa cor só) por 30 quadros seguidos, a imagem perde
-/// 8 pixels de cada lado (fica centrada). A decisão fica até o jogo fechar, para não piscar.
+/// Decide o recorte de overscan da imagem do NES, como a TV de tubo fazia: enquanto o jogo esconde
+/// a coluna da esquerda (os 8 primeiros pixels de cada linha), a imagem perde 8 pixels de cada
+/// lado, e continua centrada.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Overscan {
     pub crop: bool,
-    streak: u8,
 }
 
 impl Overscan {
-    pub fn update(&mut self, fb: &[[u8; 256]; 240]) {
-        if self.crop {
-            return;
+    /// `mask` é o PPUMASK ($2001) no fim do quadro. A imagem também conta: o jogo pode esconder a
+    /// coluna só em parte da tela, e nada do que ele desenha nela pode sumir.
+    pub fn update(&mut self, fb: &[[u8; 256]; 240], mask: u8) {
+        // com a tela desligada (troca de cena) fica como estava
+        if mask & 0x18 != 0 {
+            self.crop = mask & 0x06 == 0 && fb.iter().all(|l| l[..8] == [l[0]; 8]);
         }
-        let blank = fb.iter().all(|l| l[1..8].iter().all(|&c| c == l[0]));
-        self.streak = if blank {
-            self.streak.saturating_add(1)
-        } else {
-            0
-        };
-        self.crop = self.streak >= 30;
     }
 }
 
@@ -268,18 +266,17 @@ impl Canvas {
         }
     }
 
-    /// A imagem do NES (256x240, índices 0-63) no meio da tela, preto em volta. Com `recortar`
-    /// (ver [`Overscan`]) somem os 8 pixels de cada lado.
+    /// A imagem do NES (256x240, índices 0-63) no meio da tela, na proporção da TV ([`NES_VIEW`])
+    /// e preto em volta. Com `crop` (ver [`Overscan`]) somem os 8 pixels de cada lado.
     pub fn nes_image(&mut self, fb: &[[u8; 256]; 240], crop: bool) {
         let cut = if crop { 8 } else { 0 };
-        let x0 = (WIDTH - 256) / 2;
         for (l, src) in self.px.iter_mut().zip(fb.iter()) {
-            l.fill(theme::BLACK);
-            for (d, &s) in l[x0 + cut..x0 + 256 - cut]
-                .iter_mut()
-                .zip(&src[cut..256 - cut])
-            {
-                *d = s & 0x3F;
+            for (x, d) in l.iter_mut().enumerate() {
+                let column = (x * NES_VIEW / WIDTH).checked_sub((NES_VIEW - 256) / 2);
+                *d = match column {
+                    Some(c) if (cut..256 - cut).contains(&c) => src[c] & 0x3F,
+                    _ => theme::BLACK,
+                };
             }
         }
     }
@@ -290,22 +287,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn overscan_only_with_blank_column() {
+    fn overscan_only_while_the_game_hides_the_column() {
         let mut fb = [[0x21u8; 256]; 240];
         let mut o = Overscan::default();
-        for _ in 0..29 {
-            o.update(&fb);
-        }
+        // fundo e sprites ligados e a coluna à mostra: nada some, mesmo com ela lisa
+        o.update(&fb, 0x1E);
         assert!(!o.crop);
-        o.update(&fb);
+        o.update(&fb, 0x18);
         assert!(o.crop);
-        // jogo que desenha na coluna esquerda (o HUD do Castlevania III) não é recortado
-        fb[100][3] = 0x0F;
-        let mut o = Overscan::default();
-        for _ in 0..100 {
-            o.update(&fb);
-        }
+        // a tela preta entre duas cenas não muda nada
+        o.update(&fb, 0x00);
+        assert!(o.crop);
+        // a coluna volta na mesma hora: com ela começa o placar do Castlevania
+        o.update(&fb, 0x1E);
         assert!(!o.crop);
+        // escondida só em parte da tela: o que está nela continua à mostra
+        fb[100][3] = 0x0F;
+        o.update(&fb, 0x18);
+        assert!(!o.crop);
+    }
+
+    #[test]
+    fn nes_image_has_the_tv_shape() {
+        let fb = [core::array::from_fn(|x| (x / 4) as u8); 240];
+        let mut t = Canvas::default();
+        t.nes_image(&fb, false);
+        let line = &t.px[0];
+        // 256 pontos de 8/7 numa tela 4:3 de 240 linhas: 292,6 colunas, no meio
+        let (first, last) = (14, 306);
+        assert_eq!(line[first..=last].len(), 293);
+        assert_eq!((line[first], line[last]), (0, 63));
+        assert!(line[..first].iter().all(|&c| c == theme::BLACK));
+        assert!(line[last + 1..].iter().all(|&c| c == theme::BLACK));
+        // todas as cores, em ordem
+        assert!(line[first..=last].windows(2).all(|w| w[1] - w[0] <= 1));
     }
 
     #[test]

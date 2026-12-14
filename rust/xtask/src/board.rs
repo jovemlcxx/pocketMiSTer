@@ -17,13 +17,14 @@ use std::time::{Duration, Instant};
 const USB_ID: (u16, u16) = (0x16C0, 0x27DD);
 /// tempo de um quadro de tela, em microssegundos
 const FRAME_US: u32 = 16_667;
-/// a placa sem dizer nada por este tempo travou (um jogo pesado leva uns 30 s)
+/// a placa sem dizer nada por este tempo, para cada minuto de jogo, travou (30 segundos de um
+/// jogo pesado levam uns 30 s)
 const SILENCE: Duration = Duration::from_secs(90);
 
-/// O jogo no PC: a soma da imagem de todos os quadros do roteiro (`None` se o núcleo não abre).
-fn on_pc(rom: &[u8]) -> Option<u32> {
+/// O jogo no PC: a soma da imagem de `frames` quadros (`None` se o núcleo não abre).
+fn on_pc(rom: &[u8], frames: u32) -> Option<u32> {
     let mut nes = Box::new(Nes::<false>::new(rom).ok()?);
-    Some((0..trial::FRAMES).fold(trial::DIGEST, |h, f| {
+    Some((0..frames).fold(trial::DIGEST, |h, f| {
         nes.bus.pad = [trial::buttons(f), 0];
         nes.run_frame();
         trial::digest_frame(h, &nes.bus.ppu.fb)
@@ -31,7 +32,7 @@ fn on_pc(rom: &[u8]) -> Option<u32> {
 }
 
 /// A soma da imagem de cada jogo de `roms/` que a placa jogou, pela soma do arquivo.
-fn expected(played: &HashSet<u32>) -> HashMap<u32, Option<u32>> {
+fn expected(played: &HashSet<u32>, frames: u32) -> HashMap<u32, Option<u32>> {
     let games = roms::games();
     let (next, out) = (AtomicUsize::new(0), Mutex::new(HashMap::new()));
     let threads = std::thread::available_parallelism().map_or(4, usize::from);
@@ -44,7 +45,7 @@ fn expected(played: &HashSet<u32>) -> HashMap<u32, Option<u32>> {
                     if !played.contains(&id) {
                         continue;
                     }
-                    let image = on_pc(&rom);
+                    let image = on_pc(&rom, frames);
                     if let Ok(mut out) = out.lock() {
                         out.insert(id, image);
                     }
@@ -205,8 +206,9 @@ fn restart_in(asked: Option<&str>, step: u8, millivolts: u16) -> Result<(), Stri
     Ok(())
 }
 
-/// `cargo xtask board [--port COM5] [--clock 3 [--millivolts 1250]] [--games 3,17-20]`: sem
-/// `--games`, a coleção inteira; com `--clock`, num outro degrau de relógio.
+/// `cargo xtask board [--port COM5] [--clock 1 [--millivolts 1250]] [--games 3,17-20]
+/// [--minutes 2]`: sem `--games`, a coleção inteira; com `--clock`, num outro degrau de relógio;
+/// com `--minutes`, cada jogo segue por tantos minutos depois do roteiro, com botões sorteados.
 pub fn board(args: &[String]) -> Result<bool, String> {
     let option = |name: &str| {
         let at = args.iter().position(|a| a == name)?;
@@ -222,6 +224,10 @@ pub fn board(args: &[String]) -> Result<bool, String> {
             })
             .transpose()
     };
+    let minutes = number("--minutes")?.unwrap_or(0);
+    if minutes > 15 {
+        return Err("--minutes vai de 0 a 15".into());
+    }
     if let Some(step) = number("--clock")? {
         let millivolts = number("--millivolts")?.unwrap_or(0);
         restart_in(option("--port"), step as u8, millivolts)?;
@@ -239,11 +245,12 @@ pub fn board(args: &[String]) -> Result<bool, String> {
             seven(start, 7),
             seven(end, 0),
             seven(end, 7),
+            minutes as u8,
         ];
         lines.port.write_all(&packet).map_err(|e| e.to_string())?;
         let mut current = String::from("(antes do primeiro jogo)");
         loop {
-            let Some(line) = lines.next(SILENCE) else {
+            let Some(line) = lines.next(SILENCE * (1 + u32::from(minutes))) else {
                 return Err(format!("a placa parou de responder em: {current}"));
             };
             println!("{line}");
@@ -261,7 +268,8 @@ pub fn board(args: &[String]) -> Result<bool, String> {
     }
 
     eprintln!("jogando os mesmos jogos no PC...");
-    let pc = expected(&rows.iter().map(|r| r.rom).collect());
+    let frames = trial::FRAMES + u32::from(minutes) * trial::MINUTE;
+    let pc = expected(&rows.iter().map(|r| r.rom).collect(), frames);
     // `None`: o arquivo do cartão não está em `roms/`
     let same = |r: &Row| pc.get(&r.rom).map(|image| *image == Some(r.image));
     rows.sort_by_key(|r| std::cmp::Reverse(r.worst));

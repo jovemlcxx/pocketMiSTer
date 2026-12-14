@@ -10,7 +10,7 @@ description = "Firmware do pocketMiSTer para a Waveshare RP2350-PiZero: núcleo 
 nes-core = { path = "../nes-core" }
 rp235x-hal = { version = "0.3", features = ["binary-info", "critical-section-impl", "rt"] }
 cortex-m = "0.7"
-cortex-m-rt = "0.7"
+cortex-m-rt = { version = "0.7.5", features = ["set-msplim"] }
 embedded-hal = "1"
 interface = { path = "../interface" }
 usb-core = { path = "../usb-core" }

@@ -15,14 +15,14 @@ use nes_core::{Nes, trial};
 /// tempo de um quadro de tela (60 Hz), em microssegundos
 const FRAME_US: u32 = 16_667;
 
-/// Joga os jogos de `games` com número em `range`. `quit` lê os controles, como o laço do jogo, e
-/// diz se pediram para parar.
+/// Joga `frames` quadros de cada jogo de `games` com número em `range`. `quit` lê os controles,
+/// como o laço do jogo, e diz se pediram para parar.
 pub fn run<D: DelayNs + Copy>(
     nes: &mut Nes<'static>,
     card: &sd::Card<D>,
     psram_len: usize,
     games: &[sd::Game],
-    range: Range<usize>,
+    (range, frames): (Range<usize>, u32),
     mut quit: impl FnMut(&mut crate::Delay) -> bool,
     timer: &mut crate::Delay,
 ) {
@@ -64,14 +64,14 @@ pub fn run<D: DelayNs + Copy>(
         let (mut sum, mut worst, mut worst_at, mut over) = (0u64, 0u32, 0u32, 0u32);
         let (mut misses, mut image) = (0u64, trial::DIGEST);
         let late = video::late();
-        for f in 0..trial::FRAMES {
+        for f in 0..frames {
             let start = timer.get_counter();
             xip_clear();
             let stop = quit(timer);
             nes.bus.pad = [trial::buttons(f), 0];
             nes.run_frame();
             let _ = nes.take_samples(&mut []);
-            overscan.update(&nes.bus.ppu.fb);
+            overscan.update(&nes.bus.ppu.fb, nes.bus.ppu.mask);
             video::copy_nes(&nes.bus.ppu.fb, overscan.crop);
             let us = (timer.get_counter() - start).to_micros() as u32;
             misses += u64::from(xip_misses().1);
@@ -95,11 +95,11 @@ pub fn run<D: DelayNs + Copy>(
             n,
             id,
             load_ms,
-            sum / u64::from(trial::FRAMES),
+            sum / u64::from(frames),
             worst,
             worst_at,
             over,
-            misses / u64::from(trial::FRAMES),
+            misses / u64::from(frames),
             video::late() - late,
             clock::warming(),
             image,

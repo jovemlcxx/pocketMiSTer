@@ -3,9 +3,11 @@
 //!
 //!   nestest [rom log]       CPU instrução por instrução contra o nestest.log
 //!   blargg [pasta]          placar das ROMs de teste do blargg (padrão: ../referencias/nes-test-roms)
-//!   identity                PPU rápida contra a referência, quadro a quadro (imagem, RAM, ciclos)
-//!   mesen Mesen.exe roms    nes-core contra o Mesen2, linha a linha da imagem em cada quadro
+//!   identity [quadros]      console rápido contra a referência, quadro a quadro (imagem, RAM, som, ciclos)
+//!   mesen Mesen.exe [roms]  nes-core contra o Mesen2, linha a linha da imagem em cada quadro
 //!   board                   autoteste da placa: todo jogo do cartão, com o tempo e a imagem conferidos
+//!                           (--games 3,17-20 escolhe os jogos; --clock 1 roda no overclock;
+//!                           --minutes 2 joga cada um por mais 2 minutos, com botões sorteados)
 //!   signal [saida.png]      o sinal de vídeo nos pinos da placa, conferido e gravado como imagem
 //!   clip rom saida INICIO   vídeo de 60 quadros 4:3 (precisa do ffmpeg)
 //!   schematic [pasta]       os dois SVGs do manual (hardware/)
