@@ -298,14 +298,14 @@ fn main() -> ! {
     let pins = hal::gpio::Pins::new(p.IO_BANK0, p.PADS_BANK0, sio.gpio_bank0, &mut p.RESETS);
 
     let mut pad1 = pads::Pad {
-        clock: pins.gpio5.into_push_pull_output(),
-        latch: pins.gpio9.into_push_pull_output(),
-        data: pins.gpio6.into_pull_up_input(),
+        clock: pins.gpio11.into_push_pull_output(),
+        latch: pins.gpio10.into_push_pull_output(),
+        data: pins.gpio9.into_pull_up_input(),
     };
     let mut pad2 = pads::Pad {
-        clock: pins.gpio10.into_push_pull_output(),
-        latch: pins.gpio11.into_push_pull_output(),
-        data: pins.gpio12.into_pull_up_input(),
+        clock: pins.gpio15.into_push_pull_output(),
+        latch: pins.gpio12.into_push_pull_output(),
+        data: pins.gpio6.into_pull_up_input(),
     };
 
     // antes do núcleo 1 ligar: a conversa com a PSRAM tira a flash do mapa de memória
