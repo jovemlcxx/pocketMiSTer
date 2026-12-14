@@ -311,6 +311,9 @@ Decisão:
 - A placa sempre liga em 252 MHz. O overclock é pedido em Ajustes, reinicia a placa depois de um aviso e vale até ser
   desligado ou até a placa perder a energia. Se o monitor não aceitar o sinal, tirar da tomada resolve; se a placa
   travar, o watchdog a traz de volta em 252 MHz.
+Mudança de 14/12/2026: o overclock passou a ser gravado no `CONFIG.INI`. A placa continua ligando em 252 MHz; depois
+de ler o cartão ela reinicia sozinha em 336 MHz se o ajuste pedir. Select apertado ao ligar, ou a placa sem o cartão,
+deixa em 252 MHz. Cancelar o aviso de reinício não grava nada.
 Consequências: 252 MHz já bastam para os 215 jogos (ADR-019), e o overclock é folga. Ligar direto em 336 MHz é trocar
 uma linha (`clock::choose`), depois que o monitor e o controle USB forem conferidos nele. A escada vale para esta
 placa: outra pode aguentar menos, e o autoteste (`cargo xtask board --clock 1`) diz.

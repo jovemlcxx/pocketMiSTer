@@ -252,7 +252,7 @@ ele tem 31,7 us entre uma linha de vídeo e a seguinte.
 
 ## Ordem proposta
 
-1. **Conferir o overclock com gente:** monitor e controle USB em 336 MHz. Se os dois passarem, dá para ligar nele direto.
+1. **Conferir o overclock com gente:** monitor e controle USB em 336 MHz. Se os dois passarem, dá para ligar nele direto. (Desde 14/12/2026 o overclock fica gravado no cartão, e a placa volta nele sozinha.)
 2. **Latência, itens 1 e 2:** leitura tardia do controle e USB a 1 ms. Antes, a medição pela serial.
 3. **Som na placa,** com o custo medido do mesmo jeito: os 215 jogos têm que continuar dentro do prazo.
 4. **Tela linha a linha ou quadro adiantado,** o que a medição mostrar que vale mais.
