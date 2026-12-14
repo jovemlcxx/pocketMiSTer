@@ -69,7 +69,9 @@ pub fn run<D: DelayNs + Copy>(
             xip_clear();
             let stop = quit(timer);
             nes.bus.pad = [trial::buttons(f), 0];
-            nes.set_sample_period(59_561, 2 * video::SAMPLES_PER_FRAME);
+            let (cycles, samples) = video::sample_period();
+            nes.set_sample_period(cycles, samples);
+            nes.bus.ppu.queue.shared = video::core1_draws();
             nes.run_frame();
             crate::send_sound(&mut *nes, &mut dc);
             video::copy_nes(&nes.bus.ppu.fb);
