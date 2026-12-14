@@ -71,7 +71,7 @@ e o jogo mediano gasta 5,81 ms. As medidas, e o que ainda falta polir, estão em
 [`docs/performance-and-snes.md`](docs/performance-and-snes.md).
 
 O menu roda na placa: a lista de sistemas, os jogos do cartão em ordem alfabética, favoritos, recentes e os ajustes
-(cores, fundo, idioma, monitor, pixel perfeito, bordas, shader, intensidade e overclock). Dentro do jogo, Select+Start
+(cores, fundo, idioma, monitor, pixel perfeito, shader, intensidade e overclock). Dentro do jogo, Select+Start
 abre o menu do jogo, com continuar, reset, shader e voltar ao menu (o A em shader abre a prévia sobre o jogo, onde se troca também a intensidade). Ajustes, favoritos, recentes e os saves
 dos jogos com bateria ficam na pasta `PMISTER` do cartão. Os shaders são as scanlines e as máscaras do OSSC; a
 intensidade vale só para as máscaras. A placa não tem relógio com bateria, então não guarda data nem hora.

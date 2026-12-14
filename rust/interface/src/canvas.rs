@@ -262,17 +262,11 @@ impl Canvas {
         }
     }
 
-    /// A imagem do NES (256x240, índices 0-63) na tela inteira, que é 4:3. Saem pretos `cut` pixels do NES de cada
-    /// lado, a borda que a TV de tubo escondia.
-    pub fn nes_image(&mut self, fb: &[[u8; 256]; 240], cut: usize) {
+    /// A imagem do NES (256x240, índices 0-63) na tela inteira, que é 4:3.
+    pub fn nes_image(&mut self, fb: &[[u8; 256]; 240]) {
         for (l, src) in self.px.iter_mut().zip(fb.iter()) {
             for (x, d) in l.iter_mut().enumerate() {
-                let c = x * 256 / WIDTH;
-                *d = if (cut..256 - cut).contains(&c) {
-                    src[c] & 0x3F
-                } else {
-                    theme::BLACK
-                };
+                *d = src[x * 256 / WIDTH] & 0x3F;
             }
         }
     }
@@ -286,21 +280,11 @@ mod tests {
     fn nes_image_fills_the_4x3_screen() {
         let fb = [core::array::from_fn(|x| (x / 4) as u8); 240];
         let mut t = Canvas::default();
-        t.nes_image(&fb, 0);
+        t.nes_image(&fb);
         let line = &t.px[0];
         assert_eq!((line[0], line[WIDTH - 1]), (0, 63));
         // todas as cores, em ordem
         assert!(line.windows(2).all(|w| w[1] - w[0] <= 1));
-        // recortada: 8 pontos do NES de cada lado, 10 da tela
-        t.nes_image(&fb, 8);
-        let line = &t.px[0];
-        assert!(
-            line[..10]
-                .iter()
-                .chain(&line[310..])
-                .all(|&c| c == theme::BLACK)
-        );
-        assert_eq!((line[10], line[309]), (2, 61));
     }
 
     #[test]

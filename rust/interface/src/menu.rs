@@ -43,10 +43,8 @@ const RECENT: usize = 10;
 const PAGE: usize = 11;
 /// os sistemas, depois Favoritos, Recentes e Ajustes
 const HOME_ITEMS: usize = System::ALL.len() + 3;
-/// cores, fundo, idioma, monitor, pixel perfeito, bordas, shader, intensidade e overclock
-const SETTINGS_ITEMS: usize = 9;
-/// pontos do NES cortados de cada lado: nada (o padrão), 8 e 16 (o Kirby suja até o 16º)
-pub const CROPS: [usize; 3] = [0, 8, 16];
+/// cores, fundo, idioma, monitor, pixel perfeito, shader, intensidade e overclock
+const SETTINGS_ITEMS: usize = 8;
 
 /// o relógio do overclock, como aparece nos ajustes (`MODES` no `clock.rs` da placa)
 pub const OVERCLOCK: &str = "336 MHz";
@@ -124,8 +122,6 @@ pub struct Menu {
     pub pixel_perfect: bool,
     /// mostra os 8 pontos de cada lado da imagem, que a TV de tubo escondia e onde muitos jogos
     /// deixam sujeira da rolagem
-    /// quanto sai de cada lado do jogo, índice de [`CROPS`]
-    pub crop: usize,
     /// o número do shader em `shader::SHADERS`; 0 = nenhum
     pub shader: usize,
     /// a força da máscara do shader, índice de `shader::STRENGTHS`
@@ -154,7 +150,6 @@ impl Default for Menu {
             monitor: Monitor::Standard,
             overclock: false,
             pixel_perfect: false,
-            crop: 0,
             dirty: false,
             shader: 0,
             strength: STRENGTHS.len() - 1,
@@ -333,9 +328,8 @@ impl Menu {
                 self.monitor = Monitor::ALL[next(k, Monitor::ALL.len())];
             }
             4 => self.pixel_perfect = !self.pixel_perfect,
-            5 => self.crop = next(self.crop, CROPS.len()),
-            6 => self.shader = next(self.shader, SHADERS.len()),
-            7 => self.strength = next(self.strength, STRENGTHS.len()),
+            5 => self.shader = next(self.shader, SHADERS.len()),
+            6 => self.strength = next(self.strength, STRENGTHS.len()),
             _ => self.overclock = !self.overclock,
         }
     }
@@ -388,7 +382,6 @@ impl Menu {
             monitor.unwrap_or(0) as u8,
             u8::from(self.lang == Language::En)
                 | u8::from(self.pixel_perfect) << 1
-                | [0, 1, 2][self.crop] << 2
                 | (self.shader as u8) << 4,
         ])
     }
@@ -398,7 +391,6 @@ impl Menu {
         let [scheme, style, monitor, flags] = packed.to_le_bytes().map(usize::from);
         self.pixel_perfect = flags & 2 != 0;
         self.shader = (flags >> 4).min(SHADERS.len() - 1);
-        self.crop = (flags >> 2 & 3).min(CROPS.len() - 1);
         self.scheme = scheme % SCHEMES.len();
         self.style = Style::ALL[(style & 15) % Style::ALL.len()];
         self.strength = (STRENGTHS.len() - 1).saturating_sub(style >> 4);
@@ -462,7 +454,6 @@ impl Menu {
                     (tx.lang, tx.lang_name),
                     (tx.monitor, self.monitor.name()),
                     (tx.pixel_perfect, self.pixel_perfect_name(tx)),
-                    (tx.edges, [tx.full, tx.cropped, tx.cropped_more][self.crop]),
                     (tx.shader, self.shader_name(tx)),
                     (tx.strength, self.strength_name()),
                     (
@@ -518,7 +509,6 @@ impl Menu {
         writeln!(out, "monitor = {}", self.monitor.name())?;
         let pixel = if self.pixel_perfect { "yes" } else { "no" };
         writeln!(out, "pixel_perfect = {pixel}")?;
-        writeln!(out, "crop = {}", CROPS[self.crop])?;
         writeln!(out, "shader = {}", SHADERS[self.shader].0)?;
         writeln!(out, "strength = {}", STRENGTHS[self.strength])?;
         for (game, _) in games.iter().zip(&self.favorite).filter(|(_, f)| **f) {
@@ -561,11 +551,6 @@ impl Menu {
                     }
                 }
                 "pixel_perfect" => self.pixel_perfect = is("yes"),
-                "crop" => {
-                    if let Some(i) = CROPS.iter().position(|&c| value.parse() == Ok(c)) {
-                        self.crop = i;
-                    }
-                }
                 "shader" => {
                     if let Some(i) = SHADERS.iter().position(|s| is(s.0)) {
                         self.shader = i;
@@ -716,7 +701,7 @@ impl GameMenu {
     pub fn draw(&self, t: &mut Canvas, fb: &[[u8; 256]; 240], game: &str, menu: &Menu) {
         let tx = menu.lang.texts();
         theme::apply(&mut t.palette, &SCHEMES[menu.scheme % SCHEMES.len()]);
-        t.nes_image(fb, CROPS[menu.crop]);
+        t.nes_image(fb);
         let options = GAME_OPTIONS.map(|a| match a {
             GameAction::Shader => (label(a, tx), menu.shader_name(tx)),
             _ => (label(a, tx), ""),
@@ -871,7 +856,6 @@ mod tests {
             style: Style::Plain,
             monitor: Monitor::Wide,
             pixel_perfect: true,
-            crop: 1,
             shader: 3,
             strength: 0,
             ..Menu::default()
@@ -891,7 +875,7 @@ mod tests {
         assert!(back.favorite[4] && back.recent[..back.recent_len] == [2, 5]);
         // lixo no arquivo não muda nada nem derruba
         back.load(
-            "colors = nada\n???\nrecent = nao existe\ncrop = 999",
+            "colors = nada\n???\nrecent = nao existe\nshader = 999",
             &games,
         );
         assert_eq!(back.pack(), m.pack());
@@ -906,8 +890,8 @@ mod tests {
         assert!(m.overclock);
         tap(&mut m, &games, &[LEFT]);
         assert!(!m.overclock);
-        // os outros oito: cada um num valor que não é o primeiro
-        for _ in 0..8 {
+        // os outros sete: cada um num valor que não é o primeiro
+        for _ in 0..7 {
             tap(&mut m, &games, &[UP, LEFT]);
         }
         let mut after = Menu::default();
@@ -917,7 +901,7 @@ mod tests {
         assert_eq!(after.lang, Language::En);
         assert_eq!(after.monitor, Monitor::Ultrawide);
         assert_eq!(after.strength, STRENGTHS.len() - 2);
-        assert!(after.pixel_perfect && after.shader != 0 && after.crop != 0);
+        assert!(after.pixel_perfect && after.shader != 0);
         // um número qualquer não derruba o menu
         after.unpack(u32::MAX);
         after.draw(&mut Canvas::default(), &games, "");
