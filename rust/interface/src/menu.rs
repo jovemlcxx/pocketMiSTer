@@ -353,7 +353,7 @@ impl Menu {
 
     /// só as máscaras têm força; as linhas pretas são sempre pretas
     fn strength_name(&self) -> &'static str {
-        if SHADERS[self.shader].1.is_empty() {
+        if self.shader == 0 {
             "-"
         } else {
             STRENGTHS[self.strength]
