@@ -133,7 +133,7 @@ monitor = 21:9          ; 4:3, 16:9 ou 21:9
 pixel_perfect = no
 crop = 0                ; 0, 8 ou 16 pontos cortados de cada lado
 shader = OSSC TV        ; vazio = nenhum
-strength = 100%         ; 33%, 66% ou 100%, só nas máscaras
+strength = 100%         ; 0% a 100%, de 10 em 10, só nas máscaras
 favorite = Kirby's Adventure (USA).nes
 recent = Kirby's Adventure (USA).nes
 ```
