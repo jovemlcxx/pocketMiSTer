@@ -358,3 +358,5 @@ overclock passou a ser gravado no cartão: a placa liga no normal, lê os ajuste
 ligar pula isso). O código da linha de 960 ainda está lá, sem uso, até o usuário confirmar no monitor.
 Ainda no mesmo dia a linha de 512 pontos saiu: o monitor do usuário ficou sem vídeo com ela. O sinal voltou a ser
 sempre o 640x480 (VIC 1), com o pixel perfeito em 512 pontos dentro dele. A tentativa está no commit b238440.
+A linha de 960 pontos do overclock voltou logo depois: sem ela o pixel perfeito não cabe com o Monitor em 21:9, que é
+o do usuário. Ligar o pixel perfeito onde ele só cabe nessa linha liga o overclock junto.
