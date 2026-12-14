@@ -356,3 +356,5 @@ no overclock o resto da linha de 1066 pontos é apagamento. Medido nos pinos com
 dois relógios, e as linhas de vídeo atrasadas num jogo no overclock foram de 20201 (com 768 pontos) para 0. O
 overclock passou a ser gravado no cartão: a placa liga no normal, lê os ajustes e reinicia nele (Select apertado ao
 ligar pula isso). O código da linha de 960 ainda está lá, sem uso, até o usuário confirmar no monitor.
+Ainda no mesmo dia a linha de 512 pontos saiu: o monitor do usuário ficou sem vídeo com ela. O sinal voltou a ser
+sempre o 640x480 (VIC 1), com o pixel perfeito em 512 pontos dentro dele. A tentativa está no commit b238440.
