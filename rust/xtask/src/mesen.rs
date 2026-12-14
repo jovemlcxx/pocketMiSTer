@@ -84,9 +84,25 @@ fn reference(
 ) -> Result<Vec<Frame>, String> {
     let dir = exe.parent().unwrap_or(Path::new("."));
     let (lua, out) = (dir.join(format!("{k}.lua")), dir.join(format!("{k}.txt")));
-    let press: Vec<String> = trial::SCRIPT
+    let mut holds: Vec<(u8, u32, u32)> = trial::SCRIPT
         .iter()
-        .map(|&(b, from, dur)| format!("{{\"{}\",{from},{}}}", button(b), from + dur))
+        .map(|&(b, from, dur)| (b, from, from + dur))
+        .collect();
+    // depois do roteiro os botões são sorteados: cada trecho em que um deles fica apertado
+    for f in trial::FRAMES..frames {
+        for b in (0..8)
+            .map(|k| 1 << k)
+            .filter(|b| trial::buttons(f) & b != 0)
+        {
+            match holds.iter_mut().rev().find(|h| h.0 == b) {
+                Some(h) if h.2 == f => h.2 += 1,
+                _ => holds.push((b, f, f + 1)),
+            }
+        }
+    }
+    let press: Vec<String> = holds
+        .iter()
+        .map(|&(b, from, to)| format!("{{\"{}\",{from},{to}}}", button(b)))
         .collect();
     let press = press.join(",");
     let run = roms::fnv(format!("{frames}{press}{}{LUA}", settings()).as_bytes());
@@ -109,6 +125,8 @@ fn reference(
     let _ = std::fs::remove_file(&out);
     Command::new(exe)
         .arg("--testRunner")
+        // em segundos; sem isto ele desiste em 100, pouco para uma partida longa
+        .arg("--timeout=900")
         .arg(&lua)
         .arg(rom)
         .current_dir(dir)
@@ -131,10 +149,28 @@ fn reference(
 fn ours(rom: &[u8], frames: u32) -> Result<Vec<Frame>, String> {
     let mut nes =
         Box::new(Nes::<false>::new(rom).map_err(|e| format!("não abre no nes-core ({e:?})"))?);
+    let mut late = false;
     Ok((0..frames)
         .map(|f| {
             nes.bus.pad = [trial::buttons(f), 0];
-            nes.run_frame();
+            if late {
+                nes.bus.pad_shift = nes.bus.pad;
+            }
+            nes.bus.ppu.frame_done = false;
+            let mut fell = None;
+            while !nes.bus.ppu.frame_done {
+                let high = nes.bus.pad_strobe;
+                nes.step();
+                if high && !nes.bus.pad_strobe {
+                    fell = Some(nes.cpu.cycles);
+                }
+            }
+            // O Mesen troca os botões na linha 241, ponto 0, e a escrita que baixa o sinal do
+            // controle só chega a ele um ou dois ciclos depois. Se ela chegou depois da troca, o
+            // jogo lê os botões novos; aqui eles só trocam no fim da instrução.
+            let b = &nes.bus;
+            let swap = (b.ppu.dot as u32 * 4 + b.master.wrapping_sub(b.ppu_master)) / 12;
+            late = fell.is_some_and(|c| nes.cpu.cycles - c <= swap + 2 - (c & 1));
             let ram = [&nes.bus.ram[..0x100], &nes.bus.ram[0x200..]].concat();
             let mut v = vec![roms::fnv(&ram)];
             v.extend(nes.bus.ppu.fb.iter().map(|row| roms::fnv(row)));
@@ -244,7 +280,7 @@ fn compare(a: &[Frame], b: &[Frame]) -> (bool, String) {
     (n > 0 && far.count() == 0, text)
 }
 
-/// `cargo xtask mesen <Mesen.exe> [--frames N] rom...`
+/// `cargo xtask mesen <Mesen.exe> [--frames N] [rom...]` (sem nenhuma, todos os jogos de `roms/`)
 pub fn mesen(args: &[String]) -> Result<bool, String> {
     let mut frames = 1800;
     let mut paths: Vec<PathBuf> = Vec::new();
@@ -259,8 +295,14 @@ pub fn mesen(args: &[String]) -> Result<bool, String> {
             paths.push(a.into());
         }
     }
+    if paths.len() == 1 {
+        paths.extend(roms::games());
+    }
     if paths.len() < 2 {
-        return Err("uso: cargo xtask mesen <Mesen.exe> [--frames N] rom...".into());
+        return Err(
+            "uso: cargo xtask mesen <Mesen.exe> [--frames N] [rom...] (sem rom, os de roms/)"
+                .into(),
+        );
     }
     // caminhos completos: o Mesen roda de dentro da pasta da cópia
     let full = |p: &Path| std::path::absolute(p).map_err(|e| format!("{}: {e}", p.display()));
