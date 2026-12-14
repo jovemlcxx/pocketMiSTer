@@ -13,8 +13,8 @@
 //!   com todos os jogos do cartão (`selftest.rs`, pedido por `cargo xtask board`) e a captura do
 //!   sinal de vídeo (`probe.rs`, pedida por `cargo xtask signal`).
 //!
-//! O relógio e a tensão são os do `clock.rs`. Ainda sem som (o DVI não leva áudio; HDMI com áudio
-//! é passo seguinte). Ver `rust/MAP.md`.
+//! O relógio e a tensão são os do `clock.rs`. O som sai pelo HDMI a 252 MHz; no overclock o sinal
+//! é DVI, sem som (`video.rs`). Ver `rust/MAP.md`.
 //!
 //! A emulação e o vídeo rodam da RAM (seção `.ramtext` do `memory.x`): a flash tem 16 KB de
 //! cache e o laço do console tem mais de 120 KB. Com ele na flash eram até 150 mil faltas de
@@ -125,6 +125,20 @@ fn arm_rescue() {
     // 0 = reinício comum; 2 = BOOTSEL, sem pino de atividade e com as duas interfaces USB ligadas
     let kind = if clock::testing() { 0 } else { 2 };
     let _ = hal::rom_data::reboot(kind, RESCUE_MS, 0, 0);
+}
+
+/// Passa o som do quadro para o vídeo, sem o nível contínuo (a APU sai só com valores positivos):
+/// um passa-altas de um polo, perto de 30 Hz.
+fn send_sound(nes: &mut Nes, dc: &mut (i32, i32)) {
+    let mut samples = [0i16; 768];
+    let n = nes.take_samples(&mut samples);
+    for s in &mut samples[..n] {
+        let x = i32::from(*s);
+        dc.1 = x - dc.0 + dc.1 - dc.1 / 256;
+        dc.0 = x;
+        *s = dc.1.clamp(-32768, 32767) as i16;
+    }
+    video::push_sound(&samples[..n]);
 }
 
 /// O laço principal está vivo: renova o prazo de [`arm_rescue`].
@@ -760,6 +774,8 @@ fn play(
 ) {
     // botões que já estavam seguros (o A que abriu o jogo, o que fechou o menu) só chegam ao
     // jogo depois de soltos
+    // o filtro que tira o nível contínuo do som: a última entrada e a última saída
+    let mut dc = (0, 0);
     let mut held_before = u16::MAX;
     // `busy`: microssegundos gastos só na emulação (sem a espera pelo vídeo), para o log
     let (mut frames, mut since, mut busy) = (0u32, timer.get_counter(), 0u64);
@@ -801,9 +817,10 @@ fn play(
         }
         let started = timer.get_counter();
         xip_clear();
+        // 735 amostras por quadro de 29780,5 ciclos: um quadro do NES para cada um do vídeo
+        nes.set_sample_period(59_561, 2 * video::SAMPLES_PER_FRAME);
         nes.run_frame();
-        // sem saída de som ainda: as amostras são descartadas para o buffer não encher
-        let _ = nes.take_samples(&mut []);
+        send_sound(nes, &mut dc);
         let (acc, miss) = xip_misses();
         busy += (timer.get_counter() - started).to_micros();
         fetches += u64::from(acc);
@@ -819,11 +836,12 @@ fn play(
             let now = timer.get_counter();
             let us = (now - since).to_micros().max(1);
             log!(
-                "jogo: {} quadros/s, {} us de emulacao por quadro, pilhas livres {} e {} bytes",
+                "jogo: {} quadros/s, {} us de emulacao por quadro, pilhas livres {} e {} bytes, {} amostras de silencio",
                 300_000_000 / us,
                 busy / 300,
                 stack_free(),
-                core1_stack_free()
+                core1_stack_free(),
+                video::silence()
             );
             log!(
                 "jogo: por quadro, {} acessos a flash e {} faltas no cache dela",

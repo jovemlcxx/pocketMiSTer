@@ -3,6 +3,8 @@
 //! um monitor faria, até ter o quadro inteiro. A imagem que sai nos pinos vai para um PNG.
 
 use crate::board::{self, Lines};
+use interface::hdmi::{DATA_GUARD, TERC4, VIDEO_GUARD, bch};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::time::Duration;
 
@@ -37,6 +39,69 @@ fn decode(sym: u16) -> Symbol {
     Symbol::Data((d | q & 1) as u8)
 }
 
+/// Um pacote lido de um data island: o cabeçalho, os 4 subpacotes e se a correção de todos confere.
+#[derive(Debug, PartialEq, Clone, Copy)]
+struct Island {
+    header: [u8; 3],
+    sub: [[u8; 7]; 4],
+    ok: bool,
+}
+
+/// Lê os 32 símbolos de dados de um island.
+fn island(symbols: &[[u16; 3]]) -> Island {
+    let terc = |s: u16| TERC4.iter().position(|&t| t == s).unwrap_or(0) as u8;
+    let mut header = [0u8; 4];
+    let mut sub = [[0u8; 8]; 4];
+    for (k, lanes) in symbols.iter().enumerate() {
+        header[k / 8] |= (terc(lanes[0]) >> 2 & 1) << (k % 8);
+        for (s, bytes) in sub.iter_mut().enumerate() {
+            bytes[k / 4] |= (terc(lanes[1]) >> s & 1) << (2 * (k % 4));
+            bytes[k / 4] |= (terc(lanes[2]) >> s & 1) << (2 * (k % 4) + 1);
+        }
+    }
+    let ok = header[3] == bch(&header[..3]) && sub.iter().all(|s| s[7] == bch(&s[..7]));
+    Island {
+        header: [header[0], header[1], header[2]],
+        sub: sub.map(|s| [s[0], s[1], s[2], s[3], s[4], s[5], s[6]]),
+        ok,
+    }
+}
+
+/// O HDMI põe data islands e, antes da imagem, um preâmbulo e uma guarda no apagamento. Aqui eles
+/// viram símbolos de controle, como num DVI, e os pacotes saem à parte, com o ponto onde começam.
+fn hdmi(raw: &[[u16; 3]], symbols: &mut [[Symbol; 3]]) -> Vec<(usize, Island)> {
+    let data_guard = (DATA_GUARD & 0x3FF) as u16;
+    let video_guard = VIDEO_GUARD.map(|w| (w & 0x3FF) as u16);
+    let preamble = |at: usize, one: u16, two: u16| {
+        at >= 8 && raw[at - 8..at].iter().all(|s| s[1] == one && s[2] == two)
+    };
+    let mut found = Vec::new();
+    for i in 0..raw.len() {
+        let quiet = [Symbol::Control(0); 2];
+        if i + 36 <= raw.len()
+            && raw[i][1] == data_guard
+            && raw[i][2] == data_guard
+            && preamble(i, CTRL[1], CTRL[1])
+        {
+            found.push((i, island(&raw[i + 2..i + 34])));
+            for k in i..i + 36 {
+                let level = TERC4.iter().position(|&t| t == raw[k][0]).unwrap_or(3) as u8 & 3;
+                symbols[k] = [Symbol::Control(level), quiet[0], quiet[1]];
+            }
+        } else if i + 2 <= raw.len() && raw[i] == video_guard && preamble(i, CTRL[1], CTRL[0]) {
+            let lane0 = symbols[i - 1][0];
+            symbols[i] = [lane0, quiet[0], quiet[1]];
+            symbols[i + 1] = [lane0, quiet[0], quiet[1]];
+        } else {
+            continue;
+        }
+        for s in &mut symbols[i - 8..i] {
+            *s = [s[0], quiet[0], quiet[1]];
+        }
+    }
+    found
+}
+
 /// Uma linha inteira, do começo de um pulso horizontal ao começo do seguinte.
 #[derive(Debug, PartialEq)]
 struct Line {
@@ -48,6 +113,8 @@ struct Line {
     /// sincronismo vertical ativo no próximo pulso
     vsync: bool,
     rgb: Vec<[u8; 3]>,
+    /// o pacote do data island da linha
+    packet: Option<Island>,
 }
 
 /// A sonda lê os pinos no próprio relógio que os aciona, e num relógio alto a leitura cai em cima
@@ -94,9 +161,11 @@ fn lines(samples: &[u8]) -> Result<Vec<Line>, String> {
             .count()
     };
     let phase = (0..10).max_by_key(controls).unwrap_or(0);
-    let symbols: Vec<[Symbol; 3]> = (0..count(phase))
-        .map(|n| [4, 2, 0].map(|pin| decode(symbol(phase + 10 * n, pin))))
+    let raw: Vec<[u16; 3]> = (0..count(phase))
+        .map(|n| [4, 2, 0].map(|pin| symbol(phase + 10 * n, pin)))
         .collect();
+    let mut symbols: Vec<[Symbol; 3]> = raw.iter().map(|s| s.map(decode)).collect();
+    let packets = hdmi(&raw, &mut symbols);
 
     let hsync = |s: &[Symbol; 3]| matches!(s[0], Symbol::Control(c) if c & 1 == 0);
     let starts: Vec<usize> = (1..symbols.len())
@@ -129,6 +198,10 @@ fn lines(samples: &[u8]) -> Result<Vec<Line>, String> {
                 front,
                 vsync: matches!(symbols[w[1]][0], Symbol::Control(c) if c & 2 == 0),
                 rgb,
+                packet: packets
+                    .iter()
+                    .find(|(at, _)| (w[0]..w[1]).contains(at))
+                    .map(|p| p.1),
             })
         })
         .collect()
@@ -185,6 +258,8 @@ pub fn signal(args: &[String]) -> Result<bool, String> {
     let mut image = image::RgbImage::new(width as u32, HEIGHT as u32);
     let (mut y, mut shape) = (0, None);
     let (mut taken, mut fixed) = (0, 0);
+    // o som: pacotes por tipo, amostras no quadro, o relógio e os InfoFrames
+    let (mut kinds, mut samples_in_frame, mut notes) = (BTreeMap::new(), 0, BTreeMap::new());
     while y < V_TOTAL {
         // A captura começa na virada para a linha pedida, e a primeira linha inteira (de pulso a
         // pulso) é a seguinte a ela.
@@ -215,6 +290,27 @@ pub fn signal(args: &[String]) -> Result<bool, String> {
             if line.vsync != V_SYNC.contains(&y) {
                 return wrong("sincronismo vertical fora do lugar");
             }
+            if let Some(p) = line.packet {
+                if !p.ok {
+                    return wrong("data island com a correção errada");
+                }
+                *kinds.entry(p.header[0]).or_insert(0) += 1;
+                match p.header[0] {
+                    // o pacote vazio
+                    0 => {}
+                    2 => samples_in_frame += (p.header[1] & 15).count_ones(),
+                    1 => {
+                        let s = p.sub[0].map(u32::from);
+                        let (cts, n) =
+                            (s[1] << 16 | s[2] << 8 | s[3], s[4] << 16 | s[5] << 8 | s[6]);
+                        notes.insert(1, format!("relogio do som: CTS {cts}, N {n}"));
+                    }
+                    kind => {
+                        let data = [p.sub[0], p.sub[1]].concat();
+                        notes.insert(kind, format!("InfoFrame {kind:#x}: {:02x?}", &data[..8]));
+                    }
+                }
+            }
             let total = line.sync + line.back + line.active + line.front;
             if y < HEIGHT {
                 let this = (total, line.sync, line.back, line.front);
@@ -243,6 +339,14 @@ pub fn signal(args: &[String]) -> Result<bool, String> {
         khz * 100.0 / total as f64 / V_TOTAL as f64
     );
     println!("{fixed} de {taken} amostras pegaram um fio no meio da troca");
+    if kinds.is_empty() {
+        println!("sem data islands: sinal DVI, sem som");
+    } else {
+        println!("HDMI: pacotes por tipo {kinds:?}, {samples_in_frame} amostras de som no quadro");
+        for note in notes.values() {
+            println!("{note}");
+        }
+    }
     Ok(true)
 }
 
@@ -287,9 +391,40 @@ mod tests {
                     front: 1,
                     vsync: false,
                     rgb: vec![[low, high, low]; 4],
+                    packet: None,
                 }
             );
         }
+    }
+
+    /// uma linha HDMI: o pacote do island e a imagem saem, e o resto conta como apagamento
+    #[test]
+    fn reads_a_data_island_and_skips_its_frame() {
+        let packet = interface::hdmi::Packet::audio(&[1000, -2000], 0);
+        let mut words = [[0; interface::hdmi::ISLAND_WORDS]; 3];
+        packet.encode(&mut words, false);
+        let idle = [CTRL[3], CTRL[0], CTRL[0]];
+        let mut line = vec![[CTRL[3], CTRL[1], CTRL[1]]; 8];
+        #[expect(clippy::needless_range_loop, reason = "w vale para as três pistas")]
+        for w in 0..interface::hdmi::ISLAND_WORDS {
+            for half in [0, 10] {
+                line.push([0, 1, 2].map(|lane| (words[lane][w] >> half & 0x3FF) as u16));
+            }
+        }
+        line.extend([idle; 4]);
+        line.extend([[CTRL[3], CTRL[1], CTRL[0]]; 8]);
+        line.extend([VIDEO_GUARD.map(|w| (w & 0x3FF) as u16); 2]);
+        line.extend([[0x1F0; 3]; 4]);
+        line.extend([idle; 4]);
+        let three: Vec<_> = line.iter().cycle().take(3 * line.len()).copied().collect();
+        let found = lines(&pins(&three, 3)).unwrap();
+        let got = &found[0];
+        assert_eq!((got.sync, got.active, got.rgb.len()), (36, 4, 4));
+        assert_eq!(got.back + got.front, 4 + 10 + 4 + 8);
+        let p = got.packet.unwrap();
+        assert!(p.ok);
+        assert_eq!(p.header, [2, 3, 0x10]);
+        assert_eq!(p.sub[1][1..3], (-2000i16).to_le_bytes());
     }
 
     #[test]

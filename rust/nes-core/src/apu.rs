@@ -964,6 +964,8 @@ pub struct Apu {
     sample_n: u64,
     sample_base: u32,
     next_sample: u32,
+    /// ciclos de CPU por amostra, como fração
+    period: (u64, u64),
     samples: [i16; SAMPLE_BUF],
     nsamples: usize,
 }
@@ -993,6 +995,7 @@ impl Apu {
             sample_n: 0,
             sample_base: 0,
             next_sample: 0,
+            period: (CPU_HZ, SAMPLE_RATE as u64),
             samples: [0; SAMPLE_BUF],
             nsamples: 0,
         }
@@ -1278,9 +1281,20 @@ impl Apu {
             self.nsamples += 1;
         }
         self.sample_n += 1;
+        let (cycles, samples) = self.period;
         self.next_sample = self
             .sample_base
-            .wrapping_add((self.sample_n * CPU_HZ).div_ceil(u64::from(SAMPLE_RATE)) as u32);
+            .wrapping_add((self.sample_n * cycles).div_ceil(samples) as u32);
+    }
+
+    /// Uma amostra a cada `cycles / samples` ciclos de CPU, para quem toca numa cadência que não é
+    /// a de [`SAMPLE_RATE`]. Pode ser chamado a todo quadro.
+    pub fn set_sample_period(&mut self, cycles: u64, samples: u64) {
+        if self.period != (cycles, samples) {
+            self.period = (cycles, samples);
+            self.sample_base = self.next_sample;
+            self.sample_n = 0;
+        }
     }
 
     /// Amostras geradas desde a última chamada (o sistema roda a APU até o fim do quadro antes).

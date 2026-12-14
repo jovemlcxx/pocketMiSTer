@@ -8,17 +8,17 @@ pub const ISLAND_WORDS: usize = 18;
 pub type Island = [[u32; ISLAND_WORDS]; 3];
 
 /// os 16 símbolos de 4 bits (TERC4)
-const TERC4: [u16; 16] = [
+pub static TERC4: [u16; 16] = [
     0x29C, 0x263, 0x2E4, 0x2E2, 0x171, 0x11E, 0x18E, 0x13C, 0x2CC, 0x139, 0x19C, 0x2C6, 0x28E,
     0x271, 0x163, 0x2C3,
 ];
 /// guarda do data island nas pistas 1 e 2
-const DATA_GUARD: u32 = 0x133 | 0x133 << 10;
+pub const DATA_GUARD: u32 = 0x133 | 0x133 << 10;
 /// guarda antes da imagem, por pista
 pub const VIDEO_GUARD: [u32; 3] = [0x2CC | 0x2CC << 10, DATA_GUARD, 0x2CC | 0x2CC << 10];
 
 /// o código de correção (BCH) de um byte: polinômio x^8 + x^7 + x^6 + 1, bit mais baixo primeiro
-const BCH: [u8; 256] = {
+static BCH: [u8; 256] = {
     let mut t = [0u8; 256];
     let mut v = 0;
     while v < 256 {
@@ -38,7 +38,7 @@ const BCH: [u8; 256] = {
     t
 };
 
-fn bch(bytes: &[u8]) -> u8 {
+pub fn bch(bytes: &[u8]) -> u8 {
     bytes.iter().fold(0, |crc, &b| BCH[usize::from(b ^ crc)])
 }
 
@@ -82,7 +82,7 @@ impl Packet {
             sub: [[0; 8]; 4],
         };
         for (i, (sub, &s)) in p.sub.iter_mut().zip(samples).enumerate() {
-            if (frame + i as u32) % 192 == 0 {
+            if (frame + i as u32).is_multiple_of(192) {
                 p.header[2] |= 0x10 << i;
             }
             let [lo, hi] = s.to_le_bytes();

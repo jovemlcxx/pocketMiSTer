@@ -28,6 +28,9 @@ SECTIONS {
         __sramtext = .;
         *(.text.*8nes_core*);
         *(.text.*18pocketmister_board5video*);
+        /* os pacotes de som, montados a cada linha pela interrupção do vídeo */
+        *(.text.*9interface4hdmi*);
+        *(.rodata.*9interface4hdmi*);
         *(.text.DMA_IRQ_0);
         *(.text.TIMER0_IRQ_0);
         *(.text.*8usb_core6packet*);

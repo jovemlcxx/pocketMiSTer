@@ -1110,6 +1110,10 @@ impl<'a, const R: bool> Nes<'a, R> {
     }
 
     /// Amostras de áudio (16 bits, mono, `apu::SAMPLE_RATE`) desde a última chamada.
+    pub fn set_sample_period(&mut self, cycles: u64, samples: u64) {
+        self.bus.apu.set_sample_period(cycles, samples);
+    }
+
     pub fn take_samples(&mut self, out: &mut [i16]) -> usize {
         self.bus.apu.take_samples(out)
     }
