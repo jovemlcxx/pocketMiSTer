@@ -87,6 +87,7 @@ pub struct Texts {
     pub overclock: &'static str,
     pub pixel_perfect: &'static str,
     /// pixel perfeito escolhido num monitor que estica a imagem
+    pub needs_4x3: &'static str,
     /// as 8 colunas de cada lado do jogo
     pub on: &'static str,
     pub off: &'static str,
@@ -144,6 +145,7 @@ pub const PT_BR: Texts = Texts {
     monitor: "Monitor",
     overclock: "Overclock",
     pixel_perfect: "Pixel perfeito",
+    needs_4x3: "pede 4:3",
     strength: "Intensidade",
     on: "ligado",
     off: "desligado",
@@ -205,6 +207,7 @@ pub const EN: Texts = Texts {
     monitor: "Monitor",
     overclock: "Overclock",
     pixel_perfect: "Pixel perfect",
+    needs_4x3: "needs 4:3",
     strength: "Strength",
     on: "on",
     off: "off",

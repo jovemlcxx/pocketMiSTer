@@ -333,8 +333,8 @@ monitor. O pedido foi ter os jogos sempre em 4:3, com faixas pretas nas telas ma
 Decisão:
 - Por padrão a imagem do NES (256x240) enche o 4:3: cada ponto vale 2,5 na horizontal (larguras de 3 e 2 alternadas) e
   2 na vertical. O ajuste Monitor continua estreitando a imagem para os monitores que a esticam.
-- Pixel perfeito: a largura do jogo é o múltiplo de 256 mais perto da do ajuste Monitor (512 em 4:3 e 16:9, 256 em
-  21:9), e toda coluna sai igual. A forma fica um pouco fora de 4:3; em 21:9, mais estreita (cerca de 0,95).
+- Pixel perfeito: cada ponto vira 2x2, e a imagem fica com 512x480, 20% mais estreita que 4:3. Só vale com o Monitor em
+  4:3, porque numa linha que o monitor estica não há largura inteira que mantenha a forma; o menu avisa ("pede 4:3").
 - Scanlines: as linhas ímpares da saída vêm de uma linha preta pronta, e o núcleo 1 não faz nada a mais. Valem para os
   menus também, e dá para trocar no menu de dentro do jogo.
 Consequências:

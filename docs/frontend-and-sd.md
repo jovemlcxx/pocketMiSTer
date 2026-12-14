@@ -151,7 +151,8 @@ com o nome da tela na vertical, painel vinho com a lista (seleção em barra ros
 legenda com os botões do controle desenhados, tudo sobre um papel de parede escurecido a 60%. Só o layout e as
 cores vêm dos temas (que são CC BY-NC-SA); fontes e imagens são nossas. O aplicativo é 4:3 (320x240, 2x) e
 nunca estica: em qualquer modo de vídeo fica no centro, com o resto preto (`interface::video`). O jogo enche esse 4:3;
-com pixel perfeito, toda coluna sai com a mesma largura: 512 pontos em 4:3 e 16:9, 256 em 21:9 (ADR-024).
+com pixel perfeito, cada ponto vira um quadrado de 2x2 e a imagem fica com 512x480 (ADR-024). Enquanto o jogo esconde a
+coluna da esquerda, 8 pontos de cada lado saem pretos, como o overscan da TV de tubo escondia.
 Simulação de todas as telas, nos dois idiomas e em cada modo: `cargo xtask simulate` (PNGs em `demo/simulation/`).
 
 

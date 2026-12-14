@@ -177,15 +177,13 @@ impl Monitor {
 pub const NES_W: usize = 256;
 
 /// Largura, em pontos de uma linha de `h_active`, da imagem do jogo. Em 4:3 ela ocupa o mesmo que
-/// os menus. Com pixel perfeito é o múltiplo de 256 mais perto dessa largura (512 em 4:3 e 16:9,
-/// 256 em 21:9), e toda coluna sai igual: a imagem fica um pouco mais larga ou mais estreita que
-/// 4:3, sem colunas de larguras diferentes.
+/// os menus. Com pixel perfeito é o maior múltiplo de 256 que cabe, e toda coluna sai igual; só
+/// vale num monitor que mostra a linha sem esticar, então nos outros o jogo continua em 4:3.
 pub fn game_width(m: Monitor, pixel_perfect: bool, h_active: usize) -> usize {
-    let width = m.width(h_active);
-    if pixel_perfect {
-        ((width + NES_W / 2) / NES_W).clamp(1, h_active / NES_W) * NES_W
+    if pixel_perfect && m == Monitor::Standard {
+        h_active / NES_W * NES_W
     } else {
-        width
+        m.width(h_active)
     }
 }
 
@@ -214,13 +212,12 @@ mod tests {
         assert_eq!(widths(640), (Some(2), Some(3)));
         assert_eq!(game_width(Monitor::Standard, true, 640), 512);
         assert_eq!(widths(512), (Some(2), Some(2)));
-        // em todo monitor o pixel perfeito muda a largura e deixa as colunas iguais
-        for (m, width, each) in [(Monitor::Wide, 512, 2), (Monitor::Ultrawide, 256, 1)] {
-            assert_eq!(game_width(m, false, 640), m.width(640));
+        for m in [Monitor::Wide, Monitor::Ultrawide] {
+            for pixel_perfect in [false, true] {
+                assert_eq!(game_width(m, pixel_perfect, 640), m.width(640));
+            }
             let (lo, hi) = widths(m.width(640));
             assert_eq!(hi, lo.map(|n| n + 1));
-            assert_eq!(game_width(m, true, 640), width);
-            assert_eq!(widths(width), (Some(each), Some(each)));
         }
     }
 
