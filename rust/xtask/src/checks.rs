@@ -73,22 +73,66 @@ pub fn nestest(args: &[String]) -> Result<bool, String> {
     Ok(nes.bus.ram[2] == 0 && nes.bus.ram[3] == 0)
 }
 
-/// Roda um teste do blargg até ele assinar o resultado em $6000 (no máximo `frames` quadros).
-/// Devolve o código ($6000) ou None se não terminou.
-fn blargg_one(rom: &[u8], frames: u32) -> Result<Option<u8>, String> {
+/// O que o teste diz na tela, para os que não assinam $6000 (None = ainda não disse). Os de 2005
+/// mostram só um código, `$01` para "passou"; dois do DMC mostram só um CRC, e a fonte deles lista
+/// os que aparecem em consoles. Os dois do CPU listam 11 grupos, e uma linha a mais para cada
+/// instrução errada.
+fn screen_verdict(text: &str) -> Option<bool> {
+    const SEEN_ON_CONSOLES: [&str; 6] = [
+        "159A7A8F", "5E3DF9C4", // dma_2007_read
+        "85CFD627", "F018C287", "440EF923", "E52F41A5", // double_2007_read
+    ];
+    let text = text.to_ascii_uppercase();
+    let code = text.trim();
+    if text.contains("ALL TESTS COMPLETE") {
+        let lines = text.lines().filter(|l| !l.trim().is_empty()).count();
+        return Some(lines == 11 + 4); // os grupos, o título, dois traços e o fim
+    }
+    if text.contains("PASSED") || code == "$01" || SEEN_ON_CONSOLES.iter().any(|c| text.contains(c))
+    {
+        Some(true)
+    } else if text.contains("FAILED")
+        || text.contains("ERROR")
+        || code.len() == 3 && code.starts_with('$')
+    {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// A primeira tabela de nomes como texto: nestes testes o tile é o código ASCII.
+fn screen_text(nes: &Nes<false>) -> String {
+    let start = usize::from(nes.bus.ppu.nt[0]);
+    let tiles = &nes.bus.ppu.vram[start..start + 30 * 32];
+    let ascii = |&t: &u8| if t.is_ascii_graphic() { t as char } else { ' ' };
+    let lines = tiles
+        .chunks(32)
+        .map(|l| l.iter().map(ascii).collect::<String>());
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// Roda uma ROM de teste até ela dar o veredito, em $6000 ou na tela, no máximo `frames` quadros.
+fn blargg_one(rom: &[u8], frames: u32) -> Result<bool, String> {
     let mut nes =
         Box::new(Nes::<false>::new(rom).map_err(|e| format!("não carregou ({})", e.code()))?);
     let mut reset_in: Option<u32> = None;
     let mut waiting = false;
-    for _ in 0..frames {
+    for f in 0..frames {
         nes.run_frame();
         if nes.cpu.jammed {
-            return Ok(None);
+            return Ok(false);
         }
         let m = &nes.bus.prg_ram;
         let signed = m[1] == 0xDE && m[2] == 0xB0 && m[3] == 0x61;
         if signed && m[0] < 0x80 {
-            return Ok(Some(m[0]));
+            return Ok(m[0] == 0);
+        }
+        if !signed
+            && f % 60 == 59
+            && let Some(passed) = screen_verdict(&screen_text(&nes))
+        {
+            return Ok(passed);
         }
         // $81: o teste pede o botão reset depois de pelo menos 100 ms (6 quadros)
         if signed && m[0] == 0x81 && !waiting {
@@ -106,10 +150,10 @@ fn blargg_one(rom: &[u8], frames: u32) -> Result<Option<u8>, String> {
             }
         }
     }
-    Ok(None)
+    Ok(false)
 }
 
-/// Placar dos testes do blargg, todos em paralelo.
+/// Placar das ROMs de teste, todas em paralelo.
 pub fn blargg(args: &[String]) -> Result<bool, String> {
     let dir = args.first().map_or(
         roms::repo().join("referencias/nes-test-roms"),
@@ -122,7 +166,7 @@ pub fn blargg(args: &[String]) -> Result<bool, String> {
             dir.display()
         ));
     }
-    let res: Vec<Result<Option<u8>, String>> = std::thread::scope(|s| {
+    let res: Vec<Result<bool, String>> = std::thread::scope(|s| {
         let h: Vec<_> = list
             .iter()
             .map(|p| s.spawn(move || blargg_one(&read_file(p)?, 3000)))
@@ -133,8 +177,8 @@ pub fn blargg(args: &[String]) -> Result<bool, String> {
     });
     let (mut pass, mut fail) = (0, 0);
     for (p, r) in list.iter().zip(res) {
-        let name = p.file_name().unwrap_or_default().to_string_lossy();
-        if matches!(r, Ok(Some(0))) {
+        let name = p.strip_prefix(&dir).unwrap_or(p).display();
+        if matches!(r, Ok(true)) {
             pass += 1;
             println!("ok    {name}");
         } else {
@@ -218,4 +262,31 @@ pub fn identity(_args: &[String]) -> Result<bool, String> {
     }
     println!("idênticos {ok}, diferentes {bad}, pulados {skipped}");
     Ok(bad == 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::screen_verdict;
+
+    #[test]
+    fn a_screen_says_passed_failed_or_nothing_yet() {
+        let groups = "01-IMPLIED\n".repeat(11);
+        let cpu =
+            |extra: &str| format!("Running tests...\n---\n{groups}{extra}---\nAll tests complete");
+        for passed in [
+            "  PASSED ",
+            "read\nPassed",
+            " $01 ",
+            "x F018C287 x",
+            &cpu(""),
+        ] {
+            assert_eq!(screen_verdict(passed), Some(true), "{passed}");
+        }
+        for failed in ["FAILED: #3", "$02", &cpu("03 SLO (Z,X)\n")] {
+            assert_eq!(screen_verdict(failed), Some(false), "{failed}");
+        }
+        for running in ["", "Running tests...", "D84F6815"] {
+            assert_eq!(screen_verdict(running), None, "{running}");
+        }
+    }
 }

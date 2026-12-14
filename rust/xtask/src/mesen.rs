@@ -28,13 +28,18 @@ const BOOT: usize = 30;
 /// hash da RAM (sem a pilha) e de cada linha da imagem de um quadro
 type Frame = Vec<u32>;
 
-/// A configuração da cópia: controle na porta 1, tela inteira, RAM zerada, a paleta identidade
-/// (512 entradas, com as ênfases) e o script podendo gravar arquivo.
+/// A configuração da cópia: console NTSC (o `nes-core` só faz esse; no automático ele tira a
+/// região do nome do arquivo), controle nas duas portas como no `nes-core` (uma porta vazia
+/// responde outra coisa depois do oitavo bit), tela inteira, RAM zerada, a paleta identidade (512
+/// entradas, com as ênfases) e o script podendo gravar arquivo.
+///
+/// Uma diferença fica: desligar a tela no meio do quadro estraga 8 bytes da memória de sprites do
+/// 2C02, e um pedaço de sprite some por um quadro. O Mesen imita, e o `nes-core` não.
 fn settings() -> String {
     let palette: Vec<String> = (0..512u32).map(|n| (0xFF00_0000 | n).to_string()).collect();
     let zero = r#"{"Left":0,"Right":0,"Top":0,"Bottom":0}"#;
     format!(
-        r#"{{"Nes":{{"UserPalette":[{}],"NtscOverscan":{zero},"PalOverscan":{zero},"RamPowerOnState":"AllZeros","Port1":{{"Type":"NesController"}}}},"Debug":{{"ScriptWindow":{{"AllowIoOsAccess":true,"AllowNetworkAccess":false,"ScriptTimeout":10}}}}}}"#,
+        r#"{{"Nes":{{"Region":"Ntsc","UserPalette":[{}],"NtscOverscan":{zero},"PalOverscan":{zero},"RamPowerOnState":"AllZeros","Port1":{{"Type":"NesController"}},"Port2":{{"Type":"NesController"}}}},"Debug":{{"ScriptWindow":{{"AllowIoOsAccess":true,"AllowNetworkAccess":false,"ScriptTimeout":10}}}}}}"#,
         palette.join(",")
     )
 }
@@ -65,9 +70,9 @@ fn parse(text: &str, frames: u32) -> Option<Vec<Frame>> {
     (v.len() == frames as usize && v.iter().all(|f| f.len() == 1 + nes_core::ppu::H)).then_some(v)
 }
 
-/// O jogo `rom` (de conteúdo `data`) no Mesen. O resultado só depende do jogo, dos botões e do
-/// script, e fica guardado em `cache/`: rodar de novo depois de mexer no nes-core não espera o
-/// Mesen outra vez.
+/// O jogo `rom` (de conteúdo `data`) no Mesen. O resultado só depende do jogo, dos botões, da
+/// configuração e do script, e fica guardado em `cache/`: rodar de novo depois de mexer no
+/// nes-core não espera o Mesen outra vez.
 fn reference(
     exe: &Path,
     rom: &Path,
@@ -82,7 +87,7 @@ fn reference(
         .map(|&(b, from, dur)| format!("{{\"{}\",{from},{}}}", button(b), from + dur))
         .collect();
     let press = press.join(",");
-    let run = roms::fnv(format!("{frames}{press}{LUA}").as_bytes());
+    let run = roms::fnv(format!("{frames}{press}{}{LUA}", settings()).as_bytes());
     let kept = dir.join("cache").join(format!(
         "{:08x}-{}-{run:08x}.txt",
         roms::fnv(data),
@@ -269,6 +274,8 @@ pub fn mesen(args: &[String]) -> Result<bool, String> {
         std::fs::copy(src, &exe).map_err(|e| format!("{}: {e}", src.display()))?;
     }
     std::fs::write(dir.join("settings.json"), settings()).map_err(|e| e.to_string())?;
+    // os jogos salvos por uma rodada anterior mudariam esta
+    let _ = std::fs::remove_dir_all(dir.join("Saves"));
 
     let mut all = true;
     for (n, group) in paths.chunks(6).enumerate() {
