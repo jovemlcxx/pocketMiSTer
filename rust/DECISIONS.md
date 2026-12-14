@@ -176,13 +176,13 @@ Decisão:
 Consequências: em 21:9 uma coluna em cada 8 sai com o dobro da largura, e em 16:9 as colunas alternam 1 e 2 pixels;
 colunas iguais, só com os modos maiores. Os ajustes ainda não ficam gravados no cartão, então a placa liga em 21:9, o
 formato do monitor do teste. A pilha tem cerca de 49 KB livres no boot e 30 KB durante o jogo.
-Revisão (14/12): o relógio subiu sem trocar de modo de vídeo (ADR-023), e a pilha tem 30 KB livres no boot. Uma foto do
+Revisão (14/12): o relógio subiu sem trocar de modo de vídeo (ADR-023), e a pilha tem 32 KB livres no boot. Uma foto do
 que sai nos pinos do HDMI (`cargo xtask signal`) mostrou dois erros na imagem dos jogos, e os dois saíram:
 - **Corte das bordas.** Ele tira 8 pontos de cada lado, para esconder a coluna que muitos jogos deixam suja. Ligava já com
   a tela preta do começo e nunca mais desligava: 209 dos 215 jogos saíam cortados, e 142 perdiam desenho (no Castlevania,
   a primeira letra do placar). Agora só corta enquanto o próprio jogo esconde a coluna da esquerda, pelos bits de $2001.
-- **Proporção.** Os jogos saíam com pontos quadrados dentro da moldura 4:3. Agora os 256 pontos do NES ocupam 256/280 da
-  largura dela, com o ponto de 8:7 de uma TV e do MiSTer.
+- **Proporção.** Os jogos saíam com pontos quadrados dentro da moldura 4:3. A primeira correção usou o ponto de 8:7 de
+  uma TV, com barras dentro da moldura, e a ADR-024 a trocou.
 
 ## ADR-017: Em que ponto cada coisa acontece, quem diz é o Mesen2
 Status: aceita (14/12/2026); detalha a ADR-010
@@ -275,9 +275,10 @@ Consequências:
 - a linha em que o processador mexe no meio é desenhada ponto a ponto pelo núcleo 0;
 - os dois núcleos só dividem a fila e as memórias que o desenho lê. O vídeo continua com prioridade: em toda a
   coleção, nenhuma linha atrasou;
-- o núcleo 1 tem 8 KB de pilha, e uma tabela grande montada nela já impediu a placa de ligar. As duas pilhas têm limite
-  (MSPLIM): passar dele vira falha na hora, em vez de memória estragada em silêncio. O log do jogo mostra o que sobra,
-  cerca de 10 KB no núcleo 0 e 4 KB no núcleo 1.
+- a pilha do núcleo 1 são os bancos SRAM4 e SRAM5, 8 KB fora da RAM principal, que antes ficavam sem uso. Uma tabela
+  grande montada nela já impediu a placa de ligar. As duas pilhas têm limite (MSPLIM): passar dele vira falha na hora,
+  em vez de memória estragada em silêncio. O log do jogo mostra o que sobra, cerca de 12 KB no núcleo 0 e 4 KB no
+  núcleo 1.
 
 ## ADR-021: A PPU fica para trás enquanto ninguém percebe
 Status: aceita (14/12/2026); estende a ADR-015
@@ -324,3 +325,22 @@ Conferência sem monitor: `cargo xtask signal` amostra os oito pinos do HDMI a c
 decodifica o DVI no PC e confere as 525 linhas, os sincronismos e a imagem. Os dois relógios passaram.
 Consequências: isso prova o que sai dos pinos, e não que um monitor aceite a linha mais longa. Por isso o overclock
 começa desligado (ADR-022).
+
+## ADR-024: O jogo em 4:3 ou com pixel perfeito, e scanlines sem trabalho a mais
+Status: aceita (14/12/2026); substitui a proporção da ADR-016
+Contexto: a placa só manda 640x480 (ADR-023), porque 720p não cabe nos pinos do HDMI: ampliação além disso é do
+monitor. O pedido foi ter os jogos sempre em 4:3, com faixas pretas nas telas mais largas, pixel perfeito e scanlines.
+Decisão:
+- Por padrão a imagem do NES (256x240) enche o 4:3: cada ponto vale 2,5 na horizontal (larguras de 3 e 2 alternadas) e
+  2 na vertical. O ajuste Monitor continua estreitando a imagem para os monitores que a esticam.
+- Pixel perfeito: cada ponto vira 2x2, e a imagem fica com 512x480, 20% mais estreita que 4:3. Só vale com o Monitor em
+  4:3, porque numa linha que o monitor estica não há largura inteira que mantenha a forma; o menu avisa ("pede 4:3").
+- Scanlines: as linhas ímpares da saída vêm de uma linha preta pronta, e o núcleo 1 não faz nada a mais. Valem para os
+  menus também, e dá para trocar no menu de dentro do jogo.
+Consequências:
+- a proporção de 8:7 de uma TV saiu;
+- as scanlines tiram metade do brilho, e num monitor que amplia as 480 linhas por um número quebrado elas saem com
+  espessuras diferentes. Uma scanline mais clara pediria mais memória e mais trabalho do núcleo 1;
+- os shaders OSSC e PVM (MAP, item 14) ainda não existem.
+Conferência: `cargo xtask signal` grava o que sai nos pinos, e a largura, as colunas e as linhas pretas foram medidas
+nele.

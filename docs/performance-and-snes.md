@@ -1,6 +1,27 @@
 # Desempenho na RP2350 e viabilidade por console
 
-## Hoje: núcleo em Rust (21/11/2026)
+## Hoje: a coleção inteira no prazo (14/12/2026)
+
+Os 215 jogos da coleção de teste rodam na placa com todo quadro dentro dos 16,67 ms, a 252 MHz e sem overclock. É
+medida, jogo por jogo, com `cargo xtask board`: 1.800 quadros de cada um, com botões apertados, e a imagem conferida com
+a do mesmo jogo no computador.
+
+| Tempo do quadro inteiro, em ms | 13/12 | 14/12 |
+|---|---|---|
+| Jogos com todo quadro no prazo | 158 de 206 | 215 de 215 |
+| Média do jogo mediano | 10,35 | 5,81 |
+| Média do jogo mais pesado | 23,53 | 9,63 |
+| 8 Eyes, média e pior quadro | 10,71 e 15,45 | 4,78 e 8,05 |
+| 1943, média e pior quadro | 7,86 e 15,43 | 4,68 e 7,83 |
+
+Os jogos mais pesados, as medidas no overclock de 336 MHz, o que mudou no núcleo e o limite de cada relógio estão em
+[`optimization-plan.md`](optimization-plan.md). Dali também sai a relação entre a bancada e a placa: um milhão de
+instruções leva de 5,3 a 5,9 ms a 252 MHz, ou seja, de 1,3 a 1,5 ciclo por instrução.
+
+As seções seguintes contam como foi antes. Os números da placa nelas vêm do log, em cenas escolhidas na hora, e não se
+comparam um a um com os de cima, que são a média de 30 segundos de cada jogo.
+
+## Núcleo em Rust (21/11/2026)
 
 Medido com `rust/m33-bench` (o núcleo compilado de verdade para Cortex-M33 num emulador de CPU ARM que conta cada
 instrução; a ROM na janela da PSRAM). A bancada em Rust dá os mesmos números do script antigo no ELF do C.
@@ -115,9 +136,13 @@ um vídeo com várias camadas e mistura de cores gasta mais por pixel.
 
 | Relógio | Instruções por quadro a 60 qps |
 |---|---|
-| 252 MHz (hoje, DVI 640x480) | 2,8-4,2 M |
-| 300 MHz | 3,3-5,0 M |
-| 378 MHz (overclock alto, com tensão maior) | 4,2-6,3 M |
+| 252 MHz (o normal) | 2,8-4,2 M |
+| 336 MHz (o overclock do menu, a 1,30 V) | 3,7-5,6 M |
+| 366 MHz (o máximo que passou na placa medida) | 4,1-6,1 M |
+
+O nosso núcleo fica do lado menor da faixa: de 1,3 a 1,5 ciclo por instrução (medido em 14/12). E desde 13/12 o segundo
+núcleo também desenha, o que tira do primeiro mais de um quinto do trabalho no NES. Para os consoles abaixo, isso ainda
+não entrou na conta.
 
 ### Estimativa por console
 
@@ -186,7 +211,7 @@ ROM preenchida até 16 MB, não um emulador.
 
 ### Ordem sugerida
 
-1. NES a 60 qps na placa (falta pouco: relógio ou dividir entre os núcleos).
+1. NES a 60 qps na placa: feito em 14/12/2026, nos 215 jogos da coleção de teste.
 2. Game Boy / Game Boy Color e Master System / Game Gear: mesmo tamanho de problema do NES, mesma régua.
 3. PC Engine: no limite, depois que o NES medir bem na placa.
 4. PICO-8: precisa do interpretador Lua, é um projeto de software, não de desempenho.

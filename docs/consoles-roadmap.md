@@ -1,7 +1,8 @@
 # Outros consoles: plano (22/11/2026)
 
-Estado: **planejado, não começado.** O trabalho no SNES começa quando a placa (Waveshare RP2350-PiZero com a
-PSRAM APS6404L-3SQR-SN de 8 MB) chegar e o NES estiver medido nela. Os números de viabilidade estão em
+Estado: **planejado, não começado.** A condição para começar o SNES já foi cumprida em 14/12/2026: a placa (Waveshare
+RP2350-PiZero com a PSRAM APS6404L-3SQR-SN de 8 MB) chegou, e o NES está medido nela, com os 215 jogos da coleção de
+teste a 60 quadros por segundo. Os números de viabilidade estão em
 [`performance-and-snes.md`](performance-and-snes.md), seção "Quais consoles cabem".
 
 ## Base: Mesen2 para todos
@@ -59,5 +60,6 @@ Mega Man X servem nas versões originais (as do usuário estão convertidas para
 - **PSRAM.** Os projetos que já rodam SNES na RP2350 (pico-snesPlus, frank-snes) dizem que a PSRAM, não o
   relógio, é o gargalo. Medir as leituras fora do cache já na S5.
 - **Núcleo 1 ocupado com o vídeo.** O HDMI da placa está nos GPIO 32-39, fora do HSTX; o núcleo 1 monta os
-  símbolos TMDS. Passar mais desse trabalho para PIO e DMA libera tempo para o som do SNES.
+  símbolos TMDS. No NES ainda sobra tempo nele para desenhar as linhas do jogo (ADR-020). No SNES esse tempo vai ser
+  disputado com o som, e passar mais do vídeo para PIO e DMA libera mais.
 - **Precisão do Mesen2 custa caro.** A referência fiel não vai caber na placa; ela é o gabarito, não o que roda lá.
