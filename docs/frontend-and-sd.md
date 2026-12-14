@@ -16,8 +16,8 @@ projeto: a árvore do cartão da seção 1 é o plano completo, e a placa hoje u
 
 Na pasta `PMISTER` do cartão ficam `CONFIG.INI` (ajustes, favoritos e recentes, um por linha, `chave = valor`) e um
 arquivo `.SAV` de 8 KB por jogo com bateria, com o nome tirado da soma da ROM. O save é gravado ao abrir o menu do jogo
-e, enquanto se joga, quando a RAM do cartucho muda e fica um segundo parada. O overclock não é gravado: a placa sempre
-liga em 252 MHz. Faltam os saves por EEPROM (Bandai), as subpastas e o índice em cache.
+e, enquanto se joga, quando a RAM do cartucho muda e fica um segundo parada. O overclock também é gravado: a placa liga
+em 252 MHz, lê o arquivo e, se ele pedir, reinicia sozinha em 336 MHz (Select apertado ao ligar pula isso). Faltam os saves por EEPROM (Bandai), as subpastas e o índice em cache.
 
 ## 1. Árvore do cartão SD
 
@@ -136,6 +136,7 @@ background = Landscape
 monitor = 21:9          ; 4:3, 16:9 ou 21:9
 pixel_perfect = no
 scanlines = 50%         ; 0% a 100%, de 1 em 1
+overclock = no          ; yes: a placa reinicia em 336 MHz depois de ler o arquivo
 favorite = Kirby's Adventure (USA).nes
 recent = Kirby's Adventure (USA).nes
 ```
@@ -179,7 +180,7 @@ liga ─► abertura (logo, versão, cartão encontrado ou não)
 ```
 
 - **Sistemas**: só aparecem as pastas que existem no cartão, com a quantidade de jogos. Sistema sem núcleo ainda
-  aparece apagado ("em breve").
+  aparece apagado ("Em breve").
 - **Lista**: o que o catálogo entrega, com uma linha de informação embaixo do item marcado (tamanho e se é
   suportado). Jogo não suportado aparece, marcado, e explica o motivo ao tentar abrir.
 - **Sem cartão**: a lista vem do pacote da flash, como hoje.
