@@ -63,8 +63,9 @@ Salvar e carregar estado ainda não existem.
 
 ### Sobre o overclock
 
-Os 252 MHz bastam para os jogos testados. O overclock dá mais folga, mas passa bastante do que o fabricante do chip
-garante, e cada placa aguenta um pouco diferente. A imagem tem a mesma largura e a mesma proporção nos dois relógios.
+Os 252 MHz bastam para os jogos testados. O overclock dá mais folga e uma linha de imagem mais larga (960x480), mas
+passa bastante do que o fabricante do chip garante, e cada placa aguenta um pouco diferente. Com o Monitor em 21:9 o
+Pixel perfeito só cabe nessa linha larga: ligá-lo ali já liga o overclock e mostra o aviso de reinício.
 
 O ajuste fica gravado no cartão: com ele ligado, a placa liga em 252 MHz, lê o cartão e reinicia sozinha em 336 MHz.
 Se a imagem sumir ou a placa travar no overclock, ligue a placa com o Select do controle 1 apertado (ou sem o

@@ -336,7 +336,15 @@ impl Menu {
                     .unwrap_or(0);
                 self.monitor = Monitor::ALL[next(k, Monitor::ALL.len())];
             }
-            4 => self.pixel_perfect = !self.pixel_perfect,
+            4 => {
+                self.pixel_perfect = !self.pixel_perfect;
+                // onde ele só cabe na linha do overclock, ligar um liga o outro: a placa já mostra
+                // o aviso de reinício, em vez de só dizer que falta o overclock
+                let fits = |overclock| pixel_width(self.monitor, h_active(overclock)).is_some();
+                if self.pixel_perfect && !fits(false) && fits(true) {
+                    self.overclock = true;
+                }
+            }
             5 => self.scanlines = next(self.scanlines, SCANLINES.len()),
             _ => self.overclock = !self.overclock,
         }
@@ -928,6 +936,25 @@ mod tests {
         assert_eq!(g.input(A, m), Some(GameAction::Quit));
         g.input(0, m);
         assert_eq!(g.input(B, m), Some(GameAction::Resume));
+    }
+
+    #[test]
+    fn turning_pixel_perfect_on_in_21x9_turns_overclock_on() {
+        let games = NAMES.map(game);
+        let mut m = Menu {
+            monitor: Monitor::Ultrawide,
+            ..Menu::default()
+        };
+        // ajustes, sobe do primeiro item ao último e mais dois: pixel perfeito
+        tap(&mut m, &games, &[SELECT, UP, UP, UP, RIGHT]);
+        assert!(m.pixel_perfect && m.overclock);
+        // em 4:3 ele cabe na linha comum: o overclock fica como está
+        let mut m = Menu {
+            monitor: Monitor::Standard,
+            ..Menu::default()
+        };
+        tap(&mut m, &games, &[SELECT, UP, UP, UP, RIGHT]);
+        assert!(m.pixel_perfect && !m.overclock);
     }
 
     #[test]

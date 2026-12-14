@@ -53,22 +53,13 @@ const _: () = assert!(MAX_ACTIVE + WIDE_BLANK <= MAX_WORDS);
 
 /// Escolhe a largura da imagem para o relógio `sys_hz`. Antes de o vídeo ligar.
 pub fn set_mode(sys_hz: u32) {
-    LONG.store(
-        line_words(sys_hz) >= MAX_ACTIVE + WIDE_BLANK,
-        Ordering::Relaxed,
-    );
+    let wide = line_words(sys_hz) >= MAX_ACTIVE + WIDE_BLANK;
+    H_ACTIVE.store(h_active(wide) as u32, Ordering::Relaxed);
 }
-/// a linha deste relógio é a longa, a do overclock
-static LONG: AtomicBool = AtomicBool::new(false);
-/// Os pontos de imagem da linha cheia, nos dois relógios: o monitor mostra a imagem conforme os
-/// pontos que conta, e com 960 no overclock a proporção mudava de um relógio para o outro.
-// shortcut: a linha de 960 pontos ficou sem uso (MAX_ACTIVE, o ramo curto de `hblank`); apagar
-// quando o usuário confirmar no monitor que assim a proporção é a mesma nos dois relógios
-const FULL: usize = h_active(false);
 
 /// a linha longa está em uso (overclock)
 fn wide() -> bool {
-    LONG.load(Ordering::Relaxed)
+    active() == MAX_ACTIVE
 }
 /// O som de 44,1 kHz numa das duas larguras de linha.
 struct Audio {
@@ -463,8 +454,7 @@ fn hblank(line: &mut [u32], active: usize, lane: usize, vsync: bool) {
     let (front, pulse) = if active == MAX_ACTIVE {
         (8, 22)
     } else {
-        // a borda de 8 palavras deixa o island inteiro dentro do pulso
-        (8, line.len() * 3 / 25)
+        (line.len() / 50, line.len() * 3 / 25)
     };
     let sync = front..front + pulse;
     for (i, w) in line[active..].iter_mut().enumerate() {
@@ -974,7 +964,7 @@ pub fn run(sys_hz: u32) -> ! {
 pub fn set_picture(ui: &Menu) {
     // A linha de 512 pontos só do jogo (pixel perfeito esticado até o 4:3 pelo monitor) saiu: o
     // monitor do usuário ficou sem vídeo com ela. Está no histórico (commit b238440).
-    let h = FULL;
+    let h = 2 * active();
     IMAGE_W.store(ui.monitor.width(h) as u32, Ordering::Relaxed);
     let game = game_width(ui.monitor, ui.pixel_perfect, h);
     GAME_W.store(game as u32, Ordering::Relaxed);
