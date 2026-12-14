@@ -9,7 +9,6 @@ use crate::serial::log;
 use crate::{alive, clock, psram, sd, video, xip_clear, xip_misses};
 use core::ops::Range;
 use embedded_hal::delay::DelayNs;
-use interface::canvas::Overscan;
 use nes_core::{Nes, trial};
 
 /// tempo de um quadro de tela (60 Hz), em microssegundos
@@ -60,7 +59,6 @@ pub fn run<D: DelayNs + Copy>(
             );
             continue;
         }
-        let mut overscan = Overscan::default();
         let (mut sum, mut worst, mut worst_at, mut over) = (0u64, 0u32, 0u32, 0u32);
         let (mut misses, mut image) = (0u64, trial::DIGEST);
         let late = video::late();
@@ -71,8 +69,7 @@ pub fn run<D: DelayNs + Copy>(
             nes.bus.pad = [trial::buttons(f), 0];
             nes.run_frame();
             let _ = nes.take_samples(&mut []);
-            overscan.update(&nes.bus.ppu.fb, nes.bus.ppu.mask);
-            video::copy_nes(&nes.bus.ppu.fb, overscan.crop);
+            video::copy_nes(&nes.bus.ppu.fb, true);
             let us = (timer.get_counter() - start).to_micros() as u32;
             misses += u64::from(xip_misses().1);
             sum += u64::from(us);

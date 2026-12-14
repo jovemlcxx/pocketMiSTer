@@ -582,7 +582,7 @@ fn wait_blank(late: u32) {
 }
 
 /// Mostra o quadro do NES no meio da tela; com `crop` somem os 8 pontos de cada lado
-/// (`interface::canvas::Overscan`). Chamado pelo núcleo 0 uma vez por quadro, espera o
+/// (`Menu::show_edges`). Chamado pelo núcleo 0 uma vez por quadro, espera o
 /// apagamento; a cópia (61 KB) acaba antes da linha 520. Um quadro que chega até [`COPY_LATE`]
 /// linhas atrasado (0,9 ms) ainda entra neste apagamento, em vez de esperar o próximo e cair para
 /// metade da velocidade.

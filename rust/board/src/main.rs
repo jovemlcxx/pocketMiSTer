@@ -37,7 +37,7 @@ use core::ops::Range;
 use core::ptr::addr_of_mut;
 use embedded_hal::delay::DelayNs;
 use embedded_hal::digital::{InputPin, OutputPin};
-use interface::canvas::{Button, Canvas, HEIGHT, Overscan, WIDTH};
+use interface::canvas::{Button, Canvas, HEIGHT, WIDTH};
 use interface::catalog::{self, Item, Kind, System, Warning};
 use interface::menu::{GameAction, GameMenu, Menu, button};
 use interface::screens;
@@ -592,7 +592,6 @@ fn play(
     pad2: &mut pads::Pad<impl OutputPin, impl OutputPin, impl InputPin>,
     timer: &mut Delay,
 ) {
-    let mut overscan = Overscan::default();
     // botões que já estavam seguros (o A que abriu o jogo, o que fechou o menu) só chegam ao
     // jogo depois de soltos
     let mut held_before = u16::MAX;
@@ -609,7 +608,7 @@ fn play(
         held_before &= s1;
         let s1 = s1 & !held_before;
         if s1 & QUIT == QUIT {
-            match game_menu(nes, canvas, ui, title, overscan.crop, pad1, timer) {
+            match game_menu(nes, canvas, ui, title, pad1, timer) {
                 GameAction::Resume | GameAction::Shader => {}
                 GameAction::Reset => nes.reset(),
                 GameAction::Quit => return,
@@ -639,8 +638,7 @@ fn play(
         busy += (timer.get_counter() - started).to_micros();
         fetches += u64::from(acc);
         misses += u64::from(miss);
-        overscan.update(&nes.bus.ppu.fb, nes.bus.ppu.mask);
-        video::show_nes(&nes.bus.ppu.fb, overscan.crop);
+        video::show_nes(&nes.bus.ppu.fb, !ui.show_edges);
         alive();
         frames += 1;
         if frames == 300 {
@@ -670,7 +668,6 @@ fn game_menu(
     canvas: &mut Canvas,
     ui: &mut Menu,
     title: &str,
-    crop: bool,
     pad: &mut pads::Pad<impl OutputPin, impl OutputPin, impl InputPin>,
     timer: &mut Delay,
 ) -> GameAction {
@@ -685,7 +682,7 @@ fn game_menu(
             Some(a) => return a,
             None => {}
         }
-        m.draw(canvas, &nes.bus.ppu.fb, crop, title, ui);
+        m.draw(canvas, &nes.bus.ppu.fb, title, ui);
         show(canvas);
     }
 }
