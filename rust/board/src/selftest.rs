@@ -62,13 +62,16 @@ pub fn run<D: DelayNs + Copy>(
         let (mut sum, mut worst, mut worst_at, mut over) = (0u64, 0u32, 0u32, 0u32);
         let (mut misses, mut image) = (0u64, trial::DIGEST);
         let late = video::late();
+        // com o som de verdade, como no jogo
+        let mut dc = (0, 0);
         for f in 0..frames {
             let start = timer.get_counter();
             xip_clear();
             let stop = quit(timer);
             nes.bus.pad = [trial::buttons(f), 0];
+            nes.set_sample_period(59_561, 2 * video::SAMPLES_PER_FRAME);
             nes.run_frame();
-            let _ = nes.take_samples(&mut []);
+            crate::send_sound(&mut *nes, &mut dc);
             video::copy_nes(&nes.bus.ppu.fb);
             let us = (timer.get_counter() - start).to_micros() as u32;
             misses += u64::from(xip_misses().1);
@@ -103,6 +106,10 @@ pub fn run<D: DelayNs + Copy>(
             name
         );
     }
+    log!(
+        "autoteste: {} amostras de silencio desde o boot",
+        video::silence()
+    );
     log!(
         "autoteste: pilhas livres {} e {} bytes",
         crate::stack_free(),

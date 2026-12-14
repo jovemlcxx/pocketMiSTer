@@ -18,6 +18,9 @@
 //! - Scanlines: as linhas ímpares da saída saem de uma linha preta pronta, sem trabalho a mais.
 //! - Por pista, dois canais de DMA se revezam linha a linha (um encadeia no outro); quando um
 //!   termina, a interrupção aponta-o para a linha depois da seguinte. Uma linha inteira de folga.
+//! - No 640x480 o sinal é HDMI, com som: cada apagamento horizontal leva um data island
+//!   ([`interface::hdmi`]), que a interrupção escreve no buffer da linha que acabou de começar.
+//!   Com a imagem larga do overclock não há lugar para ele, e o sinal é DVI, sem som.
 //! - O núcleo 1 codifica cada linha da tela num de dois buffers, duas linhas de saída à frente.
 //!   No tempo que sobra ele desenha as linhas do NES que o núcleo 0 deixa na fila da PPU
 //!   ([`draw_line`]).
@@ -28,8 +31,9 @@
 use crate::clock;
 use core::ops::Range;
 use core::ptr::{addr_of, addr_of_mut};
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI16, AtomicU32, Ordering};
 use interface::canvas::{Canvas, HEIGHT, WIDTH};
+use interface::hdmi::{self, Island, Packet};
 use interface::menu::Menu;
 use interface::shader::{self, SHADERS};
 use interface::theme::NES_PALETTE;
@@ -52,6 +56,171 @@ const _: () = assert!(MAX_ACTIVE + WIDE_BLANK <= MAX_WORDS);
 pub fn set_mode(sys_hz: u32) {
     let wide = line_words(sys_hz) >= MAX_ACTIVE + WIDE_BLANK;
     H_ACTIVE.store(h_active(wide) as u32, Ordering::Relaxed);
+    HDMI.store(!wide, Ordering::Relaxed);
+}
+
+/// o sinal é HDMI, com som
+static HDMI: AtomicBool = AtomicBool::new(false);
+/// Amostras por quadro de vídeo (44,1 kHz a 60 quadros), e o relógio do som que a tela refaz:
+/// 25,2 MHz * N / (128 * CTS) = 44100.
+pub const SAMPLES_PER_FRAME: u64 = 735;
+const AUDIO_CTS: u32 = 28_000;
+const AUDIO_N: u32 = 6272;
+
+/// A fila do som, do núcleo 0 para o 1.
+const RING: usize = 2048;
+static SOUND: [AtomicI16; RING] = [const { AtomicI16::new(0) }; RING];
+/// amostras já postas e já tiradas, sem voltar a zero
+static PUT: AtomicU32 = AtomicU32::new(0);
+static TAKEN: AtomicU32 = AtomicU32::new(0);
+/// amostras de silêncio postas por falta de som, desde que o vídeo ligou
+static SILENCE: AtomicU32 = AtomicU32::new(0);
+
+/// as palavras de uma linha, para o tratador do DMA
+static WORDS: AtomicU32 = AtomicU32::new(0);
+
+/// Põe amostras mono na fila do som. O que não couber se perde.
+pub fn push_sound(samples: &[i16]) {
+    let mut put = PUT.load(Ordering::Relaxed);
+    let free = RING - put.wrapping_sub(TAKEN.load(Ordering::Acquire)) as usize;
+    for &s in samples.iter().take(free) {
+        SOUND[put as usize % RING].store(s, Ordering::Relaxed);
+        put = put.wrapping_add(1);
+    }
+    PUT.store(put, Ordering::Release);
+}
+
+/// quantas amostras de silêncio foram postas por falta de som
+pub fn silence() -> u32 {
+    SILENCE.load(Ordering::Relaxed)
+}
+
+/// O que sai de som, linha a linha. Só o tratador do DMA usa.
+struct Sound {
+    /// a linha do pacote pronto em `island`, e as palavras depois da imagem dessa linha
+    line: u32,
+    island: Island,
+    /// a linha leva o pacote vazio, o de [`EMPTY`] com este índice
+    empty: Option<usize>,
+    /// amostras devidas, em quintos: cada linha de 31,5 kHz pede 7/5 de amostra
+    due: u32,
+    /// posição no bloco de 192 quadros do IEC 60958
+    block: u32,
+    frame: u32,
+    /// a fila já juntou folga para o som sair sem buracos
+    primed: bool,
+}
+
+/// o pacote vazio pronto, fora e dentro do pulso vertical
+static mut EMPTY: [Island; 2] = [[[0; hdmi::ISLAND_WORDS]; 3]; 2];
+
+static mut NOW: Sound = Sound {
+    line: u32::MAX,
+    island: [[0; hdmi::ISLAND_WORDS]; 3],
+    empty: None,
+    due: 0,
+    block: 0,
+    frame: 0,
+    primed: false,
+};
+
+impl Sound {
+    /// O pacote da linha `l` do quadro: os InfoFrames e o relógio no apagamento vertical, e o som
+    /// quando há 4 amostras devidas. `None`: a linha leva o pacote vazio, que já está pronto.
+    fn packet(&mut self, l: u32) -> Option<Packet> {
+        self.due += 7;
+        if l == V_ACTIVE {
+            self.frame = self.frame.wrapping_add(1);
+            return Some(if self.frame & 1 == 0 {
+                Packet::audio_info()
+            } else {
+                Packet::video_info()
+            });
+        }
+        if l == V_ACTIVE + 1 {
+            return Some(Packet::clock_regeneration(AUDIO_CTS, AUDIO_N));
+        }
+        // montar um pacote custa caro para este núcleo: só cheios, um a cada três linhas
+        if self.due < 20 {
+            return None;
+        }
+        let n = 4;
+        self.due -= 5 * n;
+        let mut samples = [0i16; 4];
+        let taken = TAKEN.load(Ordering::Relaxed);
+        let have = PUT.load(Ordering::Acquire).wrapping_sub(taken);
+        // Começa a tirar com um quadro e meio na fila: o núcleo 0 põe um quadro de uma vez, em
+        // qualquer ponto do quadro de vídeo.
+        self.primed = have >= n && (self.primed || have >= 1100);
+        if self.primed {
+            for (k, s) in samples.iter_mut().take(n as usize).enumerate() {
+                *s = SOUND[(taken as usize + k) % RING].load(Ordering::Relaxed);
+            }
+            TAKEN.store(taken.wrapping_add(n), Ordering::Release);
+        } else {
+            SILENCE.store(SILENCE.load(Ordering::Relaxed) + n, Ordering::Relaxed);
+        }
+        let packet = Packet::audio(&samples, self.block);
+        self.block = (self.block + n) % 192;
+        Some(packet)
+    }
+}
+
+/// palavras do island e do fim do apagamento (preâmbulo e guarda da imagem)
+const ISLAND_AT: usize = 8;
+const TAIL: usize = 5;
+
+/// Escreve no apagamento da linha absoluta `abs`, na pista `lane`, o island e o fim dele. A linha
+/// está saindo, e o DMA ainda está na imagem: `buffer` é de onde ele a lê.
+///
+/// # Safety
+/// Só o tratador do DMA, com `buffer` sendo uma linha inteira de HDMI (imagem e apagamento).
+unsafe fn patch(abs: u32, lane: usize, buffer: *mut u32, words: usize) {
+    // SAFETY: garantido por quem chama; NOW é só daqui.
+    unsafe {
+        let now = &mut *addr_of_mut!(NOW);
+        let l = abs % V_TOTAL;
+        if now.line != abs {
+            now.line = abs;
+            let vsync = (V_ACTIVE + V_FRONT..V_ACTIVE + V_FRONT + V_SYNC).contains(&l);
+            now.empty = match now.packet(l) {
+                Some(packet) => {
+                    packet.encode(&mut now.island, vsync);
+                    None
+                }
+                None => Some(usize::from(vsync)),
+            };
+        }
+        let at = buffer.add(active() + ISLAND_AT);
+        let island = match now.empty {
+            Some(v) => &(*addr_of!(EMPTY))[v],
+            None => &now.island,
+        };
+        for (k, &w) in island[lane].iter().enumerate() {
+            at.add(k).write_volatile(w);
+        }
+        // antes de uma linha de imagem vão o preâmbulo dela (4 palavras) e a guarda (1)
+        let video = (l + 1) % V_TOTAL < V_ACTIVE;
+        let quiet = ctrl(
+            lane,
+            false,
+            (V_ACTIVE + V_FRONT..V_ACTIVE + V_FRONT + V_SYNC).contains(&l),
+        );
+        let preamble = match lane {
+            1 => word(CTRL[1], CTRL[1]),
+            _ => quiet,
+        };
+        let tail = buffer.add(words - TAIL);
+        for k in 0..TAIL - 1 {
+            tail.add(k)
+                .write_volatile(if video { preamble } else { quiet });
+        }
+        tail.add(TAIL - 1).write_volatile(if video {
+            hdmi::VIDEO_GUARD[lane]
+        } else {
+            quiet
+        });
+    }
 }
 
 /// as palavras da imagem numa linha
@@ -95,7 +264,13 @@ static mut VSYNC: [u32; MAX_WORDS] = [0; MAX_WORDS];
 static mut IDLE: u32 = word(CTRL[0], CTRL[0]);
 /// A linha preta das scanlines, com o apagamento de uma linha de imagem: uma para a pista 0, a
 /// dos sincronismos, e uma para as outras duas.
-static mut DARK: [[u32; MAX_WORDS]; 2] = [[0; MAX_WORDS]; 2];
+static mut DARK: [[u32; MAX_WORDS]; 3] = [[0; MAX_WORDS]; 3];
+/// No HDMI as pistas 1 e 2 também levam o island no apagamento vertical, e precisam da linha toda.
+static mut BLANK12: [[u32; HDMI_WORDS]; 2] = [[0; HDMI_WORDS]; 2];
+/// as palavras de uma linha a 252 MHz, a única largura com HDMI
+const HDMI_WORDS: usize = line_words(clock::MODES[0].hz());
+/// de onde cada canal de DMA está lendo
+static mut SOURCE: [u32; 6] = [0; 6];
 /// cor da paleta (256) -> palavra de cada pista, com o mesmo símbolo duas vezes
 static mut COLOR: [[[u32; 3]; 256]; 2] = [[[0; 3]; 256]; 2];
 
@@ -243,11 +418,33 @@ fn build_tables(words: usize) {
             line[..active].fill(black);
             hblank(&mut line[..words], active, lane, false);
         }
+        if HDMI.load(Ordering::Relaxed) {
+            for (k, line) in (*addr_of_mut!(BLANK12)).iter_mut().enumerate() {
+                line[..active].fill(ctrl(k + 1, false, false));
+                hblank(&mut line[..words], active, k + 1, false);
+            }
+        }
         let blank = &mut *core::ptr::addr_of_mut!(BLANK);
         let vsync = &mut *core::ptr::addr_of_mut!(VSYNC);
         for (line, on) in [(blank, false), (vsync, true)] {
             line[..active].fill(ctrl(0, false, on));
             hblank(&mut line[..words], active, 0, on);
+        }
+        // o preâmbulo do island, nas pistas 1 e 2: os 8 pontos antes do pulso horizontal
+        if HDMI.load(Ordering::Relaxed) {
+            let preamble = word(CTRL[1], CTRL[1]);
+            let lines = &mut *addr_of_mut!(LINES);
+            let dark = &mut *addr_of_mut!(DARK);
+            let blank = &mut *addr_of_mut!(BLANK12);
+            let lanes = lines
+                .iter_mut()
+                .flat_map(|b| &mut b[1..])
+                .chain(&mut dark[1..])
+                .map(|l| &mut l[..])
+                .chain(blank.iter_mut().map(|l| &mut l[..]));
+            for line in lanes {
+                line[active + ISLAND_AT / 2..active + ISLAND_AT].fill(preamble);
+            }
         }
     }
 }
@@ -255,14 +452,17 @@ fn build_tables(words: usize) {
 /// De onde o DMA da pista `lane` tira a linha absoluta `abs`: o endereço, e se ele anda (`false`:
 /// a mesma palavra a linha toda).
 fn line_source(abs: u32, lane: usize) -> (u32, bool) {
+    let hdmi = HDMI.load(Ordering::Relaxed);
     let l = abs % V_TOTAL;
     // SAFETY: só se tira o endereço; o conteúdo é escrito pelo núcleo 1 fora da janela de leitura.
     unsafe {
         if l < V_ACTIVE && l % 2 == 1 && SCANLINES.load(Ordering::Relaxed) {
-            (core::ptr::addr_of!(DARK[lane.min(1)]) as u32, true)
+            (core::ptr::addr_of!(DARK[lane]) as u32, true)
         } else if l < V_ACTIVE {
             let line = core::ptr::addr_of!(LINES[((l / 2) & 1) as usize][lane]);
             (line as u32, true)
+        } else if lane != 0 && hdmi {
+            (core::ptr::addr_of!(BLANK12[lane - 1]) as u32, true)
         } else if lane != 0 {
             (core::ptr::addr_of!(IDLE) as u32, false)
         } else if (V_ACTIVE + V_FRONT..V_ACTIVE + V_FRONT + V_SYNC).contains(&l) {
@@ -281,6 +481,8 @@ unsafe fn aim(dma: &pac::dma::RegisterBlock, ch: usize, abs: u32) {
     let lane = ch / 2;
     let (addr, moves) = line_source(abs, lane);
     let c = dma.ch(ch);
+    // SAFETY: só o núcleo 1 usa SOURCE.
+    unsafe { SOURCE[ch] = addr };
     // SAFETY: garantido por quem chama; o registrador `al1_ctrl` não dispara o canal.
     unsafe {
         c.ch_read_addr().write(|w| w.bits(addr));
@@ -400,10 +602,19 @@ fn encode_row(row: usize, layout: &Layout, mask: u32, frame: u32) {
             let cells = &*addr_of!(CELLS);
             let pattern = &(&(*addr_of!(PATTERN))[row % rows])[..period];
             // a máscara é presa aos pontos da saída, e não à imagem
-            let phases = pattern.iter().cycle().skip(layout.image.start % period);
-            for ((((b, g), r), &[x, y]), &[p, q]) in out.zip(&layout.columns).zip(phases) {
-                let first = &cells[usize::from(p)][usize::from(src[usize::from(x)] & 63)];
-                let second = &cells[usize::from(q)][usize::from(src[usize::from(y)] & 63)];
+            // contado à mão: o `cycle().skip()` vira uma chamada que roda da flash
+            let mut at = layout.image.start % period;
+            for (((b, g), r), &[x, y]) in out.zip(&layout.columns) {
+                let [p, q] = pattern[at];
+                at = if at + 1 == period { 0 } else { at + 1 };
+                // SAFETY: `columns` só tem colunas da tela (`Layout::set`), `p` e `q` são células
+                // da máscara (`shader::tile`), e a cor tem 6 bits.
+                let first = cells
+                    .get_unchecked(usize::from(p))
+                    .get_unchecked(usize::from(*src.get_unchecked(usize::from(x)) & 63));
+                let second = cells
+                    .get_unchecked(usize::from(q))
+                    .get_unchecked(usize::from(*src.get_unchecked(usize::from(y)) & 63));
                 let mix = |lane: usize| first[lane] & FIRST | second[lane] & !FIRST;
                 [*b, *g, *r] = [mix(0), mix(1), mix(2)];
             }
@@ -529,15 +740,24 @@ fn DMA_IRQ_0() {
         let done = dma.ints0().read().bits() & 0b11_1111;
         dma.ints0().write(|w| w.bits(done));
         let next = &mut *core::ptr::addr_of_mut!(NEXT);
-        #[expect(clippy::needless_range_loop, reason = "ch é o número do canal de DMA")]
         for ch in 0..6usize {
             if done & (1 << ch) != 0 {
                 if ch / 2 == 0 {
                     // a linha que este canal acabou de mandar + 1 é a que sai agora
                     LINE.store(next[ch] - 1, Ordering::Release);
                 }
+                // a linha que o parceiro deste canal está mandando agora
+                let (now, buffer) = (next[ch] - 1, SOURCE[ch ^ 1]);
                 aim(dma, ch, next[ch]);
                 next[ch] += 2;
+                if HDMI.load(Ordering::Relaxed) {
+                    patch(
+                        now,
+                        ch / 2,
+                        buffer as *mut u32,
+                        WORDS.load(Ordering::Relaxed) as usize,
+                    );
+                }
             }
         }
     }
@@ -580,7 +800,12 @@ fn frame_start(f: u32) -> u32 {
 /// Laço do núcleo 1: liga o vídeo e codifica as linhas da tela à frente da varredura.
 pub fn run(sys_hz: u32) -> ! {
     let words = line_words(sys_hz).min(MAX_WORDS);
+    WORDS.store(words as u32, Ordering::Relaxed);
     build_tables(words);
+    // SAFETY: o vídeo ainda não ligou, e o tratador do DMA não roda.
+    for (v, island) in unsafe { &mut *addr_of_mut!(EMPTY) }.iter_mut().enumerate() {
+        Packet::default().encode(island, v == 1);
+    }
     let mut sizes = widths();
     let mut layouts = [Layout::EMPTY; 2];
     set_layouts(&mut layouts, sizes);
@@ -600,6 +825,9 @@ pub fn run(sys_hz: u32) -> ! {
         for row in 2..HEIGHT {
             wait_line(base + 2 * row as u32 - 2);
             encode_row(row, &layouts[shown], mask, f);
+            // Ao menos uma linha do NES por linha da tela, haja folga ou não: sem isto, um vídeo
+            // atrasado para de desenhar o jogo, e o núcleo 0 espera para sempre.
+            draw_line();
             let out = base + 2 * row as u32;
             if LINE.load(Ordering::Acquire).wrapping_sub(out) as i32 >= 0 {
                 LATE.store(LATE.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
