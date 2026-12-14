@@ -11,24 +11,55 @@ a imagem na tela.
 
 Toda a documentação é em português e vai passo a passo.
 
-> O projeto está em alfa. O emulador de NES já está completo e testado no computador. O firmware já roda na placa,
-> com imagem, o menu no estilo do MiSTer, jogos do cartão SD e um controle USB. Os 215 jogos da nossa coleção de
-> teste rodam nela a 60 quadros por segundo. Ainda falta o som.
+> O projeto está em alfa. Na placa já funcionam a imagem e o som pelo HDMI, o menu no estilo do MiSTer, os jogos
+> do cartão SD, os saves, os controles de Super Nintendo e um controle USB. Os 215 jogos de NES da nossa coleção
+> de teste rodam a 60 quadros por segundo.
+
+![Ligação dos controles na placa](hardware/pocketmister-wiring.png)
+
+## Por onde começar
+
+| Você quer | Leia |
+|---|---|
+| Montar o seu | [Guia de montagem](docs/build-guide.md): peças, solda, gravação e primeira ligação |
+| Ligar os fios | [Parte elétrica](hardware/README.md): esquema dos controles e pinagem completa da placa |
+| Usar | [Guia de uso](docs/user-guide.md): menus, botões, ajustes, cartão e saves |
+| Entender ou mexer no código | As seções abaixo e a [lista de documentos](#documentação) |
+
+## O que ele faz hoje
+
+| Parte | Estado |
+|---|---|
+| Console | NES (Nintendinho), com os cartuchos mais comuns |
+| Imagem | HDMI, 640x480 a 60 Hz, jogo em 4:3, com pixel perfeito e scanlines reguláveis |
+| Som | Pelo HDMI, com todos os canais do NES e os chips extras de alguns cartuchos |
+| Jogos | No cartão micro SD (FAT32), até 256 na lista |
+| Controles | Dois de Super Nintendo pelos pinos da placa, ou um USB |
+| Menu | Lista de jogos, favoritos, recentes, 9 esquemas de cores, português e inglês |
+| Saves | Jogos com bateria gravam no cartão |
+| Ainda falta | Salvar estado, subpastas no cartão, outros consoles |
 
 ## Do que você precisa
 
-Uma Waveshare RP2350-PiZero, que já vem com 16 MB de flash, entrada de micro SD e saída mini HDMI.
+- Uma Waveshare RP2350-PiZero, que já vem com 16 MB de flash, entrada de micro SD e saída mini HDMI.
+- Um chip de memória PSRAM APS6404L-3SQR-SN, de 8 MB, soldado no espaço que a placa reserva para ele.
+- Um cartão micro SD e um cabo ou adaptador de mini HDMI para HDMI.
+- Um ou dois conectores de controle de Super Nintendo, com 5 fios cada.
 
-Um chip de memória PSRAM APS6404L-3SQR-SN, de 8 MB, soldado no espaço que a placa deixa reservado para ele.
+A lista completa, com ferramentas e o passo a passo, está no [guia de montagem](docs/build-guide.md).
 
-Dois conectores de controle de Super Nintendo e um adaptador de mini HDMI para HDMI. A imagem sai em 4:3,
-centralizada. Se o monitor esticar a imagem para a tela toda, como muitos 16:9 e ultrawide fazem, escolha o formato
-dele no menu, em Ajustes > Monitor: a imagem volta a 4:3, com faixas pretas dos lados.
+### Ligação dos controles, em resumo
 
-Em Ajustes dá para ligar também o pixel perfeito, em que cada ponto do jogo vira um bloco de largura inteira (a imagem fica um
-pouco fora de 4:3; num monitor 21:9 pede o overclock, que manda uma linha mais larga), e as scanlines, as linhas escuras da TV de tubo.
+| Sinal | Pino do conector SNES | Controle 1 (pino do header) | Controle 2 (pino do header) |
+|---|---|---|---|
+| 5V | 1 | 2 | 4 |
+| clock | 2 | 19 | 29 |
+| latch | 3 | 23 | 21 |
+| data | 4 | 32 | 31 |
+| GND | 7 | 6 | 34 |
 
-O esquema de ligação está na pasta [`hardware/`](hardware/).
+O header desta placa **não** segue a numeração de GPIO do Raspberry Pi em todos os pinos. A pinagem dos 40 pinos e
+dos pinos internos (HDMI, cartão, PSRAM, USB) está em [`hardware/README.md`](hardware/README.md).
 
 ## Como o projeto está organizado
 
@@ -49,7 +80,7 @@ Dentro de `rust/`, cada pasta cuida de uma coisa:
 O que já foi feito e o que falta está em `rust/MAP.md`. As decisões de projeto, com o motivo de cada uma, estão em
 `rust/DECISIONS.md`.
 
-## Onde estamos
+## Como o emulador é testado
 
 O processador do NES bate instrução por instrução com o `nestest`, o teste de referência mais usado. Das ROMs de teste
 da comunidade que dizem sozinhas se passaram, o emulador passa nas 130.
@@ -61,27 +92,8 @@ A imagem de cada jogo também é comparada com a do Mesen, por 90 segundos de jo
 todos os quadros e 77 têm diferenças mínimas. Os 8 que sobram, e o motivo de cada diferença, estão na ADR-018 de
 `rust/DECISIONS.md`.
 
-Os cartuchos suportados são NROM, MMC1 a MMC5, UxROM, CNROM, AxROM, VRC2, VRC4, VRC6, Namco 163, FME-7 e mais alguns
-menos comuns: os 215 jogos da coleção abrem. O som tem todos os canais do NES e mais os chips extras do Castlevania III
-japonês e do Gimmick. O save dos jogos que têm bateria funciona no computador, e na placa ainda não é gravado no cartão.
-
-Na placa, os 215 jogos da coleção de teste rodam com todo quadro dentro do prazo, sem overclock. O quadro tem 16,7 ms,
-e o jogo mediano gasta 5,81 ms. As medidas, e o que ainda falta polir, estão em
-[`docs/optimization-plan.md`](docs/optimization-plan.md). O que cabe nesta placa além do NES está em
-[`docs/performance-and-snes.md`](docs/performance-and-snes.md).
-
-O menu roda na placa: a lista de sistemas, os jogos do cartão em ordem alfabética, favoritos, recentes e os ajustes
-(cores, fundo, idioma, monitor, pixel perfeito, scanlines e overclock). Dentro do jogo, Select+Start
-abre o menu do jogo, com continuar, reset, scanlines e voltar ao menu (o A em scanlines abre a prévia sobre o jogo). Ajustes, favoritos, recentes e os saves
-dos jogos com bateria ficam na pasta `PMISTER` do cartão. As scanlines vão de 0% a 100%: é quanto as linhas
-ímpares escurecem. A placa não tem relógio com bateria, então não guarda data nem hora.
-
-A placa liga a 252 MHz, e isso basta para os 215 jogos. Quem quiser mais folga liga o overclock de 336 MHz em Ajustes.
-Ele passa bastante do que o fabricante do chip garante (150 MHz), e a sua placa pode aguentar menos que a nossa. Se a
-imagem sumir ou a placa travar, é só desligar e ligar: ela sempre volta em 252 MHz.
-
-Depois do NES vêm outros consoles, começando pelo Super Nintendo, sempre usando o Mesen2 como referência. O plano
-está em [`docs/consoles-roadmap.md`](docs/consoles-roadmap.md).
+Na placa, os 215 jogos rodam com todo quadro dentro do prazo, sem overclock. O quadro tem 16,7 ms, e o jogo mediano
+gasta 5,81 ms. As medidas estão em [`docs/optimization-plan.md`](docs/optimization-plan.md).
 
 ## Rodando no computador
 
@@ -98,6 +110,9 @@ cargo xtask simulate                     # telas do menu em PNG
 ```
 
 ## Gravando na placa
+
+O passo a passo para quem está montando está no [guia de montagem](docs/build-guide.md). Aqui ficam os comandos
+de quem desenvolve.
 
 ```sh
 cd board && cargo run --release                  # compila e grava o firmware (placa em modo BOOTSEL)
@@ -140,11 +155,22 @@ cargo xtask board --clock 1              # no overclock
 cargo xtask signal sinal.png             # uma foto da tela que sai nos pinos do HDMI, no menu ou num jogo
 ```
 
-O controle USB vai na outra porta, a "PIO-USB", com um adaptador OTG. Até agora foi testado um só, um 8BitDo SN30
-no modo de Xbox 360 (XInput); o código para controles HID comuns existe, mas ainda não viu nenhum. Aparelho de
-baixa velocidade não funciona nessa porta (ADR-013).
-
 Nenhum jogo vem junto com o projeto. Use só os que você tem direito de usar.
+
+## Documentação
+
+| Documento | Assunto |
+|---|---|
+| [`docs/build-guide.md`](docs/build-guide.md) | Montagem passo a passo e solução de problemas |
+| [`docs/user-guide.md`](docs/user-guide.md) | Menus, botões, ajustes, cartão e saves |
+| [`hardware/README.md`](hardware/README.md) | Esquema elétrico dos controles e todas as pinagens |
+| [`docs/frontend-and-sd.md`](docs/frontend-and-sd.md) | Projeto do menu, do cartão SD e do firmware por baixo |
+| [`docs/optimization-plan.md`](docs/optimization-plan.md) | Medidas de desempenho na placa e o que foi otimizado |
+| [`docs/performance-and-snes.md`](docs/performance-and-snes.md) | O que cabe nesta placa além do NES |
+| [`docs/consoles-roadmap.md`](docs/consoles-roadmap.md) | Próximos consoles, começando pelo Super Nintendo |
+| [`rust/MAP.md`](rust/MAP.md) | O que já foi feito e o que falta |
+| [`rust/DECISIONS.md`](rust/DECISIONS.md) | As decisões de projeto, com o motivo de cada uma |
+| [`rust/GLOSSARY.md`](rust/GLOSSARY.md) | Os termos usados no código e nos textos |
 
 ## Por que um emulador próprio
 

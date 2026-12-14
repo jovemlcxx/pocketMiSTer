@@ -47,8 +47,13 @@ Anotados a pedido do usuário; entram depois do firmware da RP2350 (unidade 11).
 | Relógio | liga em 252 MHz; 336 MHz por escolha no menu (ADR-022), com três jogos pesados no prazo por 2 min 30 s cada | `cargo xtask board --clock 1 --minutes 2` |
 | Firmware | `clock.rs` (relógio e tensão), `video.rs` (DVI e o desenho das linhas no segundo núcleo), `sd.rs`, `psram.rs`, `usbh.rs`, `pads.rs`, `serial.rs`, `selftest.rs` (autoteste), `probe.rs` (lê os pinos do HDMI) e `crash.rs` (onde parou). Se o laço principal fica 8 s sem responder, o watchdog reinicia a placa | o log do boot, pela porta serial |
 
-Falta na placa: som (HDMI com ilhas de dados ou PWM), gravar qualquer coisa no cartão (saves, ajustes, favoritos),
-subpastas, os conectores de controle de Super Nintendo, e conferir com gente o monitor e o controle USB em 336 MHz.
+Feito em 14/12/2026: som pelo HDMI nos dois relógios (ilhas de dados, 44,1 kHz), sons de navegação no menu, ajustes,
+favoritos, recentes e saves de bateria no cartão, e os conectores de controle de Super Nintendo. O controle 1 foi
+testado com um receptor 8BitDo SN30 2.4G; os pinos estão em [`hardware/README.md`](../hardware/README.md), tirados do
+esquema da Waveshare (o header não segue a numeração do Raspberry Pi em todos os pinos).
+
+Falta na placa: subpastas, estados (save states), testar o controle 2 com um controle de verdade, e conferir com gente
+o monitor e o controle USB em 336 MHz.
 
 Escopo do cartão SD, do backend e do caminho até a tela: [`docs/frontend-and-sd.md`](../docs/frontend-and-sd.md)
 (pastas `nes/`, `snes/`, `pico8/` na raiz, cada uma com `bios/`, `saves/` e `estados/`).
