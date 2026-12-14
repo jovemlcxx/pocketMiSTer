@@ -103,5 +103,10 @@ pub fn run<D: DelayNs + Copy>(
             name
         );
     }
+    log!(
+        "autoteste: pilhas livres {} e {} bytes",
+        crate::stack_free(),
+        crate::core1_stack_free()
+    );
     log!("autoteste: fim");
 }

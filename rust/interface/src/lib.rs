@@ -8,6 +8,7 @@
 pub mod background;
 pub mod canvas;
 pub mod catalog;
+pub mod hdmi;
 pub mod lang;
 pub mod menu;
 pub mod screens;
