@@ -6,6 +6,8 @@ use crate::ppu::{H, W};
 
 /// quantos quadros de cada jogo os testes rodam (30 segundos)
 pub const FRAMES: u32 = 1800;
+/// quadros de um minuto a mais, para quem pede um teste mais longo
+pub const MINUTE: u32 = 3600;
 
 /// Botão, quadro em que é apertado e por quantos: Start várias vezes para passar das telas de
 /// título, depois andar, pular e atirar.
@@ -20,12 +22,45 @@ pub const SCRIPT: &[(u8, u32, u32)] = &[
     (pad::B, 1200, 30),
 ];
 
-/// Controle 1 no quadro `f` segundo o roteiro.
+/// Controle 1 no quadro `f`: o roteiro e, depois dele, um jogador sorteado.
 pub fn buttons(f: u32) -> u8 {
+    if f >= FRAMES {
+        return wander(f);
+    }
     SCRIPT
         .iter()
         .filter(|(_, from, dur)| f >= *from && f < from + dur)
         .fold(0, |m, (b, _, _)| m | b)
+}
+
+/// Um jogador sorteado, mas sempre o mesmo: quase sempre anda para a direita, pula e atira. A cada
+/// 20 segundos aperta Start duas vezes, que passa de um "aperte Start" e, no meio do jogo, pausa e
+/// volta.
+fn wander(f: u32) -> u8 {
+    match f % 1200 {
+        0..5 | 60..65 => return pad::START,
+        5..70 => return 0,
+        _ => {}
+    }
+    let dice = |n: u32| {
+        let x = (n ^ n >> 16).wrapping_mul(0x045D_9F3B);
+        let x = (x ^ x >> 16).wrapping_mul(0x045D_9F3B);
+        x ^ x >> 16
+    };
+    // uma direção a cada 48 quadros, e os dois botões sorteados de novo a cada 8
+    let go = match dice(f / 48) % 10 {
+        0..4 => pad::RIGHT,
+        4 => pad::RIGHT | pad::UP,
+        5 => pad::RIGHT | pad::DOWN,
+        6 => pad::LEFT,
+        7 => pad::UP,
+        8 => pad::DOWN,
+        _ => 0,
+    };
+    let act = dice(!(f / 8));
+    let jump = if act & 3 == 0 { pad::A } else { 0 };
+    let fire = if act & 4 == 0 { pad::B } else { 0 };
+    go | jump | fire
 }
 
 /// Soma de verificação (FNV, de 4 em 4 bytes) de `bytes`, a partir de `h`: passar a soma de um
@@ -43,4 +78,23 @@ pub const DIGEST: u32 = 2_166_136_261;
 /// [`digest`] de um quadro.
 pub fn digest_frame(h: u32, fb: &[[u8; W]; H]) -> u32 {
     digest(h, fb.as_flattened())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wanders_after_the_script() {
+        let held = |b: u8, f: core::ops::Range<u32>| f.filter(|&f| buttons(f) & b != 0).count();
+        assert_eq!(held(pad::RIGHT, 0..FRAMES), 600);
+        let long = FRAMES..FRAMES + 5 * MINUTE;
+        assert!(held(pad::RIGHT, long.clone()) > 9000);
+        for b in [pad::A, pad::B, pad::LEFT, pad::UP, pad::DOWN] {
+            assert!(held(b, long.clone()) > 1000);
+        }
+        // Start duas vezes a cada 20 segundos, e sozinho
+        assert_eq!(held(pad::START, long), 15 * 10);
+        assert_eq!(buttons(2400), pad::START);
+    }
 }

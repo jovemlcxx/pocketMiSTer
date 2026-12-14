@@ -34,15 +34,16 @@ mod usbh;
 mod video;
 
 use core::ops::Range;
-use core::ptr::addr_of_mut;
+use core::ptr::{addr_of, addr_of_mut};
+use embedded_hal::delay::DelayNs;
 use embedded_hal::digital::{InputPin, OutputPin};
 use interface::canvas::{Button, Canvas, HEIGHT, Overscan, WIDTH};
 use interface::catalog::{self, Item, Kind, System, Warning};
 use interface::menu::{GameAction, GameMenu, Menu, button};
 use interface::screens;
 use interface::video::Monitor;
-use nes_core::Nes;
 use nes_core::nes::LoadError;
+use nes_core::{Nes, trial};
 use rp235x_hal as hal;
 use rp235x_hal::Clock as _;
 use rp235x_hal::fugit::RateExtU32;
@@ -85,8 +86,9 @@ const PACK_MAX: usize = 8 << 20;
 /// a versão, no canto da tela inicial
 const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 
-/// pilha do núcleo 1 (o tamanho é em palavras: 2048 = 8 KB)
-static CORE1_STACK: Stack<2048> = Stack::new();
+/// pilha do núcleo 1, em palavras: 8 KB
+const CORE1_WORDS: usize = 2048;
+static CORE1_STACK: Stack<CORE1_WORDS> = Stack::new();
 /// O console mora num `static` e é religado no lugar a cada jogo (`Nes::restart`): tem 110 KB, e
 /// montado na pilha não cabe.
 static mut NES: Nes<'static> = Nes::blank();
@@ -175,6 +177,14 @@ fn paint_stack() {
             p = p.add(1);
         }
     }
+}
+
+/// Bytes da pilha do núcleo 1 que nunca foram usados desde o boot (ela nasce zerada).
+fn core1_stack_free() -> usize {
+    let start = addr_of!(CORE1_STACK).cast::<u32>();
+    // SAFETY: só lê dentro da pilha.
+    let unused = |&i: &usize| unsafe { start.add(i).read_volatile() } == 0;
+    (0..CORE1_WORDS).take_while(unused).count() * 4
 }
 
 /// Bytes da pilha que nunca foram usados desde o boot.
@@ -276,7 +286,12 @@ fn main() -> ! {
     let mut mc = Multicore::new(&mut p.PSM, &mut p.PPB, &mut sio.fifo);
     let cores = mc.cores();
     if let Some(stack) = CORE1_STACK.take() {
-        let _ = cores[1].spawn(stack, move || video::run(sys_hz));
+        let _ = cores[1].spawn(stack, move || {
+            // SAFETY: o começo da pilha deste núcleo. Passar dele vira uma falha, em vez de
+            // escrever calado por cima do que está antes (a do núcleo 0 é com a cortex-m-rt).
+            unsafe { cortex_m::register::msplim::write(addr_of!(CORE1_STACK) as u32) };
+            video::run(sys_hz)
+        });
     }
     // ele também desenha as linhas do NES (`video::draw_line`)
     // SAFETY: NES só é usado pelo núcleo 0, e a fila está vazia.
@@ -367,15 +382,18 @@ fn main() -> ! {
         let nes = unsafe { &mut *addr_of_mut!(NES) };
         let k = match choose(canvas, &mut ui, list, boot.overclock, &mut pad1, &mut timer) {
             Choice::Game(k) => k,
-            Choice::SelfTest(range) => {
+            Choice::SelfTest(range, minutes) => {
                 match &card {
                     Some(card) if on_card > 0 && psram_len > 0 => selftest::run(
                         nes,
                         card,
                         psram_len,
                         &games[..on_card],
-                        range,
-                        |t| pads::read_both(&mut pad1, &mut pad2, t).0 & QUIT == QUIT,
+                        (range, trial::FRAMES + minutes * trial::MINUTE),
+                        |t| {
+                            let wired = pads::read_both(&mut pad1, &mut pad2, t).0;
+                            (wired | usbh::pad() | serial::test_pad()) & QUIT == QUIT
+                        },
                         &mut timer,
                     ),
                     _ => log!("autoteste: precisa do cartao e da PSRAM"),
@@ -515,8 +533,8 @@ const QUIT: u16 = pads::snes::SELECT | pads::snes::START;
 enum Choice {
     /// abrir o jogo desta posição da lista
     Game(usize),
-    /// o PC pediu o autoteste, com estes jogos do cartão
-    SelfTest(Range<usize>),
+    /// o PC pediu o autoteste, com estes jogos do cartão e tantos minutos a mais de cada um
+    SelfTest(Range<usize>, u32),
 }
 
 /// O frontend até escolherem um jogo ou o PC pedir o autoteste. `overclock` diz em que relógio a
@@ -534,8 +552,8 @@ fn choose(
         if let Some(k) = ui.input(read_pad1(pad, timer), list) {
             return Choice::Game(k);
         }
-        if let Some(range) = serial::take_self_test() {
-            return Choice::SelfTest(range);
+        if let Some((range, minutes)) = serial::take_self_test() {
+            return Choice::SelfTest(range, minutes);
         }
         if let Some((index, millivolts)) = serial::take_clock() {
             clock::restart_in(index, millivolts, ui.pack());
@@ -595,6 +613,12 @@ fn play(
             (fetches, misses) = (0, 0);
             continue;
         }
+        // O PC quer ver a tela (`cargo xtask signal`): o jogo para enquanto ele pede as linhas. A
+        // tela do frontend está sem uso, e serve para a captura.
+        while let Some(line) = serial::take_probe() {
+            probe::run(line, canvas.px.as_flattened_mut());
+            timer.delay_ms(50);
+        }
         nes.bus.pad = [pads::to_nes(s1), pads::to_nes(s2)];
         if nes.bus.pad != last_pad {
             last_pad = nes.bus.pad;
@@ -609,7 +633,7 @@ fn play(
         busy += (timer.get_counter() - started).to_micros();
         fetches += u64::from(acc);
         misses += u64::from(miss);
-        overscan.update(&nes.bus.ppu.fb);
+        overscan.update(&nes.bus.ppu.fb, nes.bus.ppu.mask);
         video::show_nes(&nes.bus.ppu.fb, overscan.crop);
         alive();
         frames += 1;
@@ -617,10 +641,11 @@ fn play(
             let now = timer.get_counter();
             let us = (now - since).to_micros().max(1);
             log!(
-                "jogo: {} quadros/s, {} us de emulacao por quadro, pilha livre {} bytes",
+                "jogo: {} quadros/s, {} us de emulacao por quadro, pilhas livres {} e {} bytes",
                 300_000_000 / us,
                 busy / 300,
-                stack_free()
+                stack_free(),
+                core1_stack_free()
             );
             log!(
                 "jogo: por quadro, {} acessos a flash e {} faltas no cache dela",

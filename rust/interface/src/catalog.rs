@@ -146,7 +146,7 @@ pub fn initial(name: &str) -> char {
     }
 }
 
-/// Pastas primeiro, depois jogos; cada grupo em ordem alfabética pela [`chave`] do nome exibido.
+/// Pastas primeiro, depois jogos; cada grupo em ordem alfabética pela [`sort_key`] do nome exibido.
 pub fn sort_items(system: System, items: &mut [Item]) {
     items.sort_unstable_by(|a, b| {
         let pa = matches!(a.tipo, Kind::Folder);

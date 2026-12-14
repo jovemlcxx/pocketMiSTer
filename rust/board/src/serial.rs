@@ -8,8 +8,9 @@
 //!   stty -F /dev/ttyACM0 1200                            reinicia a placa em BOOTSEL
 //!   printf '\377\010\000' > /dev/ttyACM0                 aperta Start (0xFF, 7 bits baixos, 5 altos)
 //!
-//! `cargo xtask board` pede o autoteste (`selftest.rs`) com o quadro 0xFE e dois números de jogo,
-//! o primeiro e o seguinte ao último, cada um do mesmo jeito: 7 bits baixos, 7 altos. Com 0xFD e
+//! `cargo xtask board` pede o autoteste (`selftest.rs`) com o quadro 0xFE, dois números de jogo, o
+//! primeiro e o seguinte ao último, cada um do mesmo jeito (7 bits baixos, 7 altos), e quantos
+//! minutos de jogo sorteado vêm depois do roteiro de 30 segundos (0 a 15). Com 0xFD e
 //! um degrau de `clock::MODES` mais a tensão (em passos de 50 mV, 0 = a do degrau) ele reinicia a
 //! placa em outro relógio. Com 0xFC e o número de uma linha da tela, manda o que saiu nos pinos do
 //! HDMI a partir dela (`probe.rs`).
@@ -112,8 +113,8 @@ static LOG: Mutex<RefCell<Ring>> = Mutex::new(RefCell::new(Ring {
 }));
 /// botões mandados pelo PC, no formato do controle de SNES (`pads::snes`)
 static TEST_PAD: AtomicU16 = AtomicU16::new(0);
-/// autoteste pedido pelo PC: o primeiro jogo nos 14 bits baixos e o seguinte ao último nos 14
-/// altos (0 = nenhum pedido)
+/// autoteste pedido pelo PC: o primeiro jogo nos 14 bits baixos, o seguinte ao último nos 14
+/// de cima e os minutos a mais nos 4 que sobram (0 = nenhum pedido)
 static SELF_TEST: AtomicU32 = AtomicU32::new(0);
 /// troca de relógio pedida pelo PC, mais 1 (0 = nenhuma): o degrau nos 7 bits baixos e a tensão,
 /// em passos de 50 mV, nos altos
@@ -167,10 +168,12 @@ pub fn test_pad() -> u16 {
     TEST_PAD.load(Ordering::Relaxed)
 }
 
-/// Os jogos do autoteste que o PC pediu. Cada pedido vale uma vez.
-pub fn take_self_test() -> Option<Range<usize>> {
-    let asked = SELF_TEST.swap(0, Ordering::Relaxed) as usize;
-    (asked != 0).then_some((asked & 0x3FFF)..(asked >> 14))
+/// Os jogos do autoteste que o PC pediu, e quantos minutos a mais de cada um. Cada pedido vale uma
+/// vez.
+pub fn take_self_test() -> Option<(Range<usize>, u32)> {
+    let asked = SELF_TEST.swap(0, Ordering::Relaxed);
+    let number = |v: u32| (v & 0x3FFF) as usize;
+    (asked != 0).then_some((number(asked)..number(asked >> 14), asked >> 28))
 }
 
 /// O degrau de relógio que o PC pediu e a tensão, em milivolts (0 = a do degrau).
@@ -221,7 +224,7 @@ macro_rules! log {
 pub(crate) use log;
 
 /// Um byte vindo do PC. Quadros: 0xFF (botões), 0xFD (relógio) e 0xFC (sinal de vídeo) com 2
-/// bytes de valor, e 0xFE (autoteste) com 4; cada um leva 7 bits (< 0x80), os mais baixos
+/// bytes de valor, e 0xFE (autoteste) com 5; cada um leva 7 bits (< 0x80), os mais baixos
 /// primeiro.
 fn rx(rx: &mut Rx, b: u8) {
     match (rx.n, b) {
@@ -229,7 +232,7 @@ fn rx(rx: &mut Rx, b: u8) {
         (1.., b) if b < 0x80 => {
             rx.value |= u32::from(b) << (7 * (rx.n - 1));
             rx.n += 1;
-            let full = if rx.kind == 0xFE { 5 } else { 3 };
+            let full = if rx.kind == 0xFE { 6 } else { 3 };
             if rx.n < full {
                 return;
             }

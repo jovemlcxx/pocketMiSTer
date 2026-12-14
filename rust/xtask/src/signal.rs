@@ -142,7 +142,7 @@ fn capture(port: &mut Lines, from: usize) -> Result<Vec<u8>, String> {
     loop {
         let line = port
             .next(Duration::from_secs(5))
-            .ok_or("a placa não mandou o sinal (ela está no menu?)")?;
+            .ok_or("a placa não mandou o sinal (ela só manda no menu ou num jogo)")?;
         let Some(hex) = line.strip_prefix("sinal: ") else {
             continue;
         };
@@ -158,7 +158,8 @@ fn capture(port: &mut Lines, from: usize) -> Result<Vec<u8>, String> {
     }
 }
 
-/// `cargo xtask signal [--port COM5] [saida.png]`
+/// `cargo xtask signal [--port COM5] [saida.png]`, com a placa no menu ou num jogo, que para
+/// enquanto a tela é lida
 pub fn signal(args: &[String]) -> Result<bool, String> {
     let at = args.iter().position(|a| a == "--port");
     let asked = at.and_then(|at| args.get(at + 1)).map(String::as_str);

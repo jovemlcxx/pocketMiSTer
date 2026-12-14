@@ -159,7 +159,7 @@ fn game_frame() -> Option<(Box<[[u8; 256]; 240]>, bool)> {
     for f in 0..1000 {
         nes.bus.pad = [trial::buttons(f), 0];
         nes.run_frame();
-        overscan.update(&nes.bus.ppu.fb);
+        overscan.update(&nes.bus.ppu.fb, nes.bus.ppu.mask);
     }
     Some((Box::new(nes.bus.ppu.fb), overscan.crop))
 }

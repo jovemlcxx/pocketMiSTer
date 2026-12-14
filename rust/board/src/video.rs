@@ -11,7 +11,8 @@
 //! - Os dois símbolos de uma palavra se compensam: juntos têm 10 uns e 10 zeros ([`LEVEL`]). O
 //!   sinal fica balanceado sem contar disparidade, e cada cor vira uma consulta de tabela.
 //! - A tela é a do frontend (`interface::canvas`): 320x240 índices numa paleta de 256 cores, que
-//!   sai dobrada (640x480). No jogo, a imagem do NES (256x240) fica no meio dela, preto dos lados.
+//!   sai dobrada (640x480). No jogo, a imagem do NES (256x240) fica no meio dela, preto dos lados,
+//!   e sai com a proporção de uma TV ([`NES_VIEW`]).
 //! - Monitor que estica o 640x480 para a largura toda (16:9, 21:9): a tela sai apertada no meio
 //!   da linha, com faixas pretas dos lados, e o monitor a devolve a 4:3 ([`set_monitor`]).
 //! - Por pista, dois canais de DMA se revezam linha a linha (um encadeia no outro); quando um
@@ -27,7 +28,7 @@ use crate::clock;
 use core::ops::Range;
 use core::ptr::{addr_of, addr_of_mut};
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use interface::canvas::{Canvas, HEIGHT, WIDTH};
+use interface::canvas::{Canvas, HEIGHT, NES_VIEW, WIDTH};
 use interface::video::Monitor;
 use nes_core::ppu::{H, W};
 use rp235x_hal::pac;
@@ -82,6 +83,8 @@ static SIDES_DIRTY: AtomicBool = AtomicBool::new(true);
 /// Quantos pontos da linha de saída a tela ocupa (ver [`set_monitor`]); o núcleo 1 confere a cada
 /// quadro.
 static IMAGE_W: AtomicU32 = AtomicU32::new(H_ACTIVE as u32);
+/// A tela está com um jogo, e não com o frontend; o núcleo 1 confere a cada quadro.
+static IN_GAME: AtomicBool = AtomicBool::new(false);
 
 /// linha de tela (contagem absoluta, sem voltar a zero) que está saindo agora
 static LINE: AtomicU32 = AtomicU32::new(0);
@@ -250,28 +253,40 @@ unsafe fn aim(dma: &pac::dma::RegisterBlock, ch: usize, abs: u32) {
 
 /// Onde a tela entra na linha de saída. Só o núcleo 1 usa.
 struct Layout {
-    /// o pedido em [`IMAGE_W`] de que saiu
-    width: u32,
     /// as palavras da linha que a imagem ocupa
     image: Range<usize>,
+    /// a tela inteira, dobrada: cada coluna é uma palavra
+    doubled: bool,
     /// a coluna da tela em cada um dos dois pontos de cada palavra
     columns: [[u16; 2]; ACTIVE],
 }
 
 impl Layout {
-    fn new(width: u32) -> Self {
+    const EMPTY: Layout = Layout {
+        image: 0..0,
+        doubled: false,
+        columns: [[0; 2]; ACTIVE],
+    };
+
+    /// Põe as `view` colunas do meio da tela em `width` pontos da linha. Refaz a tabela no lugar:
+    /// cópias dela estouram a pilha do núcleo 1.
+    fn set(&mut self, width: u32, view: usize) {
         let words = (width as usize).clamp(WIDTH, H_ACTIVE) / 2;
-        let mut columns = [[0u16; 2]; ACTIVE];
-        for (k, word) in columns[..words].iter_mut().enumerate() {
+        for (k, word) in self.columns[..words].iter_mut().enumerate() {
             // o ponto `x` da imagem, de `2 * words`, mostra a coluna em que ele cai
-            *word = [2 * k, 2 * k + 1].map(|x| (x * WIDTH / (2 * words)) as u16);
+            *word =
+                [2 * k, 2 * k + 1].map(|x| ((WIDTH - view) / 2 + x * view / (2 * words)) as u16);
         }
         let x0 = (ACTIVE - words) / 2;
-        Layout {
-            width,
-            image: x0..x0 + words,
-            columns,
-        }
+        self.image = x0..x0 + words;
+        self.doubled = [words, view] == [WIDTH; 2];
+    }
+}
+
+/// Refaz os dois: o do frontend, com a tela inteira, e o do jogo.
+fn set_layouts(layouts: &mut [Layout; 2], width: u32) {
+    for (layout, view) in layouts.iter_mut().zip([WIDTH, NES_VIEW]) {
+        layout.set(width, view);
     }
 }
 
@@ -299,8 +314,7 @@ fn encode_row(row: usize, layout: &Layout) {
         let lines = &mut (*core::ptr::addr_of_mut!(LINES))[row & 1];
         let [blue, green, red] = lines.each_mut().map(|l| &mut l[layout.image.clone()]);
         let out = blue.iter_mut().zip(green).zip(red);
-        if layout.width as usize == H_ACTIVE {
-            // a tela dobrada: cada coluna é uma palavra
+        if layout.doubled {
             for (((b, g), r), &c) in out.zip(src) {
                 [*b, *g, *r] = color[usize::from(c)];
             }
@@ -474,11 +488,14 @@ fn frame_start(f: u32) -> u32 {
 pub fn run(sys_hz: u32) -> ! {
     let words = line_words(sys_hz).min(MAX_WORDS);
     build_tables(words);
-    let mut layout = Layout::new(IMAGE_W.load(Ordering::Relaxed));
+    let mut width = IMAGE_W.load(Ordering::Relaxed);
+    let mut layouts = [Layout::EMPTY; 2];
+    set_layouts(&mut layouts, width);
     // SAFETY: o vídeo ainda não ligou.
-    unsafe { clear_sides(&layout) };
+    unsafe { clear_sides(&layouts[0]) };
+    let mut layout = &layouts[0];
     for row in 0..2 {
-        encode_row(row, &layout);
+        encode_row(row, layout);
     }
     start(words);
     let mut f = 0u32;
@@ -487,7 +504,7 @@ pub fn run(sys_hz: u32) -> ! {
         // linhas 2..239: o buffer da linha k fica livre quando a tela passa da linha 2k-2
         for row in 2..HEIGHT {
             wait_line(base + 2 * row as u32 - 2);
-            encode_row(row, &layout);
+            encode_row(row, layout);
             let out = base + 2 * row as u32;
             if LINE.load(Ordering::Acquire).wrapping_sub(out) as i32 >= 0 {
                 LATE.store(LATE.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
@@ -498,13 +515,15 @@ pub fn run(sys_hz: u32) -> ! {
         wait_line(next - 5);
         // troca de monitor: só aqui, com os buffers de linha parados
         let w = IMAGE_W.load(Ordering::Relaxed);
-        if w != layout.width {
-            layout = Layout::new(w);
+        if w != width {
+            width = w;
+            set_layouts(&mut layouts, w);
             // SAFETY: no apagamento vertical nenhum buffer de linha está saindo.
-            unsafe { clear_sides(&layout) };
+            unsafe { clear_sides(&layouts[0]) };
         }
-        encode_row(0, &layout);
-        encode_row(1, &layout);
+        layout = &layouts[usize::from(IN_GAME.load(Ordering::Relaxed))];
+        encode_row(0, layout);
+        encode_row(1, layout);
         f += 1;
     }
 }
@@ -572,6 +591,7 @@ pub fn copy_nes(fb: &[[u8; W]; H], crop: bool) {
         image.copy_from_slice(&s[cut..W - cut]);
         right.fill(BLACK);
     }
+    IN_GAME.store(true, Ordering::Relaxed);
 }
 
 /// Mostra a tela do frontend inteira, com a paleta dela. Espera o apagamento sem atraso nenhum:
@@ -584,4 +604,5 @@ pub fn show_canvas(t: &Canvas) {
         *core::ptr::addr_of_mut!(DISPLAY) = t.px;
     }
     SIDES_DIRTY.store(true, Ordering::Relaxed);
+    IN_GAME.store(false, Ordering::Relaxed);
 }
