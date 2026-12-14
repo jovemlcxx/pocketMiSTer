@@ -7,7 +7,8 @@ pub fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Os testes do blargg que relatam o resultado em $6000 (os mesmos do `run_blargg.sh`).
+/// As ROMs de teste que dão um veredito sozinhas, em $6000 ou escrito na tela. Ficam de fora as de
+/// outras revisões dos chips (o MMC3 revisão A e o MMC6) e as que só se julgam olhando ou ouvindo.
 pub fn blargg(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut folder = |sub: &str, keep: &dyn Fn(&str) -> bool| {
@@ -40,6 +41,25 @@ pub fn blargg(dir: &Path) -> Vec<PathBuf> {
     folder("apu_test/rom_singles", &any);
     folder("apu_reset", &any);
     folder("dmc_dma_during_read4", &any);
+    folder("sprdma_and_dmc_dma", &any);
+    folder("blargg_nes_cpu_test5", &any);
+    folder("cpu_timing_test6", &any);
+    folder("cpu_dummy_reads", &any);
+    folder("cpu_dummy_writes", &any);
+    folder("cpu_exec_space", &any);
+    folder("cpu_reset", &any);
+    folder("branch_timing_tests", &any);
+    folder("instr_timing/rom_singles", &any);
+    folder("blargg_ppu_tests_2005.09.15b", &any);
+    folder("vbl_nmi_timing", &any);
+    folder("sprite_hit_tests_2005.10.05", &any);
+    folder("sprite_overflow_tests", &any);
+    folder("oam_stress", &any);
+    folder("ppu_read_buffer", &any);
+    folder("blargg_apu_2005.07.30", &any);
+    folder("read_joy3", &|n| n == "thorough_test.nes");
+    folder("mmc3_irq_tests", &|n| !n.starts_with('5'));
+    folder("mmc3_test", &|n| !n.starts_with('6'));
     out
 }
 
