@@ -46,6 +46,24 @@ fn glyph(c: char) -> &'static [u8; 8] {
     &BASIC_LEGACY[base as usize]
 }
 
+/// Escreve `s` num quadro do NES (`cor` é uma das 64 do console), para o que vai por cima do
+/// jogo pelo caminho dele.
+pub fn nes_text(fb: &mut [[u8; 256]; 240], x: usize, y: usize, s: &str, color: u8) {
+    for (i, c) in s.chars().enumerate() {
+        let x = x + 8 * i;
+        if x + 8 > 256 {
+            break;
+        }
+        for (row, bits) in fb.iter_mut().skip(y).zip(glyph(c)) {
+            for (dx, p) in row[x..x + 8].iter_mut().enumerate() {
+                if bits & (1 << dx) != 0 {
+                    *p = color;
+                }
+            }
+        }
+    }
+}
+
 /// Botões do controle desenhados na legenda.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {

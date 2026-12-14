@@ -12,6 +12,7 @@ use crate::lang::{Language, Texts};
 use crate::screens::{self, Folder, Home};
 use core::fmt::{self, Write};
 
+use crate::canvas;
 use crate::shader::{SHADERS, STRENGTHS};
 use crate::theme::{self, SCHEMES};
 use crate::video::Monitor;
@@ -44,8 +45,8 @@ const PAGE: usize = 11;
 const HOME_ITEMS: usize = System::ALL.len() + 3;
 /// cores, fundo, idioma, monitor, pixel perfeito, bordas, shader, intensidade e overclock
 const SETTINGS_ITEMS: usize = 9;
-/// pontos do NES cortados de cada lado: o padrão, mais (o Kirby suja até o 16º) e nada
-pub const CROPS: [usize; 3] = [8, 16, 0];
+/// pontos do NES cortados de cada lado: nada (o padrão), 8 e 16 (o Kirby suja até o 16º)
+pub const CROPS: [usize; 3] = [0, 8, 16];
 
 /// o relógio do overclock, como aparece nos ajustes (`MODES` no `clock.rs` da placa)
 pub const OVERCLOCK: &str = "336 MHz";
@@ -80,6 +81,10 @@ impl Keys {
 }
 
 /// Cima e baixo num menu de `n` itens, dando a volta nas pontas.
+fn turn(i: usize, dir: isize, n: usize) -> usize {
+    (i as isize + dir).rem_euclid(n as isize) as usize
+}
+
 fn up_down(sel: usize, p: u16, n: usize) -> usize {
     let mut s = sel;
     if p & UP != 0 {
@@ -282,7 +287,8 @@ impl Menu {
             }
             Screen::Settings => {
                 self.setting = up_down(self.setting, p, SETTINGS_ITEMS);
-                if p & (RIGHT | A) != 0 {
+                // o A só confirma coisas: valor se troca com as setas
+                if p & RIGHT != 0 {
                     self.change(1);
                 } else if p & LEFT != 0 {
                     self.change(-1);
@@ -302,7 +308,7 @@ impl Menu {
 
     /// Troca o valor do ajuste marcado pelo seguinte (`dir` = 1) ou pelo anterior (-1).
     fn change(&mut self, dir: isize) {
-        let next = |i: usize, n: usize| (i as isize + dir).rem_euclid(n as isize) as usize;
+        let next = |i: usize, n: usize| turn(i, dir, n);
         self.dirty = true;
         match self.setting {
             0 => self.scheme = next(self.scheme, SCHEMES.len()),
@@ -359,15 +365,15 @@ impl Menu {
         }
     }
 
-    /// A intensidade seguinte, para o menu do jogo.
-    pub fn next_strength(&mut self) {
-        self.strength = (self.strength + 1) % STRENGTHS.len();
+    /// Troca o shader, para o menu do jogo.
+    fn turn_shader(&mut self, dir: isize) {
+        self.shader = turn(self.shader, dir, SHADERS.len());
         self.dirty = true;
     }
 
-    /// O shader seguinte, para o menu do jogo.
-    pub fn next_shader(&mut self) {
-        self.shader = (self.shader + 1) % SHADERS.len();
+    /// Troca a intensidade, para o menu do jogo.
+    fn turn_strength(&mut self, dir: isize) {
+        self.strength = turn(self.strength, dir, STRENGTHS.len());
         self.dirty = true;
     }
 
@@ -456,7 +462,7 @@ impl Menu {
                     (tx.lang, tx.lang_name),
                     (tx.monitor, self.monitor.name()),
                     (tx.pixel_perfect, self.pixel_perfect_name(tx)),
-                    (tx.edges, [tx.cropped, tx.cropped_more, tx.full][self.crop]),
+                    (tx.edges, [tx.full, tx.cropped, tx.cropped_more][self.crop]),
                     (tx.shader, self.shader_name(tx)),
                     (tx.strength, self.strength_name()),
                     (
@@ -512,7 +518,7 @@ impl Menu {
         writeln!(out, "monitor = {}", self.monitor.name())?;
         let pixel = if self.pixel_perfect { "yes" } else { "no" };
         writeln!(out, "pixel_perfect = {pixel}")?;
-        writeln!(out, "edges = {}", CROPS[self.crop])?;
+        writeln!(out, "crop = {}", CROPS[self.crop])?;
         writeln!(out, "shader = {}", SHADERS[self.shader].0)?;
         writeln!(out, "strength = {}", STRENGTHS[self.strength])?;
         for (game, _) in games.iter().zip(&self.favorite).filter(|(_, f)| **f) {
@@ -555,7 +561,7 @@ impl Menu {
                     }
                 }
                 "pixel_perfect" => self.pixel_perfect = is("yes"),
-                "edges" => {
+                "crop" => {
                     if let Some(i) = CROPS.iter().position(|&c| value.parse() == Ok(c)) {
                         self.crop = i;
                     }
@@ -629,15 +635,57 @@ impl Default for GameMenu {
 }
 
 impl GameMenu {
-    pub fn input(&mut self, held: u16) -> Option<GameAction> {
+    /// As setas para os lados trocam o shader e a intensidade em `menu`; o A só vale nas opções
+    /// que fazem algo.
+    pub fn input(&mut self, held: u16, menu: &mut Menu) -> Option<GameAction> {
         let p = self.keys.press(held);
         self.sel = up_down(self.sel, p, GAME_OPTIONS.len());
         if p & (B | START) != 0 {
-            Some(GameAction::Resume)
-        } else if p & A != 0 {
-            Some(GAME_OPTIONS[self.sel])
-        } else {
-            None
+            return Some(GameAction::Resume);
+        }
+        let dir = isize::from(p & RIGHT != 0) - isize::from(p & LEFT != 0);
+        match GAME_OPTIONS[self.sel] {
+            GameAction::Shader if dir != 0 => menu.turn_shader(dir),
+            GameAction::Strength if dir != 0 => menu.turn_strength(dir),
+            GameAction::Shader | GameAction::Strength => return None,
+            a => return (p & A != 0).then_some(a),
+        }
+        Some(GAME_OPTIONS[self.sel])
+    }
+
+    /// Com um ajuste de imagem marcado, o menu sai da frente: quem chama mostra o quadro do jogo
+    /// pelo caminho do jogo, com o shader valendo, e [`GameMenu::draw_preview`] escreve nele.
+    pub fn preview(&self) -> bool {
+        matches!(
+            GAME_OPTIONS[self.sel],
+            GameAction::Shader | GameAction::Strength
+        )
+    }
+
+    /// A faixa com o shader e a intensidade sobre o quadro parado, nas cores do NES.
+    pub fn draw_preview(&self, fb: &mut [[u8; 256]; 240], menu: &Menu) {
+        let tx = menu.lang.texts();
+        for row in &mut fb[196..224] {
+            row[24..232].fill(theme::BLACK);
+        }
+        for (k, (a, value)) in [
+            (GameAction::Shader, menu.shader_name(tx)),
+            (GameAction::Strength, menu.strength_name()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // amarelo na linha marcada, branco na outra
+            let color = if GAME_OPTIONS[self.sel] == a {
+                0x28
+            } else {
+                0x30
+            };
+            let y = 200 + 12 * k;
+            canvas::nes_text(fb, 28, y, label(a, tx), color);
+            canvas::nes_text(fb, 128, y, "<", color);
+            canvas::nes_text(fb, 140, y, value, color);
+            canvas::nes_text(fb, 220, y, ">", color);
         }
     }
 
@@ -822,7 +870,7 @@ mod tests {
         assert!(back.favorite[4] && back.recent[..back.recent_len] == [2, 5]);
         // lixo no arquivo não muda nada nem derruba
         back.load(
-            "colors = nada\n???\nrecent = nao existe\nedges = 999",
+            "colors = nada\n???\nrecent = nao existe\ncrop = 999",
             &games,
         );
         assert_eq!(back.pack(), m.pack());
@@ -833,7 +881,7 @@ mod tests {
     fn overclock_and_settings_survive_a_restart() {
         let games = NAMES.map(game);
         let mut m = Menu::default();
-        tap(&mut m, &games, &[SELECT, UP, A]);
+        tap(&mut m, &games, &[SELECT, UP, RIGHT]);
         assert!(m.overclock);
         tap(&mut m, &games, &[LEFT]);
         assert!(!m.overclock);
@@ -875,24 +923,33 @@ mod tests {
 
     #[test]
     fn game_menu_choices() {
+        let m = &mut Menu::default();
         let mut g = GameMenu::default();
         // o Select + Start que abriu o menu ainda está seguro
-        assert_eq!(g.input(SELECT | START), None);
-        assert_eq!(g.input(0), None);
-        assert_eq!(g.input(DOWN), None);
-        assert_eq!(g.input(0), None);
-        assert_eq!(g.input(A), Some(GameAction::Reset));
-        g.input(0);
-        g.input(DOWN);
-        g.input(0);
-        assert_eq!(g.input(A), Some(GameAction::Shader));
+        assert_eq!(g.input(SELECT | START, m), None);
+        assert_eq!(g.input(0, m), None);
+        assert_eq!(g.input(DOWN, m), None);
+        assert_eq!(g.input(0, m), None);
+        assert_eq!(g.input(A, m), Some(GameAction::Reset));
+        g.input(0, m);
+        g.input(DOWN, m);
+        g.input(0, m);
+        // no shader o A não faz nada; as setas trocam, para os dois lados
+        assert!(g.preview());
+        assert_eq!(g.input(A, m), None);
+        g.input(0, m);
+        assert_eq!(g.input(RIGHT, m), Some(GameAction::Shader));
+        assert_eq!(m.shader, 1);
+        g.input(0, m);
+        g.input(LEFT, m);
+        assert_eq!(m.shader, 0);
         let mut g = GameMenu::default();
-        g.input(0);
-        g.input(UP);
-        g.input(0);
-        assert_eq!(g.input(A), Some(GameAction::Quit));
-        g.input(0);
-        assert_eq!(g.input(B), Some(GameAction::Resume));
+        g.input(0, m);
+        g.input(UP, m);
+        g.input(0, m);
+        assert_eq!(g.input(A, m), Some(GameAction::Quit));
+        g.input(0, m);
+        assert_eq!(g.input(B, m), Some(GameAction::Resume));
     }
 
     #[test]
