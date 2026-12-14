@@ -25,6 +25,8 @@ Consequências: `rust-anything app replay` tem que dar 66/66 depois de cada unid
 Revisão (21/11): com o núcleo todo em Rust e a APU nova (que muda a saída de propósito: blargg de 35 para 50
 aprovados, IRQ de quadro e DMC nos jogos), os 66 casos foram regravados a partir do `nes_run` em Rust. Daqui
 para frente a referência é essa; o C só serviu para provar o porte antes da APU.
+Revisão (14/12): a referência passou a ser o Mesen, na coleção inteira (ADR-018). Os casos gravados saíram de uso: eles
+mudam a cada acerto de tempo, e só diziam que algo mudou, não quem estava certo.
 
 ## ADR-004: APU direto em Rust
 Status: aceita (21/11/2026)
@@ -174,3 +176,151 @@ Decisão:
 Consequências: em 21:9 uma coluna em cada 8 sai com o dobro da largura, e em 16:9 as colunas alternam 1 e 2 pixels;
 colunas iguais, só com os modos maiores. Os ajustes ainda não ficam gravados no cartão, então a placa liga em 21:9, o
 formato do monitor do teste. A pilha tem cerca de 49 KB livres no boot e 30 KB durante o jogo.
+Revisão (14/12): o relógio subiu sem trocar de modo de vídeo (ADR-023), e a pilha tem 30 KB livres no boot. Uma foto do
+que sai nos pinos do HDMI (`cargo xtask signal`) mostrou dois erros na imagem dos jogos, e os dois saíram:
+- **Corte das bordas.** Ele tira 8 pontos de cada lado, para esconder a coluna que muitos jogos deixam suja. Ligava já com
+  a tela preta do começo e nunca mais desligava: 209 dos 215 jogos saíam cortados, e 142 perdiam desenho (no Castlevania,
+  a primeira letra do placar). Agora só corta enquanto o próprio jogo esconde a coluna da esquerda, pelos bits de $2001.
+- **Proporção.** Os jogos saíam com pontos quadrados dentro da moldura 4:3. Agora os 256 pontos do NES ocupam 256/280 da
+  largura dela, com o ponto de 8:7 de uma TV e do MiSTer.
+
+## ADR-017: Em que ponto cada coisa acontece, quem diz é o Mesen2
+Status: aceita (14/12/2026); detalha a ADR-010
+Contexto: a NESdev Wiki diz o que cada registrador faz, mas nem sempre em que ponto da linha a mudança passa a
+valer. Com a coleção comparada quadro a quadro (ADR-018), dezenas de jogos tinham linhas diferentes por isso.
+Decisão: o ponto exato vem do código do Mesen 2.2.1 (commit `20ba206`), a mesma versão que roda na comparação. Os
+que mudam a imagem têm um caso em `nes-core/tests/ppu_timing.rs`, na PPU de referência e na rápida, e os do
+processador estão nas ROMs do blargg:
+- a segunda escrita em $2006 chega a `v` 3 pontos depois; a de $2001 liga as buscas um ponto depois e a rolagem
+  mais um; a tabela de padrões do fundo é a da hora em que o nome do tile foi buscado;
+- um acesso a $2007 leva 6 pontos: o dado chega no 5º e o endereço anda no 6º. Com a tela sendo desenhada, a escrita
+  cai no endereço que a PPU está buscando. A leitura no ciclo seguinte a outra é ignorada;
+- as duas flags de sprite de $2002 apagam um ponto antes da de vblank (a wiki põe as três juntas). Rollergames e
+  Saint Seiya leem bem entre os dois pontos;
+- a flag de sprites demais liga no ponto certo e com o defeito do chip, e o Flintstones decide por ela a ordem dos
+  sprites;
+- o controle guarda os botões do instante em que o sinal de $4016 desce, e não de quando ele sobe
+  (`nes-core/tests/pad.rs`);
+- com $2003 em 8 ou mais quando o desenho começa, 8 bytes da lista de sprites vão para cima dos dois primeiros (Toki);
+- o contador do cartucho anda antes do acesso do processador. Um desvio tomado não vê a interrupção que só chegou no
+  último ciclo, e a primeira instrução de uma interrupção sempre roda antes da próxima.
+Exceção: os registradores do fundo recarregam também no ponto 257, como no diagrama da wiki. O Mesen não recarrega ali,
+e isso só aparece na linha em que o jogo liga a tela no meio do quadro.
+Consequências: quem mexer no tempo da PPU roda `cargo xtask mesen` e `cargo xtask blargg`. Ler o código da versão que
+está rodando, e não o da última: a primeira leitura, feita numa versão mais nova, não explicava as diferenças.
+
+## ADR-018: A coleção inteira comparada com o Mesen, quadro a quadro
+Status: aceita (14/12/2026); muda a referência da ADR-003
+Contexto: os casos gravados provam que nada mudou, mas não que estava certo. Faltava uma referência de fora.
+Decisão: `cargo xtask mesen` roda cada jogo de `roms/` no Mesen e no `nes-core` por 1.800 quadros (30 segundos) ou mais,
+com os mesmos botões (`nes_core::trial`), e compara cada linha de cada quadro.
+- O Mesen roda sem janela, de uma cópia em `rust/target/mesen/`: nada é lido nem gravado nas pastas do Mesen de quem
+  usa. Os saves da cópia são apagados no começo de cada rodada.
+- A comparação só é justa com a mesma máquina dos dois lados: console NTSC fixo (no automático o Mesen escolhe pelo nome
+  do arquivo), controle nas duas portas, RAM zerada e tela inteira.
+- Os botões trocam no mesmo instante dos dois lados, contando o ciclo ou dois que a escrita em $4016 leva para chegar ao
+  controle. Cinco hacks do Lode Runner leem o controle sem parar, e com a troca uma instrução fora do lugar eles seguiam
+  outro caminho segundos depois.
+- O resultado do Mesen fica guardado. A primeira rodada da coleção leva uns 9 minutos (26 com 5.400 quadros), e repetir
+  depois de mexer no núcleo, no máximo um.
+- Quadro com até 8 linhas diferentes conta como "quase igual" e aparece no resumo. Não é ruído: cada um tem uma causa.
+Resultado em 14/12, com `--frames 5400` (90 segundos, dois terços deles com botões sorteados): 130 jogos iguais em todos
+os quadros, 77 quase iguais (em quatro deles, um dos quadros chega um antes ou um depois) e 8 diferentes.
+Diferenças conhecidas, que ficam como estão:
+- **Sprites de sobra na linha 0.** A PPU busca sprites na linha de pré-render com o que restou da memória interna, e o
+  Mesen os mostra: um pixel no canto com o sprite 63 parado no alto da tela (Pac-Man, Galaga), ou até 8 pixels no
+  primeiro quadro depois de ligar a tela. Numa TV isso fica fora da área visível. Aqui a imagem tem as 240 linhas, e
+  seria um ponto piscando no canto.
+- **A linha em que o jogo liga ou desliga a tela no meio do quadro** (Addams Family, Terminator 2, Super Pitfall): é a
+  exceção da ADR-017.
+- **8 bytes da lista de sprites copiados por cima de outros 8** quando a tela é desligada no meio da linha (RoboCop,
+  Mega Man 2, Gradius, Felix the Cat, Monster in My Pocket), **ou o endereço de $2003 parado no meio da contagem** (TMNT,
+  Full Quiet, Rolling Thunder). São defeitos do chip que o Mesen imita, e um pedaço de sprite sai diferente por um ou dois
+  quadros: são 6 dos 8 jogos diferentes, com no máximo 5 quadros em 5.400.
+- **Os primeiros quadros depois de ligar** em cinco jogos (The Immortal, Shadowgate, Star Voyager e outros).
+  Provavelmente é o que há na memória ao ligar; não foi conferido.
+- **Duas ROMs que o Mesen não roda como elas são.** Dragon Ball - Shen Long foi adaptada de outro chip e usa os
+  registradores de duas placas do mapper 34 ao mesmo tempo. O Mesen aceita uma de cada vez, e aqui, como no FCEUX,
+  valem as duas: foi conferida só no olho. Dragon Ball Z - Kyoushuu diz mapper 16 no cabeçalho e é da placa 159. Numa
+  cópia com o cabeçalho corrigido, os 1.800 quadros saem iguais.
+Consequências: diferença nova é bug até que se ache a causa no código do Mesen.
+
+## ADR-019: Velocidade se prova na placa, jogo por jogo
+Status: aceita (14/12/2026)
+Contexto: "60 quadros por segundo nos jogos medidos" não responde se a biblioteca inteira roda. A bancada conta
+instruções, e não vê espera de memória nem disputa entre os núcleos.
+Decisão: `cargo xtask board` pede pela serial que a placa jogue todos os jogos do cartão com o roteiro de
+`nes_core::trial`, sem esperar o vídeo. Um jogo passa se:
+- todo quadro, com leitura dos controles, emulação e cópia da tela, cabe em 16,67 ms. A média não serve: um quadro só
+  acima já é um tranco;
+- a imagem dos 1.800 quadros é igual à do mesmo jogo rodando no PC;
+- o segundo núcleo não deixa nenhuma linha de vídeo atrasar.
+O roteiro são 30 segundos, e quase só o começo de cada jogo. Com `--minutes 2` cada um segue por mais 2 minutos com um
+jogador sorteado, sempre o mesmo: anda, pula e atira, e passa das telas de "aperte Start". O mesmo jogador serve para as
+outras provas, com `cargo xtask identity 9000` e `cargo xtask mesen Mesen.exe --frames 5400`.
+Consequências: cada mudança de velocidade fecha com a varredura dos 215 jogos, que leva cerca de 45 minutos. Os números
+estão em `docs/optimization-plan.md`.
+
+## ADR-020: O segundo núcleo desenha as linhas do NES
+Status: aceita (13/12/2026)
+Contexto: o desenho dos pixels é mais de um quinto do trabalho de um quadro (no Castlevania, 0,39 de 1,77 milhão de
+instruções), e o núcleo 1 passava a maior parte do tempo esperando a próxima linha de vídeo.
+Decisão: a PPU separa o que o jogo pode perceber do que só aparece na tela. Numa linha em que o processador não mexe no
+meio, ela calcula direto as flags (sprite 0, sprites demais), o endereço e as subidas de A12, anota o que o desenho
+precisa (`line::Line`) e põe numa fila. Quem tira da fila é o núcleo 1, entre uma linha de vídeo e outra, ou a própria
+PPU quando não há outro núcleo, como no PC.
+Consequências:
+- antes de escrever nas tabelas de nomes, na CHR-RAM ou na paleta, e antes de ler a imagem, a fila tem que estar vazia
+  (`Ppu::settle`). Quem acrescentar algo que o desenho lê precisa respeitar isso;
+- a linha em que o processador mexe no meio é desenhada ponto a ponto pelo núcleo 0;
+- os dois núcleos só dividem a fila e as memórias que o desenho lê. O vídeo continua com prioridade: em toda a
+  coleção, nenhuma linha atrasou;
+- o núcleo 1 tem 8 KB de pilha, e uma tabela grande montada nela já impediu a placa de ligar. As duas pilhas têm limite
+  (MSPLIM): passar dele vira falha na hora, em vez de memória estragada em silêncio. O log do jogo mostra o que sobra,
+  cerca de 10 KB no núcleo 0 e 4 KB no núcleo 1.
+
+## ADR-021: A PPU fica para trás enquanto ninguém percebe
+Status: aceita (14/12/2026); estende a ADR-015
+Contexto: com a média resolvida, sobraram quadros isolados acima do prazo, quase todos com a tela desligada: um jogo
+que monta a tela, ou que espera o console esquentar, acessa os registradores da PPU até milhares de vezes num quadro.
+Cada acesso punha a PPU em dia, a cerca de 600 instruções por vez.
+Decisão: fora do desenho (no vblank, ou com a renderização desligada) o acesso a $2000-$2007 é feito com a PPU
+atrasada, se nada do que ela ainda tem por fazer depende dele. `Board::late_plan` diz até que ciclo isso vale, e
+`Ppu::late_write` e `Ppu::late_read` recusam os casos que mudariam algo: a linha de NMI, ligar a tela, os tons de
+cinza, `v` entrando na paleta com a tela à mostra, A12 num cartucho que conta as subidas dele, as travas do MMC2. Do
+mesmo tipo:
+- laço que espera uma flag de $2002 pula direto para o ponto em que ela ainda pode mudar (`Ppu::status_room`), e o que
+  espera um som acabar em $4015, para o próximo evento da APU;
+- troca de banco de programa não para a PPU (`Mapper::prg_only`);
+- a IRQ do MMC3 e do MMC5 é prevista pela linha em que cai, em vez de contada linha a linha;
+- sprite escrito byte a byte por $2004 atualiza só as linhas dele no índice, em vez de refazer tudo.
+Consequências: o console de referência (`Nes<true>`) não tem atalho nenhum, e `nes-core/tests/vram.rs` roda programas
+sorteados nos dois. Registrador ou cartucho novo que mude esses casos tem que entrar na lista do que é recusado. Dos 29
+defeitos postos de propósito nesses atalhos, os testes pegam os 25 que mudam o resultado; os outros 4 só mudam a
+velocidade.
+
+## ADR-022: A placa liga em 252 MHz, e o overclock de 336 MHz é escolha no menu
+Status: aceita (14/12/2026)
+Contexto: o chip é vendido para 150 MHz a 1,10 V. A escada medida nesta placa está em `docs/optimization-plan.md`: a
+1,30 V ele passou em tudo até 366 MHz e falhou em 372.
+Decisão:
+- O overclock é de 336 MHz a 1,30 V. Ele também passou a 1,25 V, então sobram 50 mV de um lado e 30 MHz do outro. E
+  336 é 7 vezes 48 MHz, o que dá divisor exato para o controle USB feito por PIO.
+- 1,30 V é o máximo que o regulador aceita com a trava dele. A trava nunca é tirada.
+- A placa sempre liga em 252 MHz. O overclock é pedido em Ajustes, reinicia a placa depois de um aviso e vale até ser
+  desligado ou até a placa perder a energia. Se o monitor não aceitar o sinal, tirar da tomada resolve; se a placa
+  travar, o watchdog a traz de volta em 252 MHz.
+Consequências: 252 MHz já bastam para os 215 jogos (ADR-019), e o overclock é folga. Ligar direto em 336 MHz é trocar
+uma linha (`clock::choose`), depois que o monitor e o controle USB forem conferidos nele. A escada vale para esta
+placa: outra pode aguentar menos, e o autoteste (`cargo xtask board --clock 1`) diz.
+
+## ADR-023: O mesmo sinal de 640x480 em qualquer relógio
+Status: aceita (14/12/2026); substitui os modos de vídeo maiores que a ADR-016 previa para subir o relógio
+Contexto: o vídeo solta um bit por ciclo do sistema, então o relógio de pixel é sempre um décimo dele. O plano era
+trocar de modo de vídeo para subir o relógio, e cada modo novo é um que o monitor pode recusar.
+Decisão: a imagem continua 640x480, com 525 linhas, 31,5 kHz e 60 Hz. O relógio a mais vira apagamento no fim da linha:
+800 pontos por linha em 252 MHz e 1066 em 336 MHz (`video::line_words`).
+Conferência sem monitor: `cargo xtask signal` amostra os oito pinos do HDMI a cada ciclo, com outra máquina do PIO,
+decodifica o DVI no PC e confere as 525 linhas, os sincronismos e a imagem. Os dois relógios passaram.
+Consequências: isso prova o que sai dos pinos, e não que um monitor aceite a linha mais longa. Por isso o overclock
+começa desligado (ADR-022).
