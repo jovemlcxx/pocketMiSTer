@@ -837,7 +837,7 @@ fn play(
 
 /// O menu dentro do jogo, por cima do quadro parado, até escolherem uma opção.
 fn game_menu(
-    nes: &Nes<'static>,
+    nes: &mut Nes<'static>,
     canvas: &mut Canvas,
     ui: &mut Menu,
     title: &str,
@@ -846,20 +846,19 @@ fn game_menu(
 ) -> GameAction {
     let mut m = GameMenu::default();
     loop {
-        match m.input(read_pad1(pad, timer)) {
+        match m.input(read_pad1(pad, timer), ui) {
             // o shader troca com o menu aberto
-            Some(GameAction::Shader) => {
-                ui.next_shader();
-                video::set_picture(ui);
-            }
-            Some(GameAction::Strength) => {
-                ui.next_strength();
-                video::set_picture(ui);
-            }
+            Some(GameAction::Shader | GameAction::Strength) => video::set_picture(ui),
             Some(a) => return a,
             None => {}
         }
-        m.draw(canvas, &nes.bus.ppu.fb, title, ui);
-        show(canvas);
+        if m.preview() {
+            m.draw_preview(&mut nes.bus.ppu.fb, ui);
+            video::show_nes(&nes.bus.ppu.fb, CROPS[ui.crop]);
+            alive();
+        } else {
+            m.draw(canvas, &nes.bus.ppu.fb, title, ui);
+            show(canvas);
+        }
     }
 }
