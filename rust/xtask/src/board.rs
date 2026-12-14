@@ -56,7 +56,7 @@ fn expected(played: &HashSet<u32>) -> HashMap<u32, Option<u32>> {
 }
 
 /// A porta da placa: a pedida ou, sem pedir, a que tem o VID e o PID do firmware.
-fn find_port(asked: Option<&str>) -> Result<String, String> {
+pub fn find_port(asked: Option<&str>) -> Result<String, String> {
     if let Some(p) = asked {
         return Ok(p.into());
     }
@@ -70,13 +70,13 @@ fn find_port(asked: Option<&str>) -> Result<String, String> {
 }
 
 /// As linhas do log, uma a uma, enquanto a placa falar.
-struct Lines {
-    port: Box<dyn SerialPort>,
+pub struct Lines {
+    pub port: Box<dyn SerialPort>,
     buf: Vec<u8>,
 }
 
 impl Lines {
-    fn next(&mut self, wait: Duration) -> Option<String> {
+    pub fn next(&mut self, wait: Duration) -> Option<String> {
         let start = Instant::now();
         loop {
             if let Some(k) = self.buf.iter().position(|&b| b == b'\n') {
@@ -112,6 +112,10 @@ struct Row {
     worst: u32,
     over: u32,
     misses: u32,
+    /// linhas de vídeo que o segundo núcleo não deixou prontas a tempo
+    late: u32,
+    /// graus que o chip esquentou desde o boot
+    warming: i32,
     /// a soma do arquivo e a da imagem de todos os quadros
     rom: u32,
     image: u32,
@@ -126,6 +130,8 @@ fn parse(line: &str) -> Option<Row> {
         worst: num("pior")?,
         over: num("acima")?,
         misses: num("faltas")?,
+        late: num("tarde")?,
+        warming: field(line, "aqueceu")?.parse().ok()?,
         rom: hex("rom")?,
         image: hex("imagem")?,
     })
@@ -152,16 +158,9 @@ fn ranges(list: &str) -> Option<Vec<Range<u16>>> {
         .collect()
 }
 
-/// `cargo xtask board [--port COM5] [--games 3,17-20]`: sem `--games`, a coleção inteira.
-pub fn board(args: &[String]) -> Result<bool, String> {
-    let option = |name: &str| {
-        let at = args.iter().position(|a| a == name)?;
-        args.get(at + 1).map(String::as_str)
-    };
-    let asked = ranges(option("--games").unwrap_or("0-"))
-        .ok_or("--games pede números de jogo, como 3,17-20")?;
-    let name = find_port(option("--port"))?;
-    let mut port = serialport::new(&name, 115_200)
+/// Abre a porta da placa. Ela responde repetindo o log guardado.
+pub fn open(name: &str) -> Result<Lines, String> {
+    let mut port = serialport::new(name, 115_200)
         .timeout(Duration::from_millis(200))
         .dtr_on_open(false)
         .open()
@@ -169,11 +168,66 @@ pub fn board(args: &[String]) -> Result<bool, String> {
     std::thread::sleep(Duration::from_millis(300));
     port.write_data_terminal_ready(true)
         .map_err(|e| e.to_string())?;
-    let mut lines = Lines {
+    Ok(Lines {
         port,
         buf: Vec::new(),
+    })
+}
+
+/// Reinicia a placa no degrau de relógio `step` (`board/src/clock.rs`, `MODES`), com a tensão
+/// dele ou com outra, espera a porta voltar e mostra o log da partida. Vale até a placa reiniciar.
+fn restart_in(asked: Option<&str>, step: u8, millivolts: u16) -> Result<(), String> {
+    let name = find_port(asked)?;
+    let mut lines = open(&name)?;
+    let volts = u8::try_from(millivolts / 50).unwrap_or(0) & 0x7F;
+    lines
+        .port
+        .write_all(&[0xFD, step & 0x7F, volts])
+        .map_err(|e| e.to_string())?;
+    // o pedido só é lido no menu, e a ROM leva meio segundo para reiniciar: espera a porta sumir
+    let start = Instant::now();
+    while find_port(None).is_ok() && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(lines);
+    while find_port(None).is_err() {
+        if start.elapsed() > Duration::from_secs(30) {
+            return Err("a placa não voltou depois de trocar o relógio".into());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    // até ela ler o cartão e chegar ao menu
+    std::thread::sleep(Duration::from_secs(4));
+    let mut lines = open(&find_port(asked)?)?;
+    while let Some(line) = lines.next(Duration::from_millis(1500)) {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// `cargo xtask board [--port COM5] [--clock 3 [--millivolts 1250]] [--games 3,17-20]`: sem
+/// `--games`, a coleção inteira; com `--clock`, num outro degrau de relógio.
+pub fn board(args: &[String]) -> Result<bool, String> {
+    let option = |name: &str| {
+        let at = args.iter().position(|a| a == name)?;
+        args.get(at + 1).map(String::as_str)
     };
-    // ao abrir a porta a placa repete o log guardado: passa
+    let asked = ranges(option("--games").unwrap_or("0-"))
+        .ok_or("--games pede números de jogo, como 3,17-20")?;
+    let number = |name: &str| {
+        option(name)
+            .map(|v| {
+                v.parse::<u16>()
+                    .map_err(|_| format!("{name} pede um número"))
+            })
+            .transpose()
+    };
+    if let Some(step) = number("--clock")? {
+        let millivolts = number("--millivolts")?.unwrap_or(0);
+        restart_in(option("--port"), step as u8, millivolts)?;
+    }
+    let mut lines = open(&find_port(option("--port"))?)?;
+    // o log repetido: passa
     while lines.next(Duration::from_millis(1500)).is_some() {}
 
     let (mut rows, mut refused) = (Vec::new(), Vec::new());
@@ -231,6 +285,8 @@ pub fn board(args: &[String]) -> Result<bool, String> {
     }
     let slow = rows.iter().filter(|r| r.worst > FRAME_US).count();
     let wrong = rows.iter().filter(|r| same(r) == Some(false)).count();
+    let late: u32 = rows.iter().map(|r| r.late).sum();
+    let warming = rows.iter().map(|r| r.warming).max().unwrap_or(0);
     println!(
         "\n{} jogos: {} com todo quadro dentro de {:.2} ms, {slow} com algum acima; {wrong} com imagem diferente da do PC; {} não abriram",
         rows.len() + refused.len(),
@@ -238,10 +294,11 @@ pub fn board(args: &[String]) -> Result<bool, String> {
         f64::from(FRAME_US) / 1000.0,
         refused.len()
     );
+    println!("{late} linhas de vídeo atrasadas; o chip esquentou até {warming} graus");
     for line in &refused {
         println!("{line}");
     }
-    Ok(slow == 0 && wrong == 0 && refused.is_empty())
+    Ok(slow == 0 && wrong == 0 && late == 0 && refused.is_empty())
 }
 
 #[cfg(test)]

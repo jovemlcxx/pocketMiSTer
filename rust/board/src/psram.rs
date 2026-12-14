@@ -12,6 +12,7 @@
 //! uma rajada não cruze uma página de 1 KB; o CE# fica baixo por no máximo 8 us e alto por pelo
 //! menos 50 ns entre dois acessos.
 
+use crate::clock;
 use crate::serial::log;
 use rp235x_hal::pac;
 
@@ -309,19 +310,7 @@ fn tune(sys_hz: u32, size: usize) -> ([bool; 8], Option<u32>) {
         }
         *good = errors == 0;
     }
-    // o meio da maior sequência de atrasos bons
-    let (mut best, mut best_len, mut start) = (None, 0, 0);
-    for i in 0..=ok.len() {
-        if i < ok.len() && ok[i] {
-            continue;
-        }
-        if i - start > best_len {
-            best_len = i - start;
-            best = Some(((start + i - 1) / 2) as u32);
-        }
-        start = i + 1;
-    }
-    (ok, best)
+    (ok, clock::middle(&ok))
 }
 
 /// Procura a PSRAM e liga o mapa de memória dela; o que achou vai para o log. Devolve o tamanho
@@ -402,12 +391,7 @@ pub fn init(sys_hz: u32) -> usize {
         _ => 8 << 20,
     };
     let (ok, best) = tune(sys_hz, size);
-    let mut marks = [b'-'; 8];
-    for (mark, good) in marks.iter_mut().zip(ok) {
-        if good {
-            *mark = b'+';
-        }
-    }
+    let marks = clock::marks(&ok);
     let marks = core::str::from_utf8(&marks).unwrap_or("?");
     let Some(rxdelay) = best else {
         log!(

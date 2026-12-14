@@ -12,7 +12,6 @@ rp235x-hal = { version = "0.3", features = ["binary-info", "critical-section-imp
 cortex-m = "0.7"
 cortex-m-rt = "0.7"
 embedded-hal = "1"
-panic-halt = "1"
 interface = { path = "../interface" }
 usb-core = { path = "../usb-core" }
 usb-device = "0.3"

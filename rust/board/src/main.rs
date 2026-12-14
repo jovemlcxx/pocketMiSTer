@@ -9,11 +9,12 @@
 //!   `picotool load pacote.bin -t bin -o 0x10800000`).
 //! - Controles: SNES nos pinos do pico-infonesPlus (`pads.rs`) e um controle USB na porta
 //!   PIO-USB (`usbh.rs`), que vale como controle 1.
-//! - Porta serial pela USB (`serial.rs`): log, botões de teste, reinício em BOOTSEL e o autoteste
-//!   com todos os jogos do cartão (`selftest.rs`, pedido por `cargo xtask board`).
+//! - Porta serial pela USB (`serial.rs`): log, botões de teste, reinício em BOOTSEL, o autoteste
+//!   com todos os jogos do cartão (`selftest.rs`, pedido por `cargo xtask board`) e a captura do
+//!   sinal de vídeo (`probe.rs`, pedida por `cargo xtask signal`).
 //!
-//! Relógio de 252 MHz (10 x o pixel do 640x480). Ainda sem som (o DVI não leva áudio; HDMI com
-//! áudio é passo seguinte). Ver `rust/MAP.md`.
+//! O relógio e a tensão são os do `clock.rs`. Ainda sem som (o DVI não leva áudio; HDMI com áudio
+//! é passo seguinte). Ver `rust/MAP.md`.
 //!
 //! A emulação e o vídeo rodam da RAM (seção `.ramtext` do `memory.x`): a flash tem 16 KB de
 //! cache e o laço do console tem mais de 120 KB. Com ele na flash eram até 150 mil faltas de
@@ -21,7 +22,10 @@
 #![no_std]
 #![no_main]
 
+mod clock;
+mod crash;
 mod pads;
+mod probe;
 mod psram;
 mod sd;
 mod selftest;
@@ -34,12 +38,11 @@ use core::ptr::addr_of_mut;
 use embedded_hal::digital::{InputPin, OutputPin};
 use interface::canvas::{Button, Canvas, HEIGHT, Overscan, WIDTH};
 use interface::catalog::{self, Item, Kind, System, Warning};
-use interface::menu::{GameAction, GameMenu, Menu};
+use interface::menu::{GameAction, GameMenu, Menu, button};
 use interface::screens;
 use interface::video::Monitor;
 use nes_core::Nes;
 use nes_core::nes::LoadError;
-use panic_halt as _;
 use rp235x_hal as hal;
 use rp235x_hal::Clock as _;
 use rp235x_hal::fugit::RateExtU32;
@@ -109,14 +112,16 @@ const STACK_PAINT: u32 = 0x5AFE_C0DE;
 const RESCUE_MS: u32 = 8000;
 
 /// Rede de segurança: se o laço principal parar (travamento, pânico, falha de barramento), a ROM
-/// reinicia a placa em BOOTSEL, pronta para ser regravada pelo cabo, sem o botão. A ROM usa o
+/// reinicia a placa em BOOTSEL, pronta para ser regravada pelo cabo, sem o botão. Se o relógio é
+/// um pedido para este boot só (`clock::restart_in`), ela reinicia no normal. A ROM usa o
 /// watchdog para contar o prazo, e [`alive`] o renova.
 ///
 /// shortcut: é o que serve enquanto o firmware é testado na bancada; num console pronto o certo
 /// é reiniciar o próprio firmware.
 fn arm_rescue() {
-    // 2 = reiniciar em BOOTSEL; sem pino de atividade e com as duas interfaces USB ligadas
-    let _ = hal::rom_data::reboot(0x0002, RESCUE_MS, 0, 0);
+    // 0 = reinício comum; 2 = BOOTSEL, sem pino de atividade e com as duas interfaces USB ligadas
+    let kind = if clock::testing() { 0 } else { 2 };
+    let _ = hal::rom_data::reboot(kind, RESCUE_MS, 0, 0);
 }
 
 /// O laço principal está vivo: renova o prazo de [`arm_rescue`].
@@ -208,17 +213,12 @@ fn main() -> ! {
     };
     watchdog.enable_tick_generation((XTAL_HZ / 1_000_000) as u16);
     let mut clocks = hal::clocks::ClocksManager::new(p.CLOCKS);
-    // 12 MHz x 126 = 1512 MHz / 6 = 252 MHz
-    let sys = hal::pll::PLLConfig {
-        vco_freq: 1512.MHz(),
-        refdiv: 1,
-        post_div1: 6,
-        post_div2: 1,
-    };
+    let boot = clock::choose();
+    clock::prepare(boot.mode, boot.millivolts);
     let Ok(pll_sys) = hal::pll::setup_pll_blocking(
         p.PLL_SYS,
         xosc.operating_frequency(),
-        sys,
+        boot.mode.pll(),
         &mut clocks,
         &mut p.RESETS,
     ) else {
@@ -236,13 +236,25 @@ fn main() -> ! {
     if clocks.init_default(&xosc, &pll_sys, &pll_usb).is_err() {
         halt()
     }
-    let mut timer = hal::Timer::new_timer0(p.TIMER0, &mut p.RESETS, &clocks);
+    // o SPI do cartão sai do PLL da USB: 24 MHz, qualquer que seja o relógio do sistema
+    if clocks
+        .peripheral_clock
+        .configure_clock(&pll_usb, pll_usb.operating_frequency())
+        .is_err()
+    {
+        halt()
+    }
     let peri_hz = clocks.peripheral_clock.freq().to_Hz();
     let sys_hz = clocks.system_clock.freq().to_Hz();
+    let flash_tuning = clock::tune_flash(sys_hz);
+    let mut timer = hal::Timer::new_timer0(p.TIMER0, &mut p.RESETS, &clocks);
     // antes do núcleo 1 ligar, que mexe no mesmo registrador de reset
     sd::unreset(&p.RESETS);
     usbh::unreset(&p.RESETS);
+    clock::init_temperature(&p.RESETS);
     serial::init(p.USB, p.USB_DPRAM, clocks.usb_clock, &mut p.RESETS);
+    clock::report(sys_hz, boot.millivolts, &flash_tuning);
+    crash::report();
     let mut sio = hal::Sio::new(p.SIO);
     let pins = hal::gpio::Pins::new(p.IO_BANK0, p.PADS_BANK0, sio.gpio_bank0, &mut p.RESETS);
 
@@ -264,7 +276,7 @@ fn main() -> ! {
     let mut mc = Multicore::new(&mut p.PSM, &mut p.PPB, &mut sio.fifo);
     let cores = mc.cores();
     if let Some(stack) = CORE1_STACK.take() {
-        let _ = cores[1].spawn(stack, || video::run());
+        let _ = cores[1].spawn(stack, move || video::run(sys_hz));
     }
     // ele também desenha as linhas do NES (`video::draw_line`)
     // SAFETY: NES só é usado pelo núcleo 0, e a fila está vazia.
@@ -283,6 +295,10 @@ fn main() -> ! {
     // shortcut: o monitor do usuário é ultrawide e os ajustes ainda não ficam gravados no cartão;
     // quando ficarem, o padrão volta a ser o do `Menu`.
     ui.monitor = Monitor::Ultrawide;
+    if let Some(settings) = boot.settings {
+        ui.unpack(settings);
+    }
+    ui.overclock = boot.overclock;
     video::set_monitor(ui.monitor);
     let tx = ui.lang.texts();
     screens::message(
@@ -349,7 +365,7 @@ fn main() -> ! {
     loop {
         // SAFETY: NES só é usado pelo núcleo 0, neste laço.
         let nes = unsafe { &mut *addr_of_mut!(NES) };
-        let k = match choose(canvas, &mut ui, list, &mut pad1, &mut timer) {
+        let k = match choose(canvas, &mut ui, list, boot.overclock, &mut pad1, &mut timer) {
             Choice::Game(k) => k,
             Choice::SelfTest(range) => {
                 match &card {
@@ -471,6 +487,27 @@ fn notice(
     }
 }
 
+/// Avisa que a placa vai reiniciar para trocar de relógio e espera a resposta: A confirma.
+fn confirm_restart(
+    canvas: &mut Canvas,
+    ui: &Menu,
+    pad: &mut pads::Pad<impl OutputPin, impl OutputPin, impl InputPin>,
+    timer: &mut Delay,
+) -> bool {
+    screens::restart(canvas, &ui.style, ui.lang.texts());
+    // o botão que trocou o ajuste ainda está seguro
+    let mut prev = u16::MAX;
+    loop {
+        show(canvas);
+        let held = read_pad1(pad, timer);
+        let pressed = held & !prev;
+        if pressed & (button::A | button::B) != 0 {
+            return pressed & button::A != 0;
+        }
+        prev = held;
+    }
+}
+
 /// botões que abrem o menu dentro do jogo
 const QUIT: u16 = pads::snes::SELECT | pads::snes::START;
 
@@ -482,11 +519,13 @@ enum Choice {
     SelfTest(Range<usize>),
 }
 
-/// O frontend até escolherem um jogo ou o PC pedir o autoteste.
+/// O frontend até escolherem um jogo ou o PC pedir o autoteste. `overclock` diz em que relógio a
+/// placa está; se o ajuste do menu passar a outro, ela reinicia nele.
 fn choose(
     canvas: &mut Canvas,
     ui: &mut Menu,
     list: &[Item],
+    overclock: bool,
     pad: &mut pads::Pad<impl OutputPin, impl OutputPin, impl InputPin>,
     timer: &mut Delay,
 ) -> Choice {
@@ -497,6 +536,21 @@ fn choose(
         }
         if let Some(range) = serial::take_self_test() {
             return Choice::SelfTest(range);
+        }
+        if let Some((index, millivolts)) = serial::take_clock() {
+            clock::restart_in(index, millivolts, ui.pack());
+        }
+        if ui.overclock != overclock {
+            if confirm_restart(canvas, ui, pad, timer) {
+                let index = if ui.overclock { clock::OVERCLOCK } else { 0 };
+                clock::restart_in(index, 0, ui.pack());
+            }
+            ui.overclock = overclock;
+            ui.ignore_held();
+        }
+        if let Some(line) = serial::take_probe() {
+            // a tela é redesenhada inteira logo abaixo: até lá a memória dela serve para a captura
+            probe::run(line, canvas.px.as_flattened_mut());
         }
         video::set_monitor(ui.monitor);
         ui.draw(canvas, list, VERSION);
