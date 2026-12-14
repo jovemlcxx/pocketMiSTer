@@ -308,9 +308,9 @@ pub fn button_map(vid: u16, _pid: u16) -> &'static ButtonMap {
     }
 }
 
-/// Os botões de um relatório de controle XInput (Xbox 360). O A do Xbox fica embaixo, onde o
-/// SNES tem o B, e assim por diante: vale a posição, não a letra. O analógico esquerdo também
-/// serve de direcional.
+/// Os botões de um relatório de controle XInput (Xbox 360): vale a letra, o A é o A. O 8BitDo
+/// SN30 neste modo manda a letra escrita nele, e pela posição A e B saíam trocados. O analógico
+/// esquerdo também serve de direcional.
 pub fn decode_xinput(report: &[u8]) -> Option<u16> {
     // relatório de botões: tipo 0x00 e 20 bytes
     if report.len() < 14 || report[0] != 0x00 {
@@ -326,10 +326,10 @@ pub fn decode_xinput(report: &[u8]) -> Option<u16> {
         (0x0020, snes::SELECT),
         (0x0100, snes::L),
         (0x0200, snes::R),
-        (0x1000, snes::B),
-        (0x2000, snes::A),
-        (0x4000, snes::Y),
-        (0x8000, snes::X),
+        (0x1000, snes::A),
+        (0x2000, snes::B),
+        (0x4000, snes::X),
+        (0x8000, snes::Y),
     ];
     let mut pad = 0;
     for (bit, target) in map {
@@ -482,10 +482,10 @@ mod tests {
         r[1] = 0x14;
         assert_eq!(decode_xinput(&r), Some(0));
         r[2] = 0x01 | 0x10; // cima + start
-        r[3] = 0x10 | 0x80 | 0x02; // A (embaixo), Y (em cima), RB
+        r[3] = 0x10 | 0x80 | 0x02; // A, Y, RB
         assert_eq!(
             decode_xinput(&r),
-            Some(snes::UP | snes::START | snes::B | snes::X | snes::R)
+            Some(snes::UP | snes::START | snes::A | snes::Y | snes::R)
         );
         // analógico todo para a esquerda e para baixo
         r[2] = 0;
