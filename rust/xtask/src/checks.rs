@@ -190,18 +190,22 @@ pub fn blargg(args: &[String]) -> Result<bool, String> {
     Ok(fail == 0)
 }
 
-/// Hashes (imagem, RAM, ciclos) de cada quadro, com o roteiro de botões.
-fn hashes<const R: bool>(rom: &[u8], frames: u32) -> Result<Vec<(u32, u32, u32)>, String> {
+/// Hashes (imagem, RAM e som) e ciclos de cada quadro, com o roteiro de botões.
+fn hashes<const R: bool>(rom: &[u8], frames: u32) -> Result<Vec<[u32; 4]>, String> {
     let mut nes = Box::new(Nes::<R>::new(rom).map_err(|e| format!("não carregou ({})", e.code()))?);
     let mut v = Vec::with_capacity(frames as usize);
+    let mut sound = [0i16; 2048];
     for f in 0..frames {
         nes.bus.pad = [trial::buttons(f), 0];
         nes.run_frame();
-        v.push((
+        let n = nes.take_samples(&mut sound);
+        let bytes: Vec<u8> = sound[..n].iter().flat_map(|s| s.to_le_bytes()).collect();
+        v.push([
             roms::fnv(nes.bus.ppu.fb.as_flattened()),
             roms::fnv(&nes.bus.ram),
+            roms::fnv(&bytes),
             nes.cpu.cycles,
-        ));
+        ]);
         if nes.cpu.jammed {
             break;
         }
@@ -209,9 +213,9 @@ fn hashes<const R: bool>(rom: &[u8], frames: u32) -> Result<Vec<(u32, u32, u32)>
     Ok(v)
 }
 
-/// Teste de identidade: a PPU rápida tem que produzir, quadro a quadro, a mesma imagem, a mesma
-/// RAM e os mesmos ciclos que a referência ponto a ponto. As duas saem do código atual a cada
-/// execução, então não há referência gravada para ficar velha.
+/// Teste de identidade: o console rápido tem que produzir, quadro a quadro, a mesma imagem, a mesma
+/// RAM, o mesmo som e os mesmos ciclos que a referência ponto a ponto, sem atalhos. Os dois saem
+/// do código atual a cada execução, então não há referência gravada para ficar velha.
 pub fn identity(_args: &[String]) -> Result<bool, String> {
     let r = roms::repo();
     let mut list = roms::games();

@@ -33,8 +33,10 @@ type Frame = Vec<u32>;
 /// responde outra coisa depois do oitavo bit), tela inteira, RAM zerada, a paleta identidade (512
 /// entradas, com as ênfases) e o script podendo gravar arquivo.
 ///
-/// Uma diferença fica: desligar a tela no meio do quadro estraga 8 bytes da memória de sprites do
-/// 2C02, e um pedaço de sprite some por um quadro. O Mesen imita, e o `nes-core` não.
+/// Duas diferenças ficam, as duas de desligar a tela no meio do desenho: o 2C02 copia 8 bytes da
+/// memória de sprites por cima de outros 8, ou para a contagem dos sprites da linha no meio e deixa
+/// o endereço de $2003 ali. O Mesen imita as duas, e o `nes-core` não: um pedaço de sprite sai
+/// diferente por um quadro.
 fn settings() -> String {
     let palette: Vec<String> = (0..512u32).map(|n| (0xFF00_0000 | n).to_string()).collect();
     let zero = r#"{"Left":0,"Right":0,"Top":0,"Bottom":0}"#;
