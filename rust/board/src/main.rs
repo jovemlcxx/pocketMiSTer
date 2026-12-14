@@ -13,8 +13,8 @@
 //!   com todos os jogos do cartão (`selftest.rs`, pedido por `cargo xtask board`) e a captura do
 //!   sinal de vídeo (`probe.rs`, pedida por `cargo xtask signal`).
 //!
-//! O relógio e a tensão são os do `clock.rs`. O som sai pelo HDMI a 252 MHz; no overclock o sinal
-//! é DVI, sem som (`video.rs`). Ver `rust/MAP.md`.
+//! O relógio e a tensão são os do `clock.rs`. O som sai pelo HDMI nos dois relógios
+//! (`video.rs`). Ver `rust/MAP.md`.
 //!
 //! A emulação e o vídeo rodam da RAM (seção `.ramtext` do `memory.x`): a flash tem 16 KB de
 //! cache e o laço do console tem mais de 120 KB. Com ele na flash eram até 150 mil faltas de
@@ -818,7 +818,9 @@ fn play(
         let started = timer.get_counter();
         xip_clear();
         // 735 amostras por quadro de 29780,5 ciclos: um quadro do NES para cada um do vídeo
-        nes.set_sample_period(59_561, 2 * video::SAMPLES_PER_FRAME);
+        let (cycles, samples) = video::sample_period();
+        nes.set_sample_period(cycles, samples);
+        nes.bus.ppu.queue.shared = video::core1_draws();
         nes.run_frame();
         send_sound(nes, &mut dc);
         let (acc, miss) = xip_misses();

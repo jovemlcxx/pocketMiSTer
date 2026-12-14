@@ -114,9 +114,11 @@ impl Packet {
         Packet::info(0x84, 1, 10, [0x11, 0x09, 0, 0, 0, 0])
     }
 
-    /// A imagem: RGB de faixa completa, 4:3, 640x480p60 (VIC 1).
-    pub fn video_info() -> Packet {
-        Packet::info(0x82, 2, 13, [0x12, 0x58, 0x08, 1, 0, 0])
+    /// A imagem, RGB de faixa completa. `standard`: é o 640x480p60 em 4:3 (VIC 1); senão um modo
+    /// sem número nem proporção declarada, o da imagem larga.
+    pub fn video_info(standard: bool) -> Packet {
+        let (aspect, vic) = if standard { (0x58, 1) } else { (0x48, 0) };
+        Packet::info(0x82, 2, 13, [0x12, aspect, 0x08, vic, 0, 0])
     }
 
     /// Os símbolos das três pistas. O island fica dentro do pulso horizontal (nível 0); `vsync`
@@ -165,13 +167,21 @@ mod tests {
 
     /// as mesmas palavras que o código em C gera, pacote por pacote
     #[test]
+    fn wide_picture_declares_no_standard_mode() {
+        // bytes 2 (proporção) e 4 (VIC) do AVI InfoFrame, depois da soma de conferência
+        let [standard, wide] = [true, false].map(|s| Packet::video_info(s).sub[0]);
+        assert_eq!([standard[2], standard[4]], [0x58, 1]);
+        assert_eq!([wide[2], wide[4]], [0x48, 0]);
+    }
+
+    #[test]
     fn matches_the_reference_encoder() {
         const REFERENCE: [Island; 4] = include!("hdmi_reference.in");
         let ours = [
             (Packet::clock_regeneration(28000, 6272), true),
             (Packet::audio(&[1000, -2000, 32767], 0), false),
             (Packet::audio_info(), true),
-            (Packet::video_info(), true),
+            (Packet::video_info(true), true),
         ];
         for (i, (packet, vsync)) in ours.iter().enumerate() {
             let mut island = [[0; ISLAND_WORDS]; 3];

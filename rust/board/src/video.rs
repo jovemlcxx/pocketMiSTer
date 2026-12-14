@@ -20,9 +20,8 @@
 //!   escurecidas ([`DIM`]).
 //! - Por pista, dois canais de DMA se revezam linha a linha (um encadeia no outro); quando um
 //!   termina, a interrupção aponta-o para a linha depois da seguinte. Uma linha inteira de folga.
-//! - No 640x480 o sinal é HDMI, com som: cada apagamento horizontal leva um data island
+//! - O sinal é HDMI, com som, nos dois relógios: cada apagamento horizontal leva um data island
 //!   ([`interface::hdmi`]), que a interrupção escreve no buffer da linha que acabou de começar.
-//!   Com a imagem larga do overclock não há lugar para ele, e o sinal é DVI, sem som.
 //! - O núcleo 1 codifica cada linha da tela num de dois buffers, duas linhas de saída à frente.
 //!   No tempo que sobra ele desenha as linhas do NES que o núcleo 0 deixa na fila da PPU
 //!   ([`draw_line`]).
@@ -56,16 +55,63 @@ const _: () = assert!(MAX_ACTIVE + WIDE_BLANK <= MAX_WORDS);
 pub fn set_mode(sys_hz: u32) {
     let wide = line_words(sys_hz) >= MAX_ACTIVE + WIDE_BLANK;
     H_ACTIVE.store(h_active(wide) as u32, Ordering::Relaxed);
-    HDMI.store(!wide, Ordering::Relaxed);
 }
 
-/// o sinal é HDMI, com som
-static HDMI: AtomicBool = AtomicBool::new(false);
-/// Amostras por quadro de vídeo (44,1 kHz a 60 quadros), e o relógio do som que a tela refaz:
-/// 25,2 MHz * N / (128 * CTS) = 44100.
-pub const SAMPLES_PER_FRAME: u64 = 735;
-const AUDIO_CTS: u32 = 28_000;
-const AUDIO_N: u32 = 6272;
+/// a imagem larga está em uso (overclock)
+fn wide() -> bool {
+    active() == MAX_ACTIVE
+}
+/// O som de 44,1 kHz numa das duas larguras de linha.
+struct Audio {
+    /// cada linha da tela pede `step / unit` amostras
+    step: u32,
+    unit: u32,
+    /// o relógio do som que a tela refaz: relógio dos pontos * `n` / (128 * `cts`) = 44100
+    cts: u32,
+    n: u32,
+    /// uma amostra a cada `period.0 / period.1` ciclos do 6502: os de dois quadros
+    /// (59561) pelas amostras de dois quadros
+    period: (u64, u64),
+}
+
+/// 640x480 a 252 MHz: pontos a 25,2 MHz, linhas de 800, 735 amostras por quadro.
+/// 960x480 a 336 MHz: pontos a 33,6 MHz, linhas de 1066, 734,54 amostras por quadro.
+const AUDIO: [Audio; 2] = [
+    Audio {
+        step: 7,
+        unit: 5,
+        cts: 28_000,
+        n: 6272,
+        period: (59_561, 1470),
+    },
+    Audio {
+        step: 78_351,
+        unit: 56_000,
+        cts: 112_000,
+        n: 18_816,
+        period: (59_561 * 160, 235_053),
+    },
+];
+
+// as razões de `AUDIO` são as das linhas de `line_words`
+const _: () = {
+    let mut k = 0;
+    while k < 2 {
+        let sys_hz = clock::MODES[k].hz();
+        let (dots, line) = (sys_hz as u64 / 10, 2 * line_words(sys_hz) as u64);
+        let a = &AUDIO[k];
+        assert!(a.step as u64 * dots == a.unit as u64 * 44_100 * line);
+        assert!(dots * a.n as u64 == 44_100 * 128 * a.cts as u64);
+        assert!(a.period.1 * 59_561 * dots == a.period.0 * 1050 * 44_100 * line);
+        k += 1;
+    }
+};
+
+/// O período de amostragem da APU para o som sair no passo da tela
+/// ([`nes_core::nes::Nes::set_sample_period`]).
+pub fn sample_period() -> (u64, u64) {
+    AUDIO[usize::from(wide())].period
+}
 
 /// A fila do som, do núcleo 0 para o 1.
 const RING: usize = 2048;
@@ -102,7 +148,7 @@ struct Sound {
     island: Island,
     /// a linha leva o pacote vazio, o de [`EMPTY`] com este índice
     empty: Option<usize>,
-    /// amostras devidas, em quintos: cada linha de 31,5 kHz pede 7/5 de amostra
+    /// amostras devidas, em frações de `Audio::unit`
     due: u32,
     /// posição no bloco de 192 quadros do IEC 60958
     block: u32,
@@ -128,24 +174,25 @@ impl Sound {
     /// O pacote da linha `l` do quadro: os InfoFrames e o relógio no apagamento vertical, e o som
     /// quando há 4 amostras devidas. `None`: a linha leva o pacote vazio, que já está pronto.
     fn packet(&mut self, l: u32) -> Option<Packet> {
-        self.due += 7;
+        let audio = &AUDIO[usize::from(wide())];
+        self.due += audio.step;
         if l == V_ACTIVE {
             self.frame = self.frame.wrapping_add(1);
             return Some(if self.frame & 1 == 0 {
                 Packet::audio_info()
             } else {
-                Packet::video_info()
+                Packet::video_info(!wide())
             });
         }
         if l == V_ACTIVE + 1 {
-            return Some(Packet::clock_regeneration(AUDIO_CTS, AUDIO_N));
+            return Some(Packet::clock_regeneration(audio.cts, audio.n));
         }
         // montar um pacote custa caro para este núcleo: só cheios, um a cada três linhas
-        if self.due < 20 {
+        if self.due < 4 * audio.unit {
             return None;
         }
         let n = 4;
-        self.due -= 5 * n;
+        self.due -= audio.unit * n;
         let mut samples = [0i16; 4];
         let taken = TAKEN.load(Ordering::Relaxed);
         let have = PUT.load(Ordering::Acquire).wrapping_sub(taken);
@@ -174,7 +221,7 @@ const TAIL: usize = 5;
 /// está saindo, e o DMA ainda está na imagem: `buffer` é de onde ele a lê.
 ///
 /// # Safety
-/// Só o tratador do DMA, com `buffer` sendo uma linha inteira de HDMI (imagem e apagamento).
+/// Só o tratador do DMA, com `buffer` sendo uma linha inteira (imagem e apagamento).
 unsafe fn patch(abs: u32, lane: usize, buffer: *mut u32, words: usize) {
     // SAFETY: garantido por quem chama; NOW é só daqui.
     unsafe {
@@ -258,17 +305,14 @@ static mut DISPLAY: [[u8; WIDTH]; HEIGHT] = [[0; WIDTH]; HEIGHT];
 /// buffers de linha: [buffer][pista][palavra]
 static mut LINES: [[[u32; MAX_WORDS]; 3]; 2] = [[[0; MAX_WORDS]; 3]; 2];
 /// Linha de apagamento vertical e linha de sincronismo vertical da pista 0, a que leva os
-/// sincronismos. As outras duas repetem `IDLE` a linha toda.
+/// sincronismos.
 static mut BLANK: [u32; MAX_WORDS] = [0; MAX_WORDS];
 static mut VSYNC: [u32; MAX_WORDS] = [0; MAX_WORDS];
-static mut IDLE: u32 = word(CTRL[0], CTRL[0]);
 /// A linha preta das scanlines, com o apagamento de uma linha de imagem: uma para a pista 0, a
 /// dos sincronismos, e uma para as outras duas.
 static mut DARK: [[u32; MAX_WORDS]; 3] = [[0; MAX_WORDS]; 3];
-/// No HDMI as pistas 1 e 2 também levam o island no apagamento vertical, e precisam da linha toda.
-static mut BLANK12: [[u32; HDMI_WORDS]; 2] = [[0; HDMI_WORDS]; 2];
-/// as palavras de uma linha a 252 MHz, a única largura com HDMI
-const HDMI_WORDS: usize = line_words(clock::MODES[0].hz());
+/// As pistas 1 e 2 também levam o island no apagamento vertical, e precisam da linha toda.
+static mut BLANK12: [[u32; MAX_WORDS]; 2] = [[0; MAX_WORDS]; 2];
 /// de onde cada canal de DMA está lendo
 static mut SOURCE: [u32; 6] = [0; 6];
 /// cor da paleta (256) -> palavra de cada pista, com o mesmo símbolo duas vezes
@@ -403,10 +447,11 @@ fn ctrl(lane: usize, hsync: bool, vsync: bool) -> u32 {
 
 /// Fim da linha (apagamento horizontal), depois dos pontos da imagem. A borda e o pulso são a
 /// mesma parte da linha que no 640x480 comum (16 e 96 de 800 pontos); o resto fica depois. Com a
-/// imagem larga o apagamento é curto: 8 pontos de borda e 32 de pulso, como no CVT reduzido.
+/// imagem larga o apagamento é curto: 16 pontos de borda, que o preâmbulo do island pede, e 44 de
+/// pulso, onde o island cabe inteiro.
 fn hblank(line: &mut [u32], active: usize, lane: usize, vsync: bool) {
     let (front, pulse) = if active == MAX_ACTIVE {
-        (4, 16)
+        (8, 22)
     } else {
         (line.len() / 50, line.len() * 3 / 25)
     };
@@ -438,11 +483,9 @@ fn build_tables(words: usize) {
             line[..active].fill(black);
             hblank(&mut line[..words], active, lane, false);
         }
-        if HDMI.load(Ordering::Relaxed) {
-            for (k, line) in (*addr_of_mut!(BLANK12)).iter_mut().enumerate() {
-                line[..active].fill(ctrl(k + 1, false, false));
-                hblank(&mut line[..words], active, k + 1, false);
-            }
+        for (k, line) in (*addr_of_mut!(BLANK12)).iter_mut().enumerate() {
+            line[..active].fill(ctrl(k + 1, false, false));
+            hblank(&mut line[..words], active, k + 1, false);
         }
         let blank = &mut *core::ptr::addr_of_mut!(BLANK);
         let vsync = &mut *core::ptr::addr_of_mut!(VSYNC);
@@ -451,20 +494,18 @@ fn build_tables(words: usize) {
             hblank(&mut line[..words], active, 0, on);
         }
         // o preâmbulo do island, nas pistas 1 e 2: os 8 pontos antes do pulso horizontal
-        if HDMI.load(Ordering::Relaxed) {
-            let preamble = word(CTRL[1], CTRL[1]);
-            let lines = &mut *addr_of_mut!(LINES);
-            let dark = &mut *addr_of_mut!(DARK);
-            let blank = &mut *addr_of_mut!(BLANK12);
-            let lanes = lines
-                .iter_mut()
-                .flat_map(|b| &mut b[1..])
-                .chain(&mut dark[1..])
-                .map(|l| &mut l[..])
-                .chain(blank.iter_mut().map(|l| &mut l[..]));
-            for line in lanes {
-                line[active + ISLAND_AT / 2..active + ISLAND_AT].fill(preamble);
-            }
+        let preamble = word(CTRL[1], CTRL[1]);
+        let lines = &mut *addr_of_mut!(LINES);
+        let dark = &mut *addr_of_mut!(DARK);
+        let blank = &mut *addr_of_mut!(BLANK12);
+        let lanes = lines
+            .iter_mut()
+            .flat_map(|b| &mut b[1..])
+            .chain(&mut dark[1..])
+            .map(|l| &mut l[..])
+            .chain(blank.iter_mut().map(|l| &mut l[..]));
+        for line in lanes {
+            line[active + ISLAND_AT / 2..active + ISLAND_AT].fill(preamble);
         }
     }
 }
@@ -472,7 +513,6 @@ fn build_tables(words: usize) {
 /// De onde o DMA da pista `lane` tira a linha absoluta `abs`: o endereço, e se ele anda (`false`:
 /// a mesma palavra a linha toda).
 fn line_source(abs: u32, lane: usize) -> (u32, bool) {
-    let hdmi = HDMI.load(Ordering::Relaxed);
     let l = abs % V_TOTAL;
     // SAFETY: só se tira o endereço; o conteúdo é escrito pelo núcleo 1 fora da janela de leitura.
     unsafe {
@@ -490,10 +530,8 @@ fn line_source(abs: u32, lane: usize) -> (u32, bool) {
             };
             let line = core::ptr::addr_of!(LINES[buffer as usize][lane]);
             (line as u32, true)
-        } else if lane != 0 && hdmi {
-            (core::ptr::addr_of!(BLANK12[lane - 1]) as u32, true)
         } else if lane != 0 {
-            (core::ptr::addr_of!(IDLE) as u32, false)
+            (core::ptr::addr_of!(BLANK12[lane - 1]) as u32, true)
         } else if (V_ACTIVE + V_FRONT..V_ACTIVE + V_FRONT + V_SYNC).contains(&l) {
             (core::ptr::addr_of!(VSYNC) as u32, true)
         } else {
@@ -757,22 +795,35 @@ fn DMA_IRQ_0() {
                 let (now, buffer) = (next[ch] - 1, SOURCE[ch ^ 1]);
                 aim(dma, ch, next[ch]);
                 next[ch] += 2;
-                if HDMI.load(Ordering::Relaxed) {
-                    patch(
-                        now,
-                        ch / 2,
-                        buffer as *mut u32,
-                        WORDS.load(Ordering::Relaxed) as usize,
-                    );
-                }
+                patch(
+                    now,
+                    ch / 2,
+                    buffer as *mut u32,
+                    WORDS.load(Ordering::Relaxed) as usize,
+                );
             }
         }
     }
 }
 
+/// Se o núcleo 1 desenha linhas do NES no quadro que vai começar; o núcleo 0 pergunta com a fila
+/// da PPU vazia e põe a resposta em `queue.shared`. Com as scanlines no meio do curso cada linha
+/// de saída é codificada sozinha, com uma linha de prazo, e o desenho no meio disso atrasava o
+/// vídeo (no overclock, quatro linhas em dez). Aí o núcleo 0 desenha todas: o pior quadro medido
+/// foi de 15,5 ms, dos 16,6 que há.
+pub fn core1_draws() -> bool {
+    let help = !DIMMED.load(Ordering::Relaxed);
+    HELP.store(help, Ordering::Relaxed);
+    help
+}
+static HELP: AtomicBool = AtomicBool::new(true);
+
 /// Desenha uma linha do NES, se há alguma na fila da PPU ([`nes_core::line::Queue`]): é a parte
 /// do console que roda neste núcleo. Uma linha leva menos de 10 us.
 fn draw_line() {
+    if !HELP.load(Ordering::Relaxed) {
+        return;
+    }
     // SAFETY: só campos da PPU, um a um, e nunca a PPU inteira, que o núcleo 0 está usando. A
     // fila é feita para dois núcleos. Enquanto há linha nela o núcleo 0 não escreve `vram`,
     // `bg_lut` nem `palette` (ver `Ppu::settle`), e a linha de `fb` que sai daqui é só desta
