@@ -377,7 +377,11 @@ fn main() -> ! {
     catalog::sort_items(System::Nes, &mut list[..n]);
     let list = &list[..n];
 
-    // os ajustes, favoritos e recentes do cartão; os que passaram por um reinício valem mais
+    // o que passou por um reinício vale só sem o cartão: o que está nele é mais novo
+    if let Some(settings) = boot.settings {
+        ui.unpack(settings);
+    }
+    // os ajustes, favoritos e recentes do cartão
     let mut store = Store {
         card: card.as_ref(),
     };
@@ -395,9 +399,6 @@ fn main() -> ! {
                 store.card = None;
             }
         }
-    }
-    if let Some(settings) = boot.settings {
-        ui.unpack(settings);
     }
     video::set_picture(&ui);
 
