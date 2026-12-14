@@ -118,7 +118,7 @@ pub struct Menu {
     pub monitor: Monitor,
     /// o relógio mais alto da placa. Trocar pede um reinício, que é de quem roda o menu.
     pub overclock: bool,
-    /// toda coluna do NES com a mesma largura na saída (`video::game_width`)
+    /// cada ponto do NES num bloco de 2x2 da saída (`video::game_width`)
     pub pixel_perfect: bool,
     /// mostra os 8 pontos de cada lado da imagem, que a TV de tubo escondia e onde muitos jogos
     /// deixam sujeira da rolagem
@@ -334,6 +334,15 @@ impl Menu {
         }
     }
 
+    /// o pixel perfeito só vale num monitor que não estica a linha (`video::game_width`)
+    fn pixel_perfect_name(&self, tx: &Texts) -> &'static str {
+        match (self.pixel_perfect, self.monitor) {
+            (false, _) => tx.off,
+            (true, Monitor::Standard) => tx.on,
+            (true, _) => tx.needs_4x3,
+        }
+    }
+
     fn shader_name(&self, tx: &Texts) -> &'static str {
         match SHADERS[self.shader].0 {
             "" => tx.no_shader,
@@ -444,10 +453,7 @@ impl Menu {
                     (tx.background, style_name),
                     (tx.lang, tx.lang_name),
                     (tx.monitor, self.monitor.name()),
-                    (
-                        tx.pixel_perfect,
-                        if self.pixel_perfect { tx.on } else { tx.off },
-                    ),
+                    (tx.pixel_perfect, self.pixel_perfect_name(tx)),
                     (tx.shader, self.shader_name(tx)),
                     (tx.strength, self.strength_name()),
                     (
@@ -965,6 +971,17 @@ mod tests {
         assert_eq!(g.input(A, m), Some(GameAction::Quit));
         g.input(0, m);
         assert_eq!(g.input(B, m), Some(GameAction::Resume));
+    }
+
+    #[test]
+    fn pixel_perfect_asks_for_a_4x3_monitor() {
+        let mut m = Menu::default();
+        let tx = m.lang.texts();
+        assert_eq!(m.pixel_perfect_name(tx), tx.off);
+        m.pixel_perfect = true;
+        assert_eq!(m.pixel_perfect_name(tx), tx.on);
+        m.monitor = Monitor::Ultrawide;
+        assert_eq!(m.pixel_perfect_name(tx), tx.needs_4x3);
     }
 
     /// toda tela desenha a moldura (o cabeçalho na cor da barra), com e sem jogos
