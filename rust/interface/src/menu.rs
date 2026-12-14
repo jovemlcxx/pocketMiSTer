@@ -658,7 +658,7 @@ impl GameMenu {
                 }
                 return None;
             }
-            // dentro da prévia o cima e baixo só andam entre os dois ajustes
+            // o cima ou o baixo saiu dos dois ajustes: a prévia fecha
             _ if self.adjusting => {
                 self.adjusting = false;
                 return None;
