@@ -183,22 +183,6 @@ pub const fn h_active(overclock: bool) -> usize {
     if overclock { 960 } else { 640 }
 }
 
-/// A largura do jogo com pixel perfeito: o múltiplo de 256 mais perto do 4:3 de `m`, se a imagem
-/// não ficar mais que 20% estreita nem 7% larga. `None`: não há (21:9 com 640 pontos).
-pub fn pixel_width(m: Monitor, h_active: usize) -> Option<usize> {
-    let width = m.width(h_active);
-    let exact = ((width + NES_W / 2) / NES_W).min(h_active / NES_W) * NES_W;
-    (5 * exact >= 4 * width && 100 * exact <= 107 * width).then_some(exact)
-}
-
-/// Largura, em pontos de uma linha de `h_active`, da imagem do jogo: a mesma dos menus ou, com
-/// pixel perfeito e havendo uma, a de [`pixel_width`], em que toda coluna sai igual.
-pub fn game_width(m: Monitor, pixel_perfect: bool, h_active: usize) -> usize {
-    pixel_width(m, h_active)
-        .filter(|_| pixel_perfect)
-        .unwrap_or(m.width(h_active))
-}
-
 /// De `view` colunas espalhadas por `width` pontos da linha, a que o ponto `x` mostra.
 pub fn column(x: usize, width: usize, view: usize) -> usize {
     x * view / width
@@ -221,38 +205,17 @@ pub const SCANLINES: [&str; 101] = [
 mod tests {
     use super::*;
 
-    /// pixel perfeito: todas as colunas do jogo com a mesma largura. Em 4:3 elas diferem em um
-    /// ponto no máximo, e a imagem ocupa o mesmo que os menus
+    /// o jogo ocupa a largura dos menus, e as colunas dele diferem em um ponto no máximo
     #[test]
     fn game_columns() {
-        // a largura da coluna mais estreita e a da mais larga
-        let widths = |width: usize| {
+        for m in Monitor::ALL {
+            let width = m.width(640);
             let mut n = [0usize; NES_W];
             for x in 0..width {
                 n[column(x, width, NES_W)] += 1;
             }
-            (n.iter().min().copied(), n.iter().max().copied())
-        };
-        assert_eq!(game_width(Monitor::Standard, false, 640), 640);
-        assert_eq!(widths(640), (Some(2), Some(3)));
-        // com pixel perfeito toda coluna tem a mesma largura, em pontos inteiros
-        for (overclock, m, exact) in [
-            (false, Monitor::Standard, Some(512)),
-            (false, Monitor::Wide, Some(512)),
-            (false, Monitor::Ultrawide, None),
-            (true, Monitor::Standard, Some(768)),
-            (true, Monitor::Wide, Some(768)),
-            (true, Monitor::Ultrawide, Some(512)),
-        ] {
-            let h = h_active(overclock);
-            assert_eq!(pixel_width(m, h), exact, "{} {h}", m.name());
-            assert_eq!(game_width(m, false, h), m.width(h));
-            let width = game_width(m, true, h);
-            assert_eq!(width, exact.unwrap_or(m.width(h)));
-            if exact.is_some() {
-                let (lo, hi) = widths(width);
-                assert_eq!((lo, hi), (Some(width / NES_W), Some(width / NES_W)));
-            }
+            let (lo, hi) = (n.iter().min().copied(), n.iter().max().copied());
+            assert!(lo >= Some(1) && hi <= lo.map(|l| l + 1), "{}", m.name());
         }
     }
 
