@@ -82,7 +82,16 @@ static mut IDLE: u32 = word(CTRL[0], CTRL[0]);
 /// dos sincronismos, e uma para as outras duas.
 static mut DARK: [[u32; MAX_WORDS]; 2] = [[0; MAX_WORDS]; 2];
 /// cor da paleta (256) -> palavra de cada pista, com o mesmo símbolo duas vezes
-static mut COLOR: [[u32; 3]; 256] = [[0; 3]; 256];
+static mut COLOR: [[[u32; 3]; 256]; 2] = [[[0; 3]; 256]; 2];
+
+/// A palavra com os dois pontos em ordem trocada. Os dois pontos de uma palavra diferem em um
+/// nível de cor, e sempre na mesma ordem isso vira listras verticais finas na tela; a segunda
+/// tabela de [`COLOR`] tem a ordem trocada, e alternar as duas por linha e por quadro
+/// ([`encode_row`]) faz a diferença sumir na média.
+const fn swapped(w: u32) -> u32 {
+    w >> 10 | (w & FIRST) << 10
+}
+const _: () = assert!(swapped(word(0x155, 0x2AA)) == word(0x2AA, 0x155));
 /// Quantos pontos da linha de saída ocupam os menus e o jogo (ver [`set_picture`]); o núcleo 1
 /// confere a cada quadro.
 static IMAGE_W: AtomicU32 = AtomicU32::new(H_ACTIVE as u32);
@@ -160,13 +169,15 @@ const fn line_words(sys_hz: u32) -> usize {
 unsafe fn set_palette(p: &[[u8; 3]; 256]) {
     // SAFETY: garantido por quem chama.
     let color = unsafe { &mut *core::ptr::addr_of_mut!(COLOR) };
-    for (c, rgb) in color.iter_mut().zip(p) {
+    let [straight, flipped] = color;
+    for ((c, s), rgb) in straight.iter_mut().zip(flipped).zip(p) {
         // pista 0 = azul, 1 = verde, 2 = vermelho
         *c = [
             LEVEL[usize::from(rgb[2])],
             LEVEL[usize::from(rgb[1])],
             LEVEL[usize::from(rgb[0])],
         ];
+        *s = c.map(swapped);
     }
 }
 
@@ -350,12 +361,14 @@ fn build_mask(mask: shader::Mask, strength: usize) {
 }
 
 /// Codifica a linha `row` da tela no buffer dela, com as colunas onde `layout` manda e, se `mask`
-/// não é 0, pelas cores da máscara.
-fn encode_row(row: usize, layout: &Layout, mask: u32) {
+/// não é 0, pelas cores da máscara. `frame` é o número do quadro: com a linha, escolhe a ordem
+/// dos dois pontos de cada palavra ([`swapped`]).
+/// shortcut: a máscara não alterna (teria de dobrar [`CELLS`], 5 KB); ela já é listrada de propósito
+fn encode_row(row: usize, layout: &Layout, mask: u32, frame: u32) {
     // SAFETY: o buffer `row & 1` não está saindo agora (ver `run`), e DISPLAY e COLOR só são
     // escritos pelo núcleo 0 fora da janela em que o núcleo 1 lê.
     unsafe {
-        let color = &*core::ptr::addr_of!(COLOR);
+        let color = &(*core::ptr::addr_of!(COLOR))[(row ^ frame as usize) & 1];
         let src = &(*core::ptr::addr_of!(DISPLAY))[row];
         let lines = &mut (*core::ptr::addr_of_mut!(LINES))[row & 1];
         let [blue, green, red] = lines.each_mut().map(|l| &mut l[layout.image.clone()]);
@@ -554,7 +567,7 @@ pub fn run(sys_hz: u32) -> ! {
     // SAFETY: o vídeo ainda não ligou.
     unsafe { clear_sides(&layouts[shown]) };
     for row in 0..2 {
-        encode_row(row, &layouts[shown], 0);
+        encode_row(row, &layouts[shown], 0, 0);
     }
     start(words);
     let mut f = 0u32;
@@ -564,7 +577,7 @@ pub fn run(sys_hz: u32) -> ! {
         // linhas 2..239: o buffer da linha k fica livre quando a tela passa da linha 2k-2
         for row in 2..HEIGHT {
             wait_line(base + 2 * row as u32 - 2);
-            encode_row(row, &layouts[shown], mask);
+            encode_row(row, &layouts[shown], mask, f);
             let out = base + 2 * row as u32;
             if LINE.load(Ordering::Acquire).wrapping_sub(out) as i32 >= 0 {
                 LATE.store(LATE.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
@@ -590,8 +603,8 @@ pub fn run(sys_hz: u32) -> ! {
         } else {
             0
         };
-        encode_row(0, &layouts[shown], mask);
-        encode_row(1, &layouts[shown], mask);
+        encode_row(0, &layouts[shown], mask, f + 1);
+        encode_row(1, &layouts[shown], mask, f + 1);
         f += 1;
     }
 }
