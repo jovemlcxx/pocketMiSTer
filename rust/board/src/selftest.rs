@@ -69,7 +69,7 @@ pub fn run<D: DelayNs + Copy>(
             nes.bus.pad = [trial::buttons(f), 0];
             nes.run_frame();
             let _ = nes.take_samples(&mut []);
-            video::copy_nes(&nes.bus.ppu.fb, 8);
+            video::copy_nes(&nes.bus.ppu.fb);
             let us = (timer.get_counter() - start).to_micros() as u32;
             misses += u64::from(xip_misses().1);
             sum += u64::from(us);

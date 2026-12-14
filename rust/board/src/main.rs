@@ -39,7 +39,7 @@ use embedded_hal::delay::DelayNs;
 use embedded_hal::digital::{InputPin, OutputPin};
 use interface::canvas::{Button, Canvas, HEIGHT, WIDTH};
 use interface::catalog::{self, Item, Kind, System, Warning};
-use interface::menu::{CROPS, GameAction, GameMenu, Menu, button};
+use interface::menu::{GameAction, GameMenu, Menu, button};
 use interface::screens;
 use interface::video::Monitor;
 use nes_core::nes::LoadError;
@@ -807,7 +807,7 @@ fn play(
         busy += (timer.get_counter() - started).to_micros();
         fetches += u64::from(acc);
         misses += u64::from(miss);
-        video::show_nes(&nes.bus.ppu.fb, CROPS[ui.crop]);
+        video::show_nes(&nes.bus.ppu.fb);
         alive();
         frames += 1;
         // uma conferida por segundo, para o save não depender de abrir o menu
@@ -854,7 +854,7 @@ fn game_menu(
         }
         if m.preview() {
             m.draw_preview(&mut nes.bus.ppu.fb, ui);
-            video::show_nes(&nes.bus.ppu.fb, CROPS[ui.crop]);
+            video::show_nes(&nes.bus.ppu.fb);
             alive();
         } else {
             m.draw(canvas, &nes.bus.ppu.fb, title, ui);

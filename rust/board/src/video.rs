@@ -638,27 +638,23 @@ fn wait_blank(late: u32) {
     while (LINE.load(Ordering::Acquire).wrapping_sub(target) as i32) < 0 {}
 }
 
-/// Mostra o quadro do NES no meio da tela, sem `cut` pontos de cada lado (`menu::CROPS`). Chamado pelo núcleo 0 uma vez por quadro, espera o
+/// Mostra o quadro do NES no meio da tela. Chamado pelo núcleo 0 uma vez por quadro, espera o
 /// apagamento; a cópia (61 KB) acaba antes da linha 520. Um quadro que chega até [`COPY_LATE`]
 /// linhas atrasado (0,9 ms) ainda entra neste apagamento, em vez de esperar o próximo e cair para
 /// metade da velocidade.
-pub fn show_nes(fb: &[[u8; W]; H], cut: usize) {
+pub fn show_nes(fb: &[[u8; W]; H]) {
     wait_blank(COPY_LATE);
-    copy_nes(fb, cut);
+    copy_nes(fb);
 }
 
 /// A cópia de [`show_nes`], sem esperar o apagamento: fora dele a imagem pode sair com metade de
 /// um quadro e metade do outro. Direto, só o autoteste usa.
-pub fn copy_nes(fb: &[[u8; W]; H], cut: usize) {
+pub fn copy_nes(fb: &[[u8; W]; H]) {
     // SAFETY: entre as linhas 480 e 519 o núcleo 1 não lê DISPLAY (ver `run`); no autoteste ele
     // pode ler um byte antigo ou novo, e as duas coisas são cores válidas.
     let display = unsafe { &mut *core::ptr::addr_of_mut!(DISPLAY) };
     for (d, s) in display.iter_mut().zip(fb) {
-        let (left, rest) = d[NES_X..NES_X + W].split_at_mut(cut);
-        let (image, right) = rest.split_at_mut(W - 2 * cut);
-        left.fill(BLACK);
-        image.copy_from_slice(&s[cut..W - cut]);
-        right.fill(BLACK);
+        d[NES_X..NES_X + W].copy_from_slice(s);
     }
     IN_GAME.store(true, Ordering::Relaxed);
 }
