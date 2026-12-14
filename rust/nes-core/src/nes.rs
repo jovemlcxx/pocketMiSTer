@@ -400,10 +400,11 @@ impl<'a, const R: bool> Board<'a, R> {
             self.apu.write(c, addr, v, &mut self.dma);
             self.apu_after(cpu, c);
         } else if addr == 0x4016 {
-            self.pad_strobe = v & 1 != 0;
+            // com o sinal alto o controle recarrega; ficam os botões do instante em que ele desce
             if self.pad_strobe {
                 self.pad_shift = self.pad;
             }
+            self.pad_strobe = v & 1 != 0;
         } else if addr >= 0x4020 && !self.prg_write(cpu, addr, v) {
             // troca de banco/espelhamento muda o que a PPU desenha a partir de agora
             self.master = self.master.wrapping_add(7);
