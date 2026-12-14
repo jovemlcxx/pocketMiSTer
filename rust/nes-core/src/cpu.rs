@@ -124,12 +124,15 @@ impl Cpu {
         self.c = p & 1;
     }
 
-    /// Muda o I. A amostragem das interrupções depende dele, então o barramento volta a fazê-la
-    /// já no próximo ciclo.
+    /// Muda o I. Com a linha de IRQ levantada a amostragem das interrupções depende dele, então o
+    /// barramento volta a fazê-la já no próximo ciclo; com ela baixa, tanto faz. Há jogo que
+    /// executa CLI a cada volta da espera pelo NMI.
     #[inline(always)]
     fn set_i(&mut self, i: bool) {
         self.i = i;
-        self.due = self.cycles;
+        if self.irq_line {
+            self.due = self.cycles;
+        }
     }
 
     /// Desvio para trás até `t`: procura o laço de espera. Se o programa voltou ao mesmo ponto
