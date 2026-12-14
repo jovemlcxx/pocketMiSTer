@@ -40,8 +40,8 @@ const RECENT: usize = 10;
 const PAGE: usize = 11;
 /// os sistemas, depois Favoritos, Recentes e Ajustes
 const HOME_ITEMS: usize = System::ALL.len() + 3;
-/// cores, fundo, idioma, monitor e overclock
-const SETTINGS_ITEMS: usize = 5;
+/// cores, fundo, idioma, monitor, pixel perfeito, shader e overclock
+const SETTINGS_ITEMS: usize = 7;
 
 /// o relógio do overclock, como aparece nos ajustes (`MODES` no `clock.rs` da placa)
 pub const OVERCLOCK: &str = "336 MHz";
@@ -111,6 +111,10 @@ pub struct Menu {
     pub monitor: Monitor,
     /// o relógio mais alto da placa. Trocar pede um reinício, que é de quem roda o menu.
     pub overclock: bool,
+    /// cada ponto do NES num bloco de 2x2 da saída (`video::game_width`)
+    pub pixel_perfect: bool,
+    /// o shader de scanlines: uma linha preta a cada duas
+    pub scanlines: bool,
     screen: Screen,
     /// para onde o B volta dos ajustes
     back: Screen,
@@ -132,6 +136,8 @@ impl Default for Menu {
             style: Style::Landscape,
             monitor: Monitor::Standard,
             overclock: false,
+            pixel_perfect: false,
+            scanlines: false,
             screen: Screen::Home,
             back: Screen::Home,
             home: 0,
@@ -303,7 +309,26 @@ impl Menu {
                     .unwrap_or(0);
                 self.monitor = Monitor::ALL[next(k, Monitor::ALL.len())];
             }
+            4 => self.pixel_perfect = !self.pixel_perfect,
+            5 => self.scanlines = !self.scanlines,
             _ => self.overclock = !self.overclock,
+        }
+    }
+
+    /// o pixel perfeito só vale num monitor que não estica a linha (`video::game_width`)
+    fn pixel_perfect_name(&self, tx: &Texts) -> &'static str {
+        match (self.pixel_perfect, self.monitor) {
+            (false, _) => tx.off,
+            (true, Monitor::Standard) => tx.on,
+            (true, _) => tx.needs_4x3,
+        }
+    }
+
+    fn shader_name(&self, tx: &Texts) -> &'static str {
+        if self.scanlines {
+            tx.scanlines
+        } else {
+            tx.no_shader
         }
     }
 
@@ -316,17 +341,21 @@ impl Menu {
             self.scheme as u8,
             style.unwrap_or(0) as u8,
             monitor.unwrap_or(0) as u8,
-            u8::from(self.lang == Language::En),
+            u8::from(self.lang == Language::En)
+                | u8::from(self.pixel_perfect) << 1
+                | u8::from(self.scanlines) << 2,
         ])
     }
 
     /// Põe de volta os ajustes de [`Menu::pack`].
     pub fn unpack(&mut self, packed: u32) {
-        let [scheme, style, monitor, en] = packed.to_le_bytes().map(usize::from);
+        let [scheme, style, monitor, flags] = packed.to_le_bytes().map(usize::from);
+        self.pixel_perfect = flags & 2 != 0;
+        self.scanlines = flags & 4 != 0;
         self.scheme = scheme % SCHEMES.len();
         self.style = Style::ALL[style % Style::ALL.len()];
         self.monitor = Monitor::ALL[monitor % Monitor::ALL.len()];
-        self.lang = if en == 1 {
+        self.lang = if flags & 1 != 0 {
             Language::En
         } else {
             Language::PtBr
@@ -384,13 +413,11 @@ impl Menu {
                     (tx.background, style_name),
                     (tx.lang, tx.lang_name),
                     (tx.monitor, self.monitor.name()),
+                    (tx.pixel_perfect, self.pixel_perfect_name(tx)),
+                    (tx.shader, self.shader_name(tx)),
                     (
                         tx.overclock,
-                        if self.overclock {
-                            OVERCLOCK
-                        } else {
-                            tx.overclock_off
-                        },
+                        if self.overclock { OVERCLOCK } else { tx.off },
                     ),
                 ];
                 screens::settings(t, &self.style, &items, self.setting, tx);
@@ -432,12 +459,20 @@ impl Menu {
 pub enum GameAction {
     Resume,
     Reset,
+    /// liga e desliga as scanlines, sem sair do menu
+    Shader,
     Quit,
 }
 
-const GAME_OPTIONS: [GameAction; 3] = [GameAction::Resume, GameAction::Reset, GameAction::Quit];
+const GAME_OPTIONS: [GameAction; 4] = [
+    GameAction::Resume,
+    GameAction::Reset,
+    GameAction::Shader,
+    GameAction::Quit,
+];
 
-/// Menu dentro do jogo (Select + Start): continuar, reset e voltar à lista. B e Start continuam.
+/// Menu dentro do jogo (Select + Start): continuar, reset, shader e voltar à lista. B e Start
+/// continuam.
 pub struct GameMenu {
     sel: usize,
     keys: Keys,
@@ -470,7 +505,10 @@ impl GameMenu {
         let tx = menu.lang.texts();
         theme::apply(&mut t.palette, &SCHEMES[menu.scheme % SCHEMES.len()]);
         t.nes_image(fb, crop);
-        let options = GAME_OPTIONS.map(|a| (label(a, tx), ""));
+        let options = GAME_OPTIONS.map(|a| match a {
+            GameAction::Shader => (label(a, tx), menu.shader_name(tx)),
+            _ => (label(a, tx), ""),
+        });
         screens::game_menu(t, game, &options, self.sel, tx);
     }
 }
@@ -479,6 +517,7 @@ fn label(a: GameAction, tx: &Texts) -> &'static str {
     match a {
         GameAction::Resume => tx.resume,
         GameAction::Reset => tx.reset,
+        GameAction::Shader => tx.shader,
         GameAction::Quit => tx.quit_to_menu,
     }
 }
@@ -599,8 +638,8 @@ mod tests {
     fn monitor_setting_cycles() {
         let games = NAMES.map(game);
         let mut m = Menu::default();
-        // nos ajustes, para cima dá a volta até o último item, o overclock; o monitor vem antes
-        tap(&mut m, &games, &[SELECT, UP, UP, RIGHT]);
+        // nos ajustes, o monitor é o quarto item
+        tap(&mut m, &games, &[SELECT, DOWN, DOWN, DOWN, RIGHT]);
         assert_eq!(m.monitor, Monitor::Wide);
         tap(&mut m, &games, &[RIGHT, RIGHT]);
         assert_eq!(m.monitor, Monitor::Standard);
@@ -617,14 +656,17 @@ mod tests {
         assert!(m.overclock);
         tap(&mut m, &games, &[LEFT]);
         assert!(!m.overclock);
-        // cores, fundo, idioma e monitor: cada um num valor que não é o primeiro
-        tap(&mut m, &games, &[UP, LEFT, UP, LEFT, UP, LEFT, UP, LEFT]);
+        // os outros seis: cada um num valor que não é o primeiro
+        for _ in 0..6 {
+            tap(&mut m, &games, &[UP, LEFT]);
+        }
         let mut after = Menu::default();
         after.unpack(m.pack());
         assert_eq!(after.scheme, SCHEMES.len() - 1);
         assert_eq!(after.style, Style::Plain);
         assert_eq!(after.lang, Language::En);
         assert_eq!(after.monitor, Monitor::Ultrawide);
+        assert!(after.pixel_perfect && after.scanlines);
         // um número qualquer não derruba o menu
         after.unpack(u32::MAX);
         after.draw(&mut Canvas::default(), &games, "");
@@ -658,6 +700,10 @@ mod tests {
         assert_eq!(g.input(DOWN), None);
         assert_eq!(g.input(0), None);
         assert_eq!(g.input(A), Some(GameAction::Reset));
+        g.input(0);
+        g.input(DOWN);
+        g.input(0);
+        assert_eq!(g.input(A), Some(GameAction::Shader));
         let mut g = GameMenu::default();
         g.input(0);
         g.input(UP);
@@ -665,6 +711,17 @@ mod tests {
         assert_eq!(g.input(A), Some(GameAction::Quit));
         g.input(0);
         assert_eq!(g.input(B), Some(GameAction::Resume));
+    }
+
+    #[test]
+    fn pixel_perfect_asks_for_a_4x3_monitor() {
+        let mut m = Menu::default();
+        let tx = m.lang.texts();
+        assert_eq!(m.pixel_perfect_name(tx), tx.off);
+        m.pixel_perfect = true;
+        assert_eq!(m.pixel_perfect_name(tx), tx.on);
+        m.monitor = Monitor::Ultrawide;
+        assert_eq!(m.pixel_perfect_name(tx), tx.needs_4x3);
     }
 
     /// toda tela desenha a moldura (o cabeçalho na cor da barra), com e sem jogos

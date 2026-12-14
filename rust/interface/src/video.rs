@@ -173,9 +173,53 @@ impl Monitor {
     }
 }
 
+/// Colunas da imagem do NES.
+pub const NES_W: usize = 256;
+
+/// Largura, em pontos de uma linha de `h_active`, da imagem do jogo. Em 4:3 ela ocupa o mesmo que
+/// os menus. Com pixel perfeito é o maior múltiplo de 256 que cabe, e toda coluna sai igual; só
+/// vale num monitor que mostra a linha sem esticar, então nos outros o jogo continua em 4:3.
+pub fn game_width(m: Monitor, pixel_perfect: bool, h_active: usize) -> usize {
+    if pixel_perfect && m == Monitor::Standard {
+        h_active / NES_W * NES_W
+    } else {
+        m.width(h_active)
+    }
+}
+
+/// De `view` colunas espalhadas por `width` pontos da linha, a que o ponto `x` mostra.
+pub fn column(x: usize, width: usize, view: usize) -> usize {
+    x * view / width
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// pixel perfeito: todas as colunas do jogo com a mesma largura. Em 4:3 elas diferem em um
+    /// ponto no máximo, e a imagem ocupa o mesmo que os menus
+    #[test]
+    fn game_columns() {
+        // a largura da coluna mais estreita e a da mais larga
+        let widths = |width: usize| {
+            let mut n = [0usize; NES_W];
+            for x in 0..width {
+                n[column(x, width, NES_W)] += 1;
+            }
+            (n.iter().min().copied(), n.iter().max().copied())
+        };
+        assert_eq!(game_width(Monitor::Standard, false, 640), 640);
+        assert_eq!(widths(640), (Some(2), Some(3)));
+        assert_eq!(game_width(Monitor::Standard, true, 640), 512);
+        assert_eq!(widths(512), (Some(2), Some(2)));
+        for m in [Monitor::Wide, Monitor::Ultrawide] {
+            for pixel_perfect in [false, true] {
+                assert_eq!(game_width(m, pixel_perfect, 640), m.width(640));
+            }
+            let (lo, hi) = widths(m.width(640));
+            assert_eq!(hi, lo.map(|n| n + 1));
+        }
+    }
 
     #[test]
     fn stretched_back_to_4x3() {

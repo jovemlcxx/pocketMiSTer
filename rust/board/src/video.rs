@@ -11,10 +11,11 @@
 //! - Os dois símbolos de uma palavra se compensam: juntos têm 10 uns e 10 zeros ([`LEVEL`]). O
 //!   sinal fica balanceado sem contar disparidade, e cada cor vira uma consulta de tabela.
 //! - A tela é a do frontend (`interface::canvas`): 320x240 índices numa paleta de 256 cores, que
-//!   sai dobrada (640x480). No jogo, a imagem do NES (256x240) fica no meio dela, preto dos lados,
-//!   e sai com a proporção de uma TV ([`NES_VIEW`]).
-//! - Monitor que estica o 640x480 para a largura toda (16:9, 21:9): a tela sai apertada no meio
-//!   da linha, com faixas pretas dos lados, e o monitor a devolve a 4:3 ([`set_monitor`]).
+//!   sai dobrada (640x480). No jogo, só as colunas do NES (256x240, no meio dela) vão para a linha:
+//!   espalhadas pelos 640 pontos (4:3) ou, com pixel perfeito, em 512, cada uma em dois.
+//! - Monitor que estica o 640x480 para a largura toda (16:9, 21:9): a imagem sai apertada no meio
+//!   da linha, com faixas pretas dos lados, e o monitor a devolve a 4:3 ([`set_picture`]).
+//! - Scanlines: as linhas ímpares da saída saem de uma linha preta pronta, sem trabalho a mais.
 //! - Por pista, dois canais de DMA se revezam linha a linha (um encadeia no outro); quando um
 //!   termina, a interrupção aponta-o para a linha depois da seguinte. Uma linha inteira de folga.
 //! - O núcleo 1 codifica cada linha da tela num de dois buffers, duas linhas de saída à frente.
@@ -28,8 +29,9 @@ use crate::clock;
 use core::ops::Range;
 use core::ptr::{addr_of, addr_of_mut};
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use interface::canvas::{Canvas, HEIGHT, NES_VIEW, WIDTH};
-use interface::video::Monitor;
+use interface::canvas::{Canvas, HEIGHT, WIDTH};
+use interface::menu::Menu;
+use interface::video::{column, game_width};
 use nes_core::ppu::{H, W};
 use rp235x_hal::pac;
 use rp235x_hal::pac::interrupt;
@@ -74,15 +76,17 @@ static mut LINES: [[[u32; MAX_WORDS]; 3]; 2] = [[[0; MAX_WORDS]; 3]; 2];
 static mut BLANK: [u32; MAX_WORDS] = [0; MAX_WORDS];
 static mut VSYNC: [u32; MAX_WORDS] = [0; MAX_WORDS];
 static mut IDLE: u32 = word(CTRL[0], CTRL[0]);
+/// A linha preta das scanlines, com o apagamento de uma linha de imagem: uma para a pista 0, a
+/// dos sincronismos, e uma para as outras duas.
+static mut DARK: [[u32; MAX_WORDS]; 2] = [[0; MAX_WORDS]; 2];
 /// cor da paleta (256) -> palavra de cada pista, com o mesmo símbolo duas vezes
 static mut COLOR: [[u32; 3]; 256] = [[0; 3]; 256];
-/// As colunas da tela fora da imagem do NES têm o que um menu deixou: o jogo só copia a imagem
-/// dele, e apaga os lados uma vez. Só o núcleo 0 usa.
-static SIDES_DIRTY: AtomicBool = AtomicBool::new(true);
-
-/// Quantos pontos da linha de saída a tela ocupa (ver [`set_monitor`]); o núcleo 1 confere a cada
-/// quadro.
+/// Quantos pontos da linha de saída ocupam os menus e o jogo (ver [`set_picture`]); o núcleo 1
+/// confere a cada quadro.
 static IMAGE_W: AtomicU32 = AtomicU32::new(H_ACTIVE as u32);
+static GAME_W: AtomicU32 = AtomicU32::new(H_ACTIVE as u32);
+/// o shader de scanlines
+static SCANLINES: AtomicBool = AtomicBool::new(false);
 /// A tela está com um jogo, e não com o frontend; o núcleo 1 confere a cada quadro.
 static IN_GAME: AtomicBool = AtomicBool::new(false);
 
@@ -192,6 +196,10 @@ fn build_tables(words: usize) {
                 hblank(&mut line[..words], lane, false);
             }
         }
+        for (lane, line) in (*core::ptr::addr_of_mut!(DARK)).iter_mut().enumerate() {
+            line[..ACTIVE].fill(black);
+            hblank(&mut line[..words], lane, false);
+        }
         let blank = &mut *core::ptr::addr_of_mut!(BLANK);
         let vsync = &mut *core::ptr::addr_of_mut!(VSYNC);
         for (line, on) in [(blank, false), (vsync, true)] {
@@ -207,7 +215,9 @@ fn line_source(abs: u32, lane: usize) -> (u32, bool) {
     let l = abs % V_TOTAL;
     // SAFETY: só se tira o endereço; o conteúdo é escrito pelo núcleo 1 fora da janela de leitura.
     unsafe {
-        if l < V_ACTIVE {
+        if l < V_ACTIVE && l % 2 == 1 && SCANLINES.load(Ordering::Relaxed) {
+            (core::ptr::addr_of!(DARK[lane.min(1)]) as u32, true)
+        } else if l < V_ACTIVE {
             let line = core::ptr::addr_of!(LINES[((l / 2) & 1) as usize][lane]);
             (line as u32, true)
         } else if lane != 0 {
@@ -255,8 +265,8 @@ unsafe fn aim(dma: &pac::dma::RegisterBlock, ch: usize, abs: u32) {
 struct Layout {
     /// as palavras da linha que a imagem ocupa
     image: Range<usize>,
-    /// a tela inteira, dobrada: cada coluna é uma palavra
-    doubled: bool,
+    /// cada palavra é uma coluna inteira da tela, a partir desta; `None`: usa a tabela
+    doubled: Option<usize>,
     /// a coluna da tela em cada um dos dois pontos de cada palavra
     columns: [[u16; 2]; ACTIVE],
 }
@@ -264,7 +274,7 @@ struct Layout {
 impl Layout {
     const EMPTY: Layout = Layout {
         image: 0..0,
-        doubled: false,
+        doubled: None,
         columns: [[0; 2]; ACTIVE],
     };
 
@@ -272,22 +282,25 @@ impl Layout {
     /// cópias dela estouram a pilha do núcleo 1.
     fn set(&mut self, width: u32, view: usize) {
         let words = (width as usize).clamp(WIDTH, H_ACTIVE) / 2;
+        let first = (WIDTH - view) / 2;
         for (k, word) in self.columns[..words].iter_mut().enumerate() {
-            // o ponto `x` da imagem, de `2 * words`, mostra a coluna em que ele cai
-            *word =
-                [2 * k, 2 * k + 1].map(|x| ((WIDTH - view) / 2 + x * view / (2 * words)) as u16);
+            *word = [2 * k, 2 * k + 1].map(|x| (first + column(x, 2 * words, view)) as u16);
         }
         let x0 = (ACTIVE - words) / 2;
         self.image = x0..x0 + words;
-        self.doubled = [words, view] == [WIDTH; 2];
+        self.doubled = (words == view).then_some(first);
     }
 }
 
-/// Refaz os dois: o do frontend, com a tela inteira, e o do jogo.
-fn set_layouts(layouts: &mut [Layout; 2], width: u32) {
-    for (layout, view) in layouts.iter_mut().zip([WIDTH, NES_VIEW]) {
-        layout.set(width, view);
-    }
+/// Refaz os dois: o do frontend, com a tela inteira, e o do jogo, só com as colunas do NES.
+fn set_layouts(layouts: &mut [Layout; 2], [menu, game]: [u32; 2]) {
+    layouts[0].set(menu, WIDTH);
+    layouts[1].set(game, W);
+}
+
+/// As larguras pedidas por [`set_picture`].
+fn widths() -> [u32; 2] {
+    [&IMAGE_W, &GAME_W].map(|w| w.load(Ordering::Relaxed))
 }
 
 /// Pinta de preto, nos dois buffers de linha, o que fica fora da imagem.
@@ -314,8 +327,8 @@ fn encode_row(row: usize, layout: &Layout) {
         let lines = &mut (*core::ptr::addr_of_mut!(LINES))[row & 1];
         let [blue, green, red] = lines.each_mut().map(|l| &mut l[layout.image.clone()]);
         let out = blue.iter_mut().zip(green).zip(red);
-        if layout.doubled {
-            for (((b, g), r), &c) in out.zip(src) {
+        if let Some(first) = layout.doubled {
+            for (((b, g), r), &c) in out.zip(&src[first..]) {
                 [*b, *g, *r] = color[usize::from(c)];
             }
         } else {
@@ -488,14 +501,15 @@ fn frame_start(f: u32) -> u32 {
 pub fn run(sys_hz: u32) -> ! {
     let words = line_words(sys_hz).min(MAX_WORDS);
     build_tables(words);
-    let mut width = IMAGE_W.load(Ordering::Relaxed);
+    let mut sizes = widths();
     let mut layouts = [Layout::EMPTY; 2];
-    set_layouts(&mut layouts, width);
+    set_layouts(&mut layouts, sizes);
+    // qual está na tela: 0 o frontend, 1 o jogo
+    let mut shown = 0;
     // SAFETY: o vídeo ainda não ligou.
-    unsafe { clear_sides(&layouts[0]) };
-    let mut layout = &layouts[0];
+    unsafe { clear_sides(&layouts[shown]) };
     for row in 0..2 {
-        encode_row(row, layout);
+        encode_row(row, &layouts[shown]);
     }
     start(words);
     let mut f = 0u32;
@@ -504,7 +518,7 @@ pub fn run(sys_hz: u32) -> ! {
         // linhas 2..239: o buffer da linha k fica livre quando a tela passa da linha 2k-2
         for row in 2..HEIGHT {
             wait_line(base + 2 * row as u32 - 2);
-            encode_row(row, layout);
+            encode_row(row, &layouts[shown]);
             let out = base + 2 * row as u32;
             if LINE.load(Ordering::Acquire).wrapping_sub(out) as i32 >= 0 {
                 LATE.store(LATE.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
@@ -513,25 +527,30 @@ pub fn run(sys_hz: u32) -> ! {
         // linhas 0 e 1 do próximo quadro, no fim do apagamento (o núcleo 0 copia antes)
         let next = frame_start(f + 1);
         wait_line(next - 5);
-        // troca de monitor: só aqui, com os buffers de linha parados
-        let w = IMAGE_W.load(Ordering::Relaxed);
-        if w != width {
-            width = w;
-            set_layouts(&mut layouts, w);
+        // troca de tela ou de ajuste: só aqui, com os buffers de linha parados. O jogo pode ser
+        // mais estreito que os menus, e o que sobra dos lados volta a ser preto.
+        let now = (widths(), usize::from(IN_GAME.load(Ordering::Relaxed)));
+        if now != (sizes, shown) {
+            if now.0 != sizes {
+                set_layouts(&mut layouts, now.0);
+            }
+            (sizes, shown) = now;
             // SAFETY: no apagamento vertical nenhum buffer de linha está saindo.
-            unsafe { clear_sides(&layouts[0]) };
+            unsafe { clear_sides(&layouts[shown]) };
         }
-        layout = &layouts[usize::from(IN_GAME.load(Ordering::Relaxed))];
-        encode_row(0, layout);
-        encode_row(1, layout);
+        encode_row(0, &layouts[shown]);
+        encode_row(1, &layouts[shown]);
         f += 1;
     }
 }
 
-/// Formato do monitor: a partir do próximo quadro a tela sai na largura que ele pede, no meio da
-/// linha (ver `interface::video::Monitor`). Pode ser chamado a qualquer hora.
-pub fn set_monitor(m: Monitor) {
-    IMAGE_W.store(m.width(H_ACTIVE) as u32, Ordering::Relaxed);
+/// Os ajustes de imagem de `ui` (monitor, pixel perfeito e shader), a partir do próximo quadro.
+/// Pode ser chamado a qualquer hora.
+pub fn set_picture(ui: &Menu) {
+    IMAGE_W.store(ui.monitor.width(H_ACTIVE) as u32, Ordering::Relaxed);
+    let game = game_width(ui.monitor, ui.pixel_perfect, H_ACTIVE);
+    GAME_W.store(game as u32, Ordering::Relaxed);
+    SCANLINES.store(ui.scanlines, Ordering::Relaxed);
 }
 
 /// Quantas linhas saíram atrasadas desde o boot.
@@ -575,16 +594,11 @@ pub fn show_nes(fb: &[[u8; W]; H], crop: bool) {
 /// A cópia de [`show_nes`], sem esperar o apagamento: fora dele a imagem pode sair com metade de
 /// um quadro e metade do outro. Direto, só o autoteste usa.
 pub fn copy_nes(fb: &[[u8; W]; H], crop: bool) {
-    let sides = SIDES_DIRTY.swap(false, Ordering::Relaxed);
     let cut = if crop { 8 } else { 0 };
     // SAFETY: entre as linhas 480 e 519 o núcleo 1 não lê DISPLAY (ver `run`); no autoteste ele
     // pode ler um byte antigo ou novo, e as duas coisas são cores válidas.
     let display = unsafe { &mut *core::ptr::addr_of_mut!(DISPLAY) };
     for (d, s) in display.iter_mut().zip(fb) {
-        if sides {
-            d[..NES_X].fill(BLACK);
-            d[NES_X + W..].fill(BLACK);
-        }
         let (left, rest) = d[NES_X..NES_X + W].split_at_mut(cut);
         let (image, right) = rest.split_at_mut(W - 2 * cut);
         left.fill(BLACK);
@@ -603,6 +617,5 @@ pub fn show_canvas(t: &Canvas) {
         set_palette(&t.palette);
         *core::ptr::addr_of_mut!(DISPLAY) = t.px;
     }
-    SIDES_DIRTY.store(true, Ordering::Relaxed);
     IN_GAME.store(false, Ordering::Relaxed);
 }

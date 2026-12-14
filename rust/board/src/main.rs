@@ -34,7 +34,7 @@ mod usbh;
 mod video;
 
 use core::ops::Range;
-use core::ptr::{addr_of, addr_of_mut};
+use core::ptr::addr_of_mut;
 use embedded_hal::delay::DelayNs;
 use embedded_hal::digital::{InputPin, OutputPin};
 use interface::canvas::{Button, Canvas, HEIGHT, Overscan, WIDTH};
@@ -47,7 +47,7 @@ use nes_core::{Nes, trial};
 use rp235x_hal as hal;
 use rp235x_hal::Clock as _;
 use rp235x_hal::fugit::RateExtU32;
-use rp235x_hal::multicore::{Multicore, Stack};
+use rp235x_hal::multicore::{Multicore, StackAllocation};
 use serial::log;
 
 /// Bloco que a ROM de boot da RP2350 procura para rodar o programa.
@@ -87,8 +87,9 @@ const PACK_MAX: usize = 8 << 20;
 const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 
 /// pilha do núcleo 1, em palavras: 8 KB
-const CORE1_WORDS: usize = 2048;
-static CORE1_STACK: Stack<CORE1_WORDS> = Stack::new();
+/// A pilha do núcleo 1: os bancos SRAM4 e SRAM5, de 4 KB cada, fora da RAM principal e sem outro
+/// uso (`memory.x`). Assim ela não sai da folga da pilha do núcleo 0.
+const CORE1_STACK: core::ops::Range<usize> = 0x2008_0000..0x2008_2000;
 /// O console mora num `static` e é religado no lugar a cada jogo (`Nes::restart`): tem 110 KB, e
 /// montado na pilha não cabe.
 static mut NES: Nes<'static> = Nes::blank();
@@ -181,10 +182,9 @@ fn paint_stack() {
 
 /// Bytes da pilha do núcleo 1 que nunca foram usados desde o boot (ela nasce zerada).
 fn core1_stack_free() -> usize {
-    let start = addr_of!(CORE1_STACK).cast::<u32>();
     // SAFETY: só lê dentro da pilha.
-    let unused = |&i: &usize| unsafe { start.add(i).read_volatile() } == 0;
-    (0..CORE1_WORDS).take_while(unused).count() * 4
+    let unused = |&at: &usize| unsafe { (at as *const u32).read_volatile() } == 0;
+    CORE1_STACK.step_by(4).take_while(unused).count() * 4
 }
 
 /// Bytes da pilha que nunca foram usados desde o boot.
@@ -285,14 +285,18 @@ fn main() -> ! {
     // núcleo 1: vídeo
     let mut mc = Multicore::new(&mut p.PSM, &mut p.PPB, &mut sio.fifo);
     let cores = mc.cores();
-    if let Some(stack) = CORE1_STACK.take() {
-        let _ = cores[1].spawn(stack, move || {
-            // SAFETY: o começo da pilha deste núcleo. Passar dele vira uma falha, em vez de
-            // escrever calado por cima do que está antes (a do núcleo 0 é com a cortex-m-rt).
-            unsafe { cortex_m::register::msplim::write(addr_of!(CORE1_STACK) as u32) };
-            video::run(sys_hz)
-        });
-    }
+    // SAFETY: a região é só desta pilha, alinhada e para sempre; o núcleo 1 ainda não começou. Ela
+    // é zerada para `core1_stack_free` saber o que nunca foi usado.
+    let stack = unsafe {
+        core::ptr::write_bytes(CORE1_STACK.start as *mut u8, 0, CORE1_STACK.len());
+        StackAllocation::from_raw_parts(CORE1_STACK.start as *mut _, CORE1_STACK.end as *mut _)
+    };
+    let _ = cores[1].spawn(stack, move || {
+        // SAFETY: o começo da pilha deste núcleo. Passar dele vira uma falha, em vez de escrever
+        // calado em outro lugar (a do núcleo 0 é com a cortex-m-rt).
+        unsafe { cortex_m::register::msplim::write(CORE1_STACK.start as u32) };
+        video::run(sys_hz)
+    });
     // ele também desenha as linhas do NES (`video::draw_line`)
     // SAFETY: NES só é usado pelo núcleo 0, e a fila está vazia.
     unsafe { (*addr_of_mut!(NES)).bus.ppu.queue.shared = true };
@@ -314,7 +318,7 @@ fn main() -> ! {
         ui.unpack(settings);
     }
     ui.overclock = boot.overclock;
-    video::set_monitor(ui.monitor);
+    video::set_picture(&ui);
     let tx = ui.lang.texts();
     screens::message(
         canvas,
@@ -450,7 +454,9 @@ fn main() -> ! {
             Ok(()) => {
                 log!("jogo: {} ({} bytes)", names[i], rom.len());
                 ui.played(k);
-                play(nes, canvas, &ui, title, &mut pad1, &mut pad2, &mut timer);
+                play(
+                    nes, canvas, &mut ui, title, &mut pad1, &mut pad2, &mut timer,
+                );
                 nes.eject();
             }
             Err(e) => {
@@ -570,7 +576,7 @@ fn choose(
             // a tela é redesenhada inteira logo abaixo: até lá a memória dela serve para a captura
             probe::run(line, canvas.px.as_flattened_mut());
         }
-        video::set_monitor(ui.monitor);
+        video::set_picture(ui);
         ui.draw(canvas, list, VERSION);
         show(canvas);
     }
@@ -580,7 +586,7 @@ fn choose(
 fn play(
     nes: &mut Nes<'static>,
     canvas: &mut Canvas,
-    ui: &Menu,
+    ui: &mut Menu,
     title: &str,
     pad1: &mut pads::Pad<impl OutputPin, impl OutputPin, impl InputPin>,
     pad2: &mut pads::Pad<impl OutputPin, impl OutputPin, impl InputPin>,
@@ -604,7 +610,7 @@ fn play(
         let s1 = s1 & !held_before;
         if s1 & QUIT == QUIT {
             match game_menu(nes, canvas, ui, title, overscan.crop, pad1, timer) {
-                GameAction::Resume => {}
+                GameAction::Resume | GameAction::Shader => {}
                 GameAction::Reset => nes.reset(),
                 GameAction::Quit => return,
             }
@@ -662,7 +668,7 @@ fn play(
 fn game_menu(
     nes: &Nes<'static>,
     canvas: &mut Canvas,
-    ui: &Menu,
+    ui: &mut Menu,
     title: &str,
     crop: bool,
     pad: &mut pads::Pad<impl OutputPin, impl OutputPin, impl InputPin>,
@@ -670,8 +676,14 @@ fn game_menu(
 ) -> GameAction {
     let mut m = GameMenu::default();
     loop {
-        if let Some(a) = m.input(read_pad1(pad, timer)) {
-            return a;
+        match m.input(read_pad1(pad, timer)) {
+            // o shader troca com o menu aberto
+            Some(GameAction::Shader) => {
+                ui.scanlines = !ui.scanlines;
+                video::set_picture(ui);
+            }
+            Some(a) => return a,
+            None => {}
         }
         m.draw(canvas, &nes.bus.ppu.fb, crop, title, ui);
         show(canvas);
