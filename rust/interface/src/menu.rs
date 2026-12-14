@@ -174,6 +174,15 @@ struct List<'a> {
 }
 
 impl<'a> List<'a> {
+    const EMPTY: List<'a> = List {
+        items: [Item {
+            name: "",
+            tipo: Kind::Folder,
+        }; MAX_GAMES],
+        index: [0; MAX_GAMES],
+        len: 0,
+    };
+
     fn items(&self) -> &[Item<'a>] {
         &self.items[..self.len]
     }
@@ -187,16 +196,9 @@ impl<'a> List<'a> {
 
 impl Menu {
     /// A lista `v`: todos os jogos, os favoritos (na ordem do catálogo) ou os recentes (o último
-    /// primeiro).
-    fn list<'a>(&self, v: View, games: &[Item<'a>]) -> List<'a> {
-        let mut l = List {
-            items: [Item {
-                name: "",
-                tipo: Kind::Folder,
-            }; MAX_GAMES],
-            index: [0; MAX_GAMES],
-            len: 0,
-        };
+    /// primeiro). Enche a lista de quem chama: ela tem 3,5 KB, e devolvê-la por valor a copiava
+    /// na pilha, que na placa não tem lugar para as cópias.
+    fn list<'a>(&self, v: View, games: &[Item<'a>], l: &mut List<'a>) {
         let total = games.len().min(MAX_GAMES);
         match v {
             View::Recent => {
@@ -214,7 +216,6 @@ impl Menu {
                 }
             }
         }
-        l
     }
 
     /// Um quadro do menu com os botões seguros `held`. Devolve o jogo escolhido (posição em
@@ -240,7 +241,8 @@ impl Menu {
                 }
             }
             Screen::List(v) => {
-                let list = self.list(v, games);
+                let mut list = List::EMPTY;
+                self.list(v, games, &mut list);
                 let n = list.len;
                 let pos = &mut self.lists[v as usize];
                 // a lista pode ter encolhido (favorito desmarcado)
@@ -437,7 +439,8 @@ impl Menu {
                 screens::home(t, &self.style, &items, self.home, version, tx);
             }
             Screen::List(v) => {
-                let list = self.list(v, games);
+                let mut list = List::EMPTY;
+                self.list(v, games, &mut list);
                 let subfolder = match v {
                     View::All => None,
                     View::Favorites => Some(tx.favorites),
