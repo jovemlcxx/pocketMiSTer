@@ -57,7 +57,7 @@ Salvar e carregar estado ainda não existem.
 | Fundo | Imagem de fundo do menu |
 | Idioma | Português ou inglês |
 | Monitor | Formato da sua tela: 4:3, 16:9 ou 21:9. Serve para monitores que esticam a imagem: o jogo volta a 4:3, com faixas pretas dos lados |
-| Pixel perfeito | Toda coluna do jogo sai com a mesma largura, sem borrão. Com o Monitor em 4:3, a placa manda uma linha de 512 pontos só com o jogo, e o monitor a estica até o 4:3. É um sinal fora do padrão: se o seu monitor não o aceitar ou não esticar, desligue o ajuste |
+| Pixel perfeito | Toda coluna do jogo sai com a mesma largura (2 pontos), sem borrão. A imagem fica um pouco mais estreita que o 4:3 |
 | Scanlines | De 0% a 100%: quanto as linhas ímpares escurecem, imitando uma TV de tubo |
 | Overclock | Sobe o relógio da placa de 252 para 336 MHz. A placa reinicia para trocar, e o ajuste fica gravado no cartão |
 

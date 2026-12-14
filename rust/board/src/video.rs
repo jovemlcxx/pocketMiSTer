@@ -36,7 +36,7 @@ use core::sync::atomic::{AtomicBool, AtomicI16, AtomicU32, Ordering};
 use interface::canvas::{Canvas, HEIGHT, WIDTH};
 use interface::hdmi::{self, Island, Packet};
 use interface::menu::Menu;
-use interface::video::{Monitor, SCANLINES, column, game_width, h_active};
+use interface::video::{SCANLINES, column, game_width, h_active};
 use nes_core::ppu::{H, W};
 use rp235x_hal::pac;
 use rp235x_hal::pac::interrupt;
@@ -65,10 +65,6 @@ static LONG: AtomicBool = AtomicBool::new(false);
 // shortcut: a linha de 960 pontos ficou sem uso (MAX_ACTIVE, o ramo curto de `hblank`); apagar
 // quando o usuário confirmar no monitor que assim a proporção é a mesma nos dois relógios
 const FULL: usize = h_active(false);
-/// os pontos de imagem pedidos por [`set_picture`]; o núcleo 1 troca no apagamento vertical. Com
-/// pixel perfeito a linha leva menos pontos (512 ou 768), todos do jogo: cada coluna dele sai com
-/// 2 ou 3 pontos iguais, e é o monitor que estica a linha até o 4:3.
-static WANT: AtomicU32 = AtomicU32::new(h_active(false) as u32);
 
 /// a linha longa está em uso (overclock)
 fn wide() -> bool {
@@ -462,6 +458,7 @@ fn ctrl(lane: usize, hsync: bool, vsync: bool) -> u32 {
 /// mesma parte da linha que no 640x480 comum (16 e 96 de 800 pontos); o resto fica depois. Com a
 /// imagem larga o apagamento é curto: 16 pontos de borda, que o preâmbulo do island pede, e 44 de
 /// pulso, onde o island cabe inteiro.
+#[inline(never)]
 fn hblank(line: &mut [u32], active: usize, lane: usize, vsync: bool) {
     let (front, pulse) = if active == MAX_ACTIVE {
         (8, 22)
@@ -491,6 +488,8 @@ fn build_tables(words: usize) {
 /// As linhas fixas e o apagamento de todos os buffers de linha, para a largura de [`active`].
 /// Com o vídeo ligado (troca de largura) saem umas linhas erradas, num quadro em que o monitor
 /// já perde o sinal de qualquer jeito.
+// roda uma vez: embutida em `run` ela cresce 2,5 KB na RAM, que é a pilha do núcleo 0
+#[inline(never)]
 fn build_lines(words: usize) {
     let black = LEVEL[0];
     let active = active();
@@ -949,13 +948,6 @@ pub fn run(sys_hz: u32) -> ! {
         wait_line(next - 5);
         // troca de tela ou de ajuste: só aqui, com os buffers de linha parados. O jogo pode ser
         // mais estreito que os menus, e o que sobra dos lados volta a ser preto.
-        let want = WANT.load(Ordering::Relaxed);
-        if want != H_ACTIVE.load(Ordering::Relaxed) {
-            H_ACTIVE.store(want, Ordering::Relaxed);
-            build_lines(words);
-            // obriga a refazer as tabelas de colunas logo abaixo
-            sizes = [0; 2];
-        }
         let now = (widths(), usize::from(IN_GAME.load(Ordering::Relaxed)));
         if now != (sizes, shown) {
             if now.0 != sizes {
@@ -980,13 +972,9 @@ pub fn run(sys_hz: u32) -> ! {
 /// Os ajustes de imagem de `ui` (monitor, pixel perfeito e scanlines), a partir do próximo quadro.
 /// Pode ser chamado a qualquer hora.
 pub fn set_picture(ui: &Menu) {
-    // pixel perfeito num monitor 4:3: a linha encolhe para um múltiplo de 256 (512)
-    let h = if ui.pixel_perfect && ui.monitor == Monitor::Standard {
-        FULL * 4 / 5
-    } else {
-        FULL
-    };
-    WANT.store(h as u32, Ordering::Relaxed);
+    // A linha de 512 pontos só do jogo (pixel perfeito esticado até o 4:3 pelo monitor) saiu: o
+    // monitor do usuário ficou sem vídeo com ela. Está no histórico (commit b238440).
+    let h = FULL;
     IMAGE_W.store(ui.monitor.width(h) as u32, Ordering::Relaxed);
     let game = game_width(ui.monitor, ui.pixel_perfect, h);
     GAME_W.store(game as u32, Ordering::Relaxed);
