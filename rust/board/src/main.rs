@@ -430,6 +430,17 @@ fn main() -> ! {
             }
         }
     }
+    // O cartão diz em que relógio ligar. Depois de um reinício pedido vale o relógio em que ela
+    // voltou; Select seguro ao ligar deixa a placa no normal, se um dia o overclock não subir.
+    if boot.settings.is_none()
+        && ui.overclock
+        && read_pad1(&mut pad1, &mut timer) & pads::snes::SELECT == 0
+    {
+        log!("relogio: overclock ligado nos ajustes, reiniciando nele");
+        serial::flush();
+        clock::restart_in(clock::OVERCLOCK, 0, ui.pack());
+    }
+    ui.overclock = boot.overclock;
     video::set_picture(&ui);
 
     loop {
@@ -747,20 +758,22 @@ fn choose(
         if let Some(k) = chosen {
             return Choice::Game(k);
         }
+        // antes de gravar: o overclock só vai para o cartão se confirmarem o reinício
+        if ui.overclock != overclock {
+            if confirm_restart(canvas, ui, pad, timer) {
+                store.settings(ui, list, canvas);
+                let index = if ui.overclock { clock::OVERCLOCK } else { 0 };
+                clock::restart_in(index, 0, ui.pack());
+            }
+            ui.overclock = overclock;
+            ui.ignore_held();
+        }
         store.settings(ui, list, canvas);
         if let Some((range, minutes)) = serial::take_self_test() {
             return Choice::SelfTest(range, minutes);
         }
         if let Some((index, millivolts)) = serial::take_clock() {
             clock::restart_in(index, millivolts, ui.pack());
-        }
-        if ui.overclock != overclock {
-            if confirm_restart(canvas, ui, pad, timer) {
-                let index = if ui.overclock { clock::OVERCLOCK } else { 0 };
-                clock::restart_in(index, 0, ui.pack());
-            }
-            ui.overclock = overclock;
-            ui.ignore_held();
         }
         if let Some(line) = serial::take_probe() {
             // a tela é redesenhada inteira logo abaixo: até lá a memória dela serve para a captura

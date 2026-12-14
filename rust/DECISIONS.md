@@ -349,4 +349,10 @@ Mudança de 14/12/2026: com pixel perfeito e o Monitor em 4:3, a linha passa a l
 overclock) em vez de 640 (960), todos do jogo: cada coluna sai com 2 (3) pontos iguais, e o AVI InfoFrame declara 4:3
 para o monitor esticar a linha. Assim o pixel perfeito e o 4:3 valem juntos. A borda e o pulso horizontal ficam onde
 estavam, e o que sobra da linha vai para depois do pulso. A troca é feita com o vídeo ligado, no apagamento vertical
-(`build_lines`). O menu do jogo sai na largura do jogo. Ainda não medido nos pinos nem visto num monitor.
+(`build_lines`). O menu do jogo sai na largura do jogo.
+No mesmo dia a linha de 960 pontos do overclock saiu de uso: o monitor do usuário mostra a imagem conforme os pontos
+que conta, e a proporção mudava de um relógio para o outro. Agora são 640 pontos (512 com pixel perfeito) nos dois, e
+no overclock o resto da linha de 1066 pontos é apagamento. Medido nos pinos com `cargo xtask signal`: 512x480 nos
+dois relógios, e as linhas de vídeo atrasadas num jogo no overclock foram de 20201 (com 768 pontos) para 0. O
+overclock passou a ser gravado no cartão: a placa liga no normal, lê os ajustes e reinicia nele (Select apertado ao
+ligar pula isso). O código da linha de 960 ainda está lá, sem uso, até o usuário confirmar no monitor.

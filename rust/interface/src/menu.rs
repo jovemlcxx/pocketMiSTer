@@ -481,7 +481,7 @@ impl Menu {
         core::mem::take(&mut self.dirty)
     }
 
-    /// Os ajustes (menos o overclock), os favoritos e os recentes em texto, uma chave por linha:
+    /// Os ajustes, os favoritos e os recentes em texto, uma chave por linha:
     /// o arquivo que vai para o cartão.
     pub fn save(&self, games: &[Item], out: &mut impl Write) -> fmt::Result {
         let lang = if self.lang == Language::En {
@@ -496,6 +496,8 @@ impl Menu {
         let pixel = if self.pixel_perfect { "yes" } else { "no" };
         writeln!(out, "pixel_perfect = {pixel}")?;
         writeln!(out, "scanlines = {}", SCANLINES[self.scanlines])?;
+        let overclock = if self.overclock { "yes" } else { "no" };
+        writeln!(out, "overclock = {overclock}")?;
         for (game, _) in games.iter().zip(&self.favorite).filter(|(_, f)| **f) {
             writeln!(out, "favorite = {}", game.name)?;
         }
@@ -536,6 +538,7 @@ impl Menu {
                     }
                 }
                 "pixel_perfect" => self.pixel_perfect = is("yes"),
+                "overclock" => self.overclock = is("yes"),
                 "scanlines" => {
                     if let Some(i) = SCANLINES.iter().position(|&s| is(s)) {
                         self.scanlines = i;
@@ -819,6 +822,7 @@ mod tests {
             monitor: Monitor::Wide,
             pixel_perfect: true,
             scanlines: 37,
+            overclock: true,
             ..Menu::default()
         };
         m.favorite[4] = true;
@@ -833,6 +837,7 @@ mod tests {
         back.save(&games, &mut again).unwrap();
         assert_eq!(again, text);
         assert_eq!(back.pack(), m.pack());
+        assert!(back.overclock);
         assert!(back.favorite[4] && back.recent[..back.recent_len] == [2, 5]);
         // lixo no arquivo não muda nada nem derruba
         back.load(

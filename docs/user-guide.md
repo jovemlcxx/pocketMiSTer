@@ -57,17 +57,18 @@ Salvar e carregar estado ainda não existem.
 | Fundo | Imagem de fundo do menu |
 | Idioma | Português ou inglês |
 | Monitor | Formato da sua tela: 4:3, 16:9 ou 21:9. Serve para monitores que esticam a imagem: o jogo volta a 4:3, com faixas pretas dos lados |
-| Pixel perfeito | Toda coluna do jogo sai com a mesma largura, sem borrão. Com o Monitor em 4:3, a placa manda uma linha de 512 pontos (768 no overclock) só com o jogo, e o monitor a estica até o 4:3. É um sinal fora do padrão: se o seu monitor não o aceitar ou não esticar, desligue o ajuste |
+| Pixel perfeito | Toda coluna do jogo sai com a mesma largura, sem borrão. Com o Monitor em 4:3, a placa manda uma linha de 512 pontos só com o jogo, e o monitor a estica até o 4:3. É um sinal fora do padrão: se o seu monitor não o aceitar ou não esticar, desligue o ajuste |
 | Scanlines | De 0% a 100%: quanto as linhas ímpares escurecem, imitando uma TV de tubo |
-| Overclock | Sobe o relógio da placa de 252 para 336 MHz. A placa reinicia para trocar |
+| Overclock | Sobe o relógio da placa de 252 para 336 MHz. A placa reinicia para trocar, e o ajuste fica gravado no cartão |
 
 ### Sobre o overclock
 
-A placa liga sempre em 252 MHz, e isso basta para os jogos testados. O overclock dá mais folga e uma imagem mais
-larga (960x480), mas passa bastante do que o fabricante do chip garante, e cada placa aguenta um pouco diferente.
+Os 252 MHz bastam para os jogos testados. O overclock dá mais folga, mas passa bastante do que o fabricante do chip
+garante, e cada placa aguenta um pouco diferente. A imagem tem a mesma largura e a mesma proporção nos dois relógios.
 
-Se a imagem sumir ou a placa travar com ele ligado, desligue e ligue a placa: ela volta em 252 MHz. O overclock não
-fica gravado.
+O ajuste fica gravado no cartão: com ele ligado, a placa liga em 252 MHz, lê o cartão e reinicia sozinha em 336 MHz.
+Se a imagem sumir ou a placa travar no overclock, ligue a placa com o Select do controle 1 apertado (ou sem o
+cartão): ela fica em 252 MHz, e aí dá para desligar o ajuste.
 
 ## Imagem e som
 
