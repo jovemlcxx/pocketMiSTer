@@ -31,7 +31,7 @@ impl Asm {
     }
 }
 
-/// NROM de 16 KB. O NMI soma 1 em $10 e em $11; o programa espera o $11 mudar de dez jeitos, um
+/// NROM de 16 KB. O NMI soma 1 em $10 e em $11; o programa espera o $11 mudar de onze jeitos, um
 /// depois do outro, e depois de 96 quadros fica num `JMP` para si mesmo.
 fn rom() -> Vec<u8> {
     let mut a = Asm(Vec::new());
@@ -81,6 +81,11 @@ fn rom() -> Vec<u8> {
     // escreve num registrador a cada volta: o endereço da PPU anda 1 por escrita
     let l = a.wait();
     a.abs(0x8D, 0x2007); // STA $2007
+    a.put(&[0xA6, 0x11]); // LDX $11
+    a.back(0xF0, l);
+    // e aqui anda 1 por leitura, sem mudar nada que o CPU veja
+    let l = a.wait();
+    a.abs(0xAD, 0x2007); // LDA $2007
     a.put(&[0xA6, 0x11]); // LDX $11
     a.back(0xF0, l);
     // só o carry muda de uma volta para a outra, e as duas metades custam ciclos diferentes

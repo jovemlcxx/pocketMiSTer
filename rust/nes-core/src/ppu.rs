@@ -816,19 +816,29 @@ impl<'a> Ppu<'a> {
         self.settle();
         let a = a & 0x3FFF;
         self.track_a12(a);
+        if a >= 0x3F00 {
+            self.palette[pal_index(a)] = v & 0x3F;
+            return;
+        }
+        self.vram_put(a, v);
+        if a < 0x2000 {
+            self.latch_check(a);
+        }
+    }
+
+    /// Põe `v` em `a` ($0000-$3EFF): CHR-RAM ou tabela de nomes.
+    #[inline(always)]
+    fn vram_put(&mut self, a: u16, v: u8) {
         if a < 0x2000 {
             if self.chr_writable {
                 let off = self.chr[usize::from(a >> 10)] as usize + usize::from(a & 0x3FF);
                 self.vram[off & 0x7FFF] = v;
             }
-            self.latch_check(a);
-        } else if a < 0x3F00 {
+        } else {
             let table = self.nt[usize::from(a >> 10) & 3];
             if !(self.fill_table && table == NAMES + 0xC00) {
                 self.vram[usize::from(table) + usize::from(a & 0x3FF)] = v;
             }
-        } else {
-            self.palette[pal_index(a)] = v & 0x3F;
         }
     }
 
@@ -1326,6 +1336,61 @@ impl<'a> Ppu<'a> {
             self.v_to_bus();
         }
         self.event_valid = false;
+    }
+
+    /// Por quantos pontos, a partir de agora, um acesso a $2007 é só o acesso à memória: com a
+    /// renderização ligada até a linha de pré-render, e desligada até o quadro virar (a idade do
+    /// barramento interno é contada em quadros). 0 = nenhum.
+    pub fn vram_room(&self) -> u32 {
+        if !self.steady() || self.drawing() || self.queue.busy() {
+            return 0;
+        }
+        let last = PRE_LINE - i32::from(self.render_on());
+        self.dots_until(last, 340) - 1
+    }
+
+    /// `a` está no barramento, e um acesso ali não mexe em mais nada: nem em A12, nem nas travas
+    /// do MMC2. A paleta fica de fora, que a tela desligada mostra a cor para onde `v` aponta.
+    #[inline(always)]
+    fn vram_plain(&self, a: u16) -> bool {
+        a < 0x3F00 && (a & 0x1000 != 0) == self.a12 && !(self.latch_hook && a < 0x2000)
+    }
+
+    /// Os dois endereços de um acesso a $2007 fora do desenho, o dele e o seguinte, se os dois
+    /// são simples ([`Ppu::vram_plain`]).
+    #[inline(always)]
+    fn vram_step(&self) -> Option<(u16, u16)> {
+        let add = if self.ctrl & 0x04 != 0 { 32 } else { 1 };
+        let next = self.v.wrapping_add(add) & 0x7FFF;
+        let a = self.v & 0x3FFF;
+        (self.vram_plain(a) && self.vram_plain(next & 0x3FFF)).then_some((a, next))
+    }
+
+    /// Escrita em $2007 com a PPU atrasada, dentro do prazo de [`Ppu::vram_room`]. Devolve
+    /// `false`, sem fazer nada, se ela precisa da PPU em dia.
+    #[inline(always)]
+    pub fn vram_write(&mut self, v: u8) -> bool {
+        let Some((a, next)) = self.vram_step() else {
+            return false;
+        };
+        self.io_db = v;
+        self.vram_put(a, v);
+        self.v = next;
+        true
+    }
+
+    /// Como [`Ppu::vram_write`], para a leitura.
+    #[inline(always)]
+    pub fn vram_read(&mut self) -> Option<u8> {
+        let (a, next) = self.vram_step()?;
+        self.io_db = self.read_buf;
+        self.read_buf = if a < 0x2000 {
+            self.chr_at(a)
+        } else {
+            self.nt_at(a)
+        };
+        self.v = next;
+        Some(self.io_db)
     }
 
     /// Ponto 0 da linha 240: acabou o desenho, e `v` volta para o barramento.
