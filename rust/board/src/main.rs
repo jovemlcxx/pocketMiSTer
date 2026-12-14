@@ -898,7 +898,8 @@ fn game_menu(
             alive();
         } else {
             m.draw(canvas, &nes.bus.ppu.fb, title, ui);
-            show(canvas);
+            video::show_over_game(canvas);
+            alive();
         }
     }
 }

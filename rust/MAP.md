@@ -43,7 +43,7 @@ Anotados a pedido do usuário; entram depois do firmware da RP2350 (unidade 11).
 | Contra o Mesen | em 90 segundos de jogo, 130 iguais em todos os quadros, 77 quase iguais, 8 com a causa da diferença declarada (ADR-018) | `cargo xtask mesen Mesen.exe --frames 5400` |
 | Cartuchos | mappers 0 a 5, 7, 9 a 11, 16, 19, 23 a 26, 33, 34, 64, 69, 91, 111, 118 e 159; trainer, quatro telas e cabeçalho antigo com lixo | os limites de cada um estão nos comentários `shortcut:` de `mapper.rs` |
 | Velocidade na placa | 215 de 215 jogos com todo quadro dentro de 16,67 ms a 252 MHz; mediana de 5,81 ms por quadro, pior quadro da coleção 15,34 ms | `cargo xtask board` |
-| Vídeo | 640x480 a 60 Hz em 252 e em 336 MHz (ADR-023), com o jogo sempre em 4:3 e scanlines (ADR-024); o segundo núcleo desenha as linhas do NES (ADR-020) | `cargo xtask signal`, no menu ou no meio de um jogo |
+| Vídeo | 640x480 a 60 Hz em 252 e em 336 MHz (ADR-023), com o jogo em 4:3 ou com pixel perfeito e scanlines (ADR-024); o segundo núcleo desenha as linhas do NES (ADR-020) | `cargo xtask signal`, no menu ou no meio de um jogo |
 | Relógio | liga em 252 MHz; 336 MHz por escolha no menu (ADR-022), com três jogos pesados no prazo por 2 min 30 s cada | `cargo xtask board --clock 1 --minutes 2` |
 | Firmware | `clock.rs` (relógio e tensão), `video.rs` (DVI e o desenho das linhas no segundo núcleo), `sd.rs`, `psram.rs`, `usbh.rs`, `pads.rs`, `serial.rs`, `selftest.rs` (autoteste), `probe.rs` (lê os pinos do HDMI) e `crash.rs` (onde parou). Se o laço principal fica 8 s sem responder, o watchdog reinicia a placa | o log do boot, pela porta serial |
 

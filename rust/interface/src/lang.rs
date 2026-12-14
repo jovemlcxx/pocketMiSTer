@@ -84,6 +84,9 @@ pub struct Texts {
     pub lang_name: &'static str,
     pub monitor: &'static str,
     pub overclock: &'static str,
+    pub pixel_perfect: &'static str,
+    /// pixel perfeito escolhido num monitor que estica a imagem
+    pub needs_overclock: &'static str,
     /// as 8 colunas de cada lado do jogo
     pub on: &'static str,
     pub off: &'static str,
@@ -139,6 +142,8 @@ pub const PT_BR: Texts = Texts {
     lang_name: "Portugues (BR)",
     monitor: "Monitor",
     overclock: "Overclock",
+    pixel_perfect: "Pixel perfeito",
+    needs_overclock: "pede overclock",
     on: "ligado",
     off: "desligado",
     restarting: [
@@ -197,6 +202,8 @@ pub const EN: Texts = Texts {
     lang_name: "English",
     monitor: "Monitor",
     overclock: "Overclock",
+    pixel_perfect: "Pixel perfect",
+    needs_overclock: "needs overclock",
     on: "on",
     off: "off",
     restarting: [

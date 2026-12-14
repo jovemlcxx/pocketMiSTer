@@ -57,6 +57,7 @@ Salvar e carregar estado ainda não existem.
 | Fundo | Imagem de fundo do menu |
 | Idioma | Português ou inglês |
 | Monitor | Formato da sua tela: 4:3, 16:9 ou 21:9. Serve para monitores que esticam a imagem: o jogo volta a 4:3, com faixas pretas dos lados |
+| Pixel perfeito | Cada ponto do jogo vira um bloco de largura inteira, sem borrão. A imagem fica um pouco fora de 4:3 |
 | Scanlines | De 0% a 100%: quanto as linhas ímpares escurecem, imitando uma TV de tubo |
 | Overclock | Sobe o relógio da placa de 252 para 336 MHz. A placa reinicia para trocar |
 
@@ -70,7 +71,7 @@ fica gravado.
 
 ## Imagem e som
 
-- A imagem sai em 640x480 a 60 Hz, com o jogo sempre em 4:3 no centro, em todos os jogos e menus.
+- A imagem sai em 640x480 a 60 Hz, com o jogo em 4:3 no centro.
 - O som sai pelo próprio cabo HDMI, a 44,1 kHz. A TV ou o monitor precisa ter alto-falante ou saída de áudio.
 
 ## O cartão micro SD
@@ -102,7 +103,7 @@ Um controle USB pode ser ligado na porta **PIO-USB** com um adaptador OTG. Ele v
 
 Alguns jogos, como o Castlevania III, desenham eles mesmos uma faixa preta de 8 pontos em cada lado da imagem. Na
 TV de tubo ela ficava escondida. Aqui a imagem sai inteira, então a faixa aparece e o jogo parece um pouco mais
-estreito, mas o quadro continua em 4:3.
+estreito.
 
 ## Jogos compatíveis
 

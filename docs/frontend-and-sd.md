@@ -8,7 +8,7 @@ O que já está na placa em 14/12/2026:
 - o cartão: os jogos de NES da pasta `nes/` e da raiz (ADR-012), abertos na PSRAM (ADR-014). Sem cartão, vale o pacote
   gravado na flash (ADR-009);
 - o frontend: sistemas, lista em ordem alfabética, favoritos, recentes, ajustes e o menu dentro do jogo (ADR-016);
-- os ajustes de cores, fundo, idioma, monitor, scanlines e overclock (ADR-022);
+- os ajustes de cores, fundo, idioma, monitor, pixel perfeito, scanlines e overclock (ADR-022);
 - o som pelo HDMI e os dois conectores de controle de Super Nintendo.
 
 Para usar e montar, veja o [guia de uso](user-guide.md) e o [guia de montagem](build-guide.md). Este texto é o
@@ -134,6 +134,7 @@ language = pt-br        ; pt-br ou en
 colors = MiSTer         ; o nome em inglês do esquema, como aparece no menu
 background = Landscape
 monitor = 21:9          ; 4:3, 16:9 ou 21:9
+pixel_perfect = no
 scanlines = 50%         ; 0% a 100%, de 1 em 1
 favorite = Kirby's Adventure (USA).nes
 recent = Kirby's Adventure (USA).nes
@@ -152,8 +153,9 @@ jovemlcxx/es-theme-misterfpga-fcamod: cabeçalho rosa `FFDFDF` com o título em 
 com o nome da tela na vertical, painel vinho com a lista (seleção em barra rosa, centrada na 6ª de 11 linhas),
 legenda com os botões do controle desenhados, tudo sobre um papel de parede escurecido a 60%. Só o layout e as
 cores vêm dos temas (que são CC BY-NC-SA); fontes e imagens são nossas. O aplicativo é 4:3 (320x240, 2x) e
-nunca estica: em qualquer modo de vídeo fica no centro, com o resto preto (`interface::video`). O jogo enche esse 4:3,
-sempre e inteiro (ADR-024): não há pixel perfeito nem corte das bordas.
+nunca estica: em qualquer modo de vídeo fica no centro, com o resto preto (`interface::video`). O jogo enche esse 4:3;
+com pixel perfeito, cada ponto vira um quadrado de 2x2 e a imagem fica com 512x480 (ADR-024). Enquanto o jogo esconde a
+coluna da esquerda, 8 pontos de cada lado saem pretos, como o overscan da TV de tubo escondia.
 Simulação de todas as telas, nos dois idiomas e em cada modo: `cargo xtask simulate` (PNGs em `demo/simulation/`).
 
 

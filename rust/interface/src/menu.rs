@@ -15,7 +15,7 @@ use core::fmt::{self, Write};
 use crate::canvas;
 use crate::sound::Cue;
 use crate::theme::{self, SCHEMES};
-use crate::video::{Monitor, SCANLINES};
+use crate::video::{Monitor, SCANLINES, h_active, pixel_width};
 
 /// Botões no formato do controle do SNES, como os controles da placa entregam (1 = apertado).
 pub mod button {
@@ -43,8 +43,8 @@ const RECENT: usize = 10;
 const PAGE: usize = 11;
 /// os sistemas, depois Favoritos, Recentes e Ajustes
 const HOME_ITEMS: usize = System::ALL.len() + 3;
-/// cores, fundo, idioma, monitor, scanlines e overclock
-const SETTINGS_ITEMS: usize = 6;
+/// cores, fundo, idioma, monitor, pixel perfeito, scanlines e overclock
+const SETTINGS_ITEMS: usize = 7;
 
 /// o relógio do overclock, como aparece nos ajustes (`MODES` no `clock.rs` da placa)
 pub const OVERCLOCK: &str = "336 MHz";
@@ -123,6 +123,10 @@ pub struct Menu {
     pub monitor: Monitor,
     /// o relógio mais alto da placa. Trocar pede um reinício, que é de quem roda o menu.
     pub overclock: bool,
+    /// cada ponto do NES num bloco de 2x2 da saída (`video::game_width`)
+    pub pixel_perfect: bool,
+    /// mostra os 8 pontos de cada lado da imagem, que a TV de tubo escondia e onde muitos jogos
+    /// deixam sujeira da rolagem
     /// o nível das scanlines, índice de `video::SCANLINES`; 0 = sem elas
     pub scanlines: usize,
     screen: Screen,
@@ -148,6 +152,7 @@ impl Default for Menu {
             style: Style::Landscape,
             monitor: Monitor::Standard,
             overclock: false,
+            pixel_perfect: false,
             dirty: false,
             scanlines: 0,
             screen: Screen::Home,
@@ -331,8 +336,19 @@ impl Menu {
                     .unwrap_or(0);
                 self.monitor = Monitor::ALL[next(k, Monitor::ALL.len())];
             }
-            4 => self.scanlines = next(self.scanlines, SCANLINES.len()),
+            4 => self.pixel_perfect = !self.pixel_perfect,
+            5 => self.scanlines = next(self.scanlines, SCANLINES.len()),
             _ => self.overclock = !self.overclock,
+        }
+    }
+
+    /// em 21:9 o pixel perfeito só cabe na linha mais larga do overclock (`video::pixel_width`)
+    fn pixel_perfect_name(&self, tx: &Texts) -> &'static str {
+        let fits = pixel_width(self.monitor, h_active(self.overclock)).is_some();
+        match (self.pixel_perfect, fits) {
+            (false, _) => tx.off,
+            (true, true) => tx.on,
+            (true, false) => tx.needs_overclock,
         }
     }
 
@@ -350,7 +366,9 @@ impl Menu {
             self.scheme as u8,
             style.unwrap_or(0) as u8,
             self.scanlines as u8,
-            u8::from(self.lang == Language::En) | (monitor.unwrap_or(0) as u8) << 2,
+            u8::from(self.lang == Language::En)
+                | u8::from(self.pixel_perfect) << 1
+                | (monitor.unwrap_or(0) as u8) << 2,
         ])
     }
 
@@ -358,6 +376,7 @@ impl Menu {
     pub fn unpack(&mut self, packed: u32) {
         let [scheme, style, scanlines, flags] = packed.to_le_bytes().map(usize::from);
         let monitor = flags >> 2 & 3;
+        self.pixel_perfect = flags & 2 != 0;
         self.scheme = scheme % SCHEMES.len();
         self.style = Style::ALL[style % Style::ALL.len()];
         self.scanlines = scanlines.min(SCANLINES.len() - 1);
@@ -421,6 +440,7 @@ impl Menu {
                     (tx.background, style_name),
                     (tx.lang, tx.lang_name),
                     (tx.monitor, self.monitor.name()),
+                    (tx.pixel_perfect, self.pixel_perfect_name(tx)),
                     (tx.scanlines, SCANLINES[self.scanlines]),
                     (
                         tx.overclock,
@@ -473,6 +493,8 @@ impl Menu {
         writeln!(out, "colors = {}", SCHEMES[self.scheme].name_en)?;
         writeln!(out, "background = {}", self.style.name().1)?;
         writeln!(out, "monitor = {}", self.monitor.name())?;
+        let pixel = if self.pixel_perfect { "yes" } else { "no" };
+        writeln!(out, "pixel_perfect = {pixel}")?;
         writeln!(out, "scanlines = {}", SCANLINES[self.scanlines])?;
         for (game, _) in games.iter().zip(&self.favorite).filter(|(_, f)| **f) {
             writeln!(out, "favorite = {}", game.name)?;
@@ -513,6 +535,7 @@ impl Menu {
                         self.monitor = m;
                     }
                 }
+                "pixel_perfect" => self.pixel_perfect = is("yes"),
                 "scanlines" => {
                     if let Some(i) = SCANLINES.iter().position(|&s| is(s)) {
                         self.scanlines = i;
@@ -794,6 +817,7 @@ mod tests {
             scheme: 2,
             style: Style::Plain,
             monitor: Monitor::Wide,
+            pixel_perfect: true,
             scanlines: 37,
             ..Menu::default()
         };
@@ -838,6 +862,7 @@ mod tests {
         assert_eq!(after.lang, Language::En);
         assert_eq!(after.monitor, Monitor::Ultrawide);
         assert_eq!(after.scanlines, SCANLINES.len() - 1);
+        assert!(after.pixel_perfect);
         // um número qualquer não derruba o menu
         after.unpack(u32::MAX);
         after.draw(&mut Canvas::default(), &games, "");
@@ -898,6 +923,19 @@ mod tests {
         assert_eq!(g.input(A, m), Some(GameAction::Quit));
         g.input(0, m);
         assert_eq!(g.input(B, m), Some(GameAction::Resume));
+    }
+
+    #[test]
+    fn pixel_perfect_asks_for_overclock_in_21x9() {
+        let mut m = Menu::default();
+        let tx = m.lang.texts();
+        assert_eq!(m.pixel_perfect_name(tx), tx.off);
+        m.pixel_perfect = true;
+        assert_eq!(m.pixel_perfect_name(tx), tx.on);
+        m.monitor = Monitor::Ultrawide;
+        assert_eq!(m.pixel_perfect_name(tx), tx.needs_overclock);
+        m.overclock = true;
+        assert_eq!(m.pixel_perfect_name(tx), tx.on);
     }
 
     /// toda tela desenha a moldura (o cabeçalho na cor da barra), com e sem jogos
