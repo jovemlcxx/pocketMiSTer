@@ -71,10 +71,10 @@ e o jogo mediano gasta 5,81 ms. As medidas, e o que ainda falta polir, estão em
 [`docs/performance-and-snes.md`](docs/performance-and-snes.md).
 
 O menu roda na placa: a lista de sistemas, os jogos do cartão em ordem alfabética, favoritos, recentes e os ajustes
-(cores, fundo, idioma, monitor, pixel perfeito, shader, intensidade e overclock). Dentro do jogo, Select+Start
-abre o menu do jogo, com continuar, reset, shader e voltar ao menu (o A em shader abre a prévia sobre o jogo, onde se troca também a intensidade). Ajustes, favoritos, recentes e os saves
-dos jogos com bateria ficam na pasta `PMISTER` do cartão. Os shaders são as scanlines ou uma das máscaras do
-OSSC, sem as linhas pretas; a intensidade é a transparência da máscara sobre o jogo. A placa não tem relógio com bateria, então não guarda data nem hora.
+(cores, fundo, idioma, monitor, pixel perfeito, scanlines e overclock). Dentro do jogo, Select+Start
+abre o menu do jogo, com continuar, reset, scanlines e voltar ao menu (o A em scanlines abre a prévia sobre o jogo). Ajustes, favoritos, recentes e os saves
+dos jogos com bateria ficam na pasta `PMISTER` do cartão. As scanlines vão de 0% a 100%: é quanto as linhas
+ímpares escurecem. A placa não tem relógio com bateria, então não guarda data nem hora.
 
 A placa liga a 252 MHz, e isso basta para os 215 jogos. Quem quiser mais folga liga o overclock de 336 MHz em Ajustes.
 Ele passa bastante do que o fabricante do chip garante (150 MHz), e a sua placa pode aguentar menos que a nossa. Se a

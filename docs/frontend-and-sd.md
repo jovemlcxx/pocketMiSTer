@@ -39,7 +39,7 @@ de fábrica e precisam ser formatados).
 │   ├── saves/           dados persistentes dos cartuchos (cartdata)
 │   └── jogo.p8.png
 └── pocketmister/
-    ├── config.ini       ajustes (vídeo, shader, som, controles, relógio)
+    ├── config.ini       ajustes (vídeo, scanlines, som, controles, relógio)
     ├── favorites.txt    um caminho por linha
     ├── recent.txt       os últimos 20 jogos abertos, o mais novo em cima
     ├── backgrounds/     fundos do menu (.fnd): os gerados (cargo xtask backgrounds) e os seus
@@ -131,8 +131,7 @@ colors = MiSTer         ; o nome em inglês do esquema, como aparece no menu
 background = Landscape
 monitor = 21:9          ; 4:3, 16:9 ou 21:9
 pixel_perfect = no
-shader = OSSC TV        ; vazio = nenhum
-strength = 100%         ; 0% a 100%, de 1 em 1
+scanlines = 50%         ; 0% a 100%, de 1 em 1
 favorite = Kirby's Adventure (USA).nes
 recent = Kirby's Adventure (USA).nes
 ```

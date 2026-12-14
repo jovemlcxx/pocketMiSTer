@@ -13,9 +13,8 @@ use crate::screens::{self, Folder, Home};
 use core::fmt::{self, Write};
 
 use crate::canvas;
-use crate::shader::{SHADERS, STRENGTHS};
 use crate::theme::{self, SCHEMES};
-use crate::video::{Monitor, h_active, pixel_width};
+use crate::video::{Monitor, SCANLINES, h_active, pixel_width};
 
 /// Botões no formato do controle do SNES, como os controles da placa entregam (1 = apertado).
 pub mod button {
@@ -43,8 +42,8 @@ const RECENT: usize = 10;
 const PAGE: usize = 11;
 /// os sistemas, depois Favoritos, Recentes e Ajustes
 const HOME_ITEMS: usize = System::ALL.len() + 3;
-/// cores, fundo, idioma, monitor, pixel perfeito, shader, intensidade e overclock
-const SETTINGS_ITEMS: usize = 8;
+/// cores, fundo, idioma, monitor, pixel perfeito, scanlines e overclock
+const SETTINGS_ITEMS: usize = 7;
 
 /// o relógio do overclock, como aparece nos ajustes (`MODES` no `clock.rs` da placa)
 pub const OVERCLOCK: &str = "336 MHz";
@@ -122,10 +121,8 @@ pub struct Menu {
     pub pixel_perfect: bool,
     /// mostra os 8 pontos de cada lado da imagem, que a TV de tubo escondia e onde muitos jogos
     /// deixam sujeira da rolagem
-    /// o número do shader em `shader::SHADERS`; 0 = nenhum
-    pub shader: usize,
-    /// a força da máscara do shader, índice de `shader::STRENGTHS`
-    pub strength: usize,
+    /// o nível das scanlines, índice de `video::SCANLINES`; 0 = sem elas
+    pub scanlines: usize,
     screen: Screen,
     /// para onde o B volta dos ajustes
     back: Screen,
@@ -151,8 +148,7 @@ impl Default for Menu {
             overclock: false,
             pixel_perfect: false,
             dirty: false,
-            shader: 0,
-            strength: STRENGTHS.len() - 1,
+            scanlines: 0,
             screen: Screen::Home,
             back: Screen::Home,
             home: 0,
@@ -330,9 +326,7 @@ impl Menu {
                 self.monitor = Monitor::ALL[next(k, Monitor::ALL.len())];
             }
             4 => self.pixel_perfect = !self.pixel_perfect,
-            5 => self.shader = next(self.shader, SHADERS.len()),
-            6 if self.has_strength() => self.strength = next(self.strength, STRENGTHS.len()),
-            6 => {}
+            5 => self.scanlines = next(self.scanlines, SCANLINES.len()),
             _ => self.overclock = !self.overclock,
         }
     }
@@ -347,42 +341,11 @@ impl Menu {
         }
     }
 
-    fn shader_name(&self, tx: &Texts) -> &'static str {
-        match SHADERS[self.shader].0 {
-            "" => tx.no_shader,
-            name => name,
-        }
-    }
-
-    /// só as máscaras têm força; as linhas pretas são sempre pretas
-    /// só os shaders com máscara têm intensidade: as scanlines saem sempre pretas
-    fn has_strength(&self) -> bool {
-        !SHADERS[self.shader].1.is_empty()
-    }
-
-    fn strength_name(&self) -> &'static str {
-        if !self.has_strength() {
-            "-"
-        } else {
-            STRENGTHS[self.strength]
-        }
-    }
-
-    /// Troca o shader, para o menu do jogo.
-    fn turn_shader(&mut self, dir: isize) {
-        self.shader = turn(self.shader, dir, SHADERS.len());
+    /// Troca o nível das scanlines, para o menu do jogo.
+    fn turn_scanlines(&mut self, dir: isize) {
+        self.scanlines = turn(self.scanlines, dir, SCANLINES.len());
         self.dirty = true;
     }
-
-    /// Troca a intensidade, para o menu do jogo.
-    fn turn_strength(&mut self, dir: isize) {
-        if !self.has_strength() {
-            return;
-        }
-        self.strength = turn(self.strength, dir, STRENGTHS.len());
-        self.dirty = true;
-    }
-
     /// Os ajustes num número, para eles passarem por um reinício da placa. O overclock fica de
     /// fora: quem sabe em que relógio ela voltou é ela.
     pub fn pack(&self) -> u32 {
@@ -391,24 +354,21 @@ impl Menu {
         u32::from_le_bytes([
             self.scheme as u8,
             style.unwrap_or(0) as u8,
-            // invertida: zero, o de uma placa que nunca gravou, é a intensidade máxima
-            (STRENGTHS.len() - 1 - self.strength) as u8,
+            self.scanlines as u8,
             u8::from(self.lang == Language::En)
                 | u8::from(self.pixel_perfect) << 1
-                | (monitor.unwrap_or(0) as u8) << 2
-                | (self.shader as u8) << 4,
+                | (monitor.unwrap_or(0) as u8) << 2,
         ])
     }
 
     /// Põe de volta os ajustes de [`Menu::pack`].
     pub fn unpack(&mut self, packed: u32) {
-        let [scheme, style, strength, flags] = packed.to_le_bytes().map(usize::from);
+        let [scheme, style, scanlines, flags] = packed.to_le_bytes().map(usize::from);
         let monitor = flags >> 2 & 3;
         self.pixel_perfect = flags & 2 != 0;
-        self.shader = (flags >> 4).min(SHADERS.len() - 1);
         self.scheme = scheme % SCHEMES.len();
         self.style = Style::ALL[style % Style::ALL.len()];
-        self.strength = (STRENGTHS.len() - 1).saturating_sub(strength);
+        self.scanlines = scanlines.min(SCANLINES.len() - 1);
         self.monitor = Monitor::ALL[monitor % Monitor::ALL.len()];
         self.lang = if flags & 1 != 0 {
             Language::En
@@ -470,8 +430,7 @@ impl Menu {
                     (tx.lang, tx.lang_name),
                     (tx.monitor, self.monitor.name()),
                     (tx.pixel_perfect, self.pixel_perfect_name(tx)),
-                    (tx.shader, self.shader_name(tx)),
-                    (tx.strength, self.strength_name()),
+                    (tx.scanlines, SCANLINES[self.scanlines]),
                     (
                         tx.overclock,
                         if self.overclock { OVERCLOCK } else { tx.off },
@@ -525,8 +484,7 @@ impl Menu {
         writeln!(out, "monitor = {}", self.monitor.name())?;
         let pixel = if self.pixel_perfect { "yes" } else { "no" };
         writeln!(out, "pixel_perfect = {pixel}")?;
-        writeln!(out, "shader = {}", SHADERS[self.shader].0)?;
-        writeln!(out, "strength = {}", STRENGTHS[self.strength])?;
+        writeln!(out, "scanlines = {}", SCANLINES[self.scanlines])?;
         for (game, _) in games.iter().zip(&self.favorite).filter(|(_, f)| **f) {
             writeln!(out, "favorite = {}", game.name)?;
         }
@@ -567,14 +525,9 @@ impl Menu {
                     }
                 }
                 "pixel_perfect" => self.pixel_perfect = is("yes"),
-                "shader" => {
-                    if let Some(i) = SHADERS.iter().position(|s| is(s.0)) {
-                        self.shader = i;
-                    }
-                }
-                "strength" => {
-                    if let Some(i) = STRENGTHS.iter().position(|&s| is(s)) {
-                        self.strength = i;
+                "scanlines" => {
+                    if let Some(i) = SCANLINES.iter().position(|&s| is(s)) {
+                        self.scanlines = i;
                     }
                 }
                 "favorite" => {
@@ -604,25 +557,24 @@ impl Menu {
 pub enum GameAction {
     Resume,
     Reset,
-    /// o shader ou a intensidade mudou na prévia: o menu continua aberto
-    Shader,
+    /// as scanlines mudaram na prévia: o menu continua aberto
+    Scanlines,
     Quit,
 }
 
 const GAME_OPTIONS: [GameAction; 4] = [
     GameAction::Resume,
     GameAction::Reset,
-    GameAction::Shader,
+    GameAction::Scanlines,
     GameAction::Quit,
 ];
 
-/// Menu dentro do jogo (Select + Start): continuar, reset, shader e voltar à lista. B e Start
+/// Menu dentro do jogo (Select + Start): continuar, reset, scanlines e voltar à lista. B e Start
 /// continuam.
 pub struct GameMenu {
     sel: usize,
-    /// confirmaram o shader: a lista saiu da frente do jogo, e a linha marcada na faixa (0 o
-    /// shader, 1 a intensidade)
-    adjusting: Option<usize>,
+    /// confirmaram as scanlines: a lista saiu da frente do jogo, e só a faixa do ajuste fica
+    adjusting: bool,
     keys: Keys,
 }
 
@@ -630,38 +582,31 @@ impl Default for GameMenu {
     fn default() -> Self {
         GameMenu {
             sel: 0,
-            adjusting: None,
+            adjusting: false,
             keys: Keys::IGNORE_HELD,
         }
     }
 }
 
 impl GameMenu {
-    /// O A em "Shader" abre a prévia sobre o jogo ([`GameMenu::preview`]). Nela o cima e o baixo
-    /// escolhem entre o shader e a intensidade, as setas para os lados trocam em `menu`, e o A ou o
-    /// B voltam para a lista.
+    /// O A em "Scanlines" abre a prévia sobre o jogo ([`GameMenu::preview`]). Nela as setas para
+    /// os lados trocam o nível em `menu`, e o A ou o B voltam para a lista.
     pub fn input(&mut self, held: u16, menu: &mut Menu) -> Option<GameAction> {
         let p = self.keys.press(held);
         if p & START != 0 {
             return Some(GameAction::Resume);
         }
-        if let Some(row) = self.adjusting {
+        if self.adjusting {
             if p & (A | B) != 0 {
-                self.adjusting = None;
+                self.adjusting = false;
                 return None;
             }
-            let row = up_down(row, p, 2);
-            self.adjusting = Some(row);
             let dir = isize::from(p & RIGHT != 0) - isize::from(p & LEFT != 0);
             if dir == 0 {
                 return None;
             }
-            if row == 0 {
-                menu.turn_shader(dir);
-            } else {
-                menu.turn_strength(dir);
-            }
-            return Some(GameAction::Shader);
+            menu.turn_scanlines(dir);
+            return Some(GameAction::Scanlines);
         }
         if p & B != 0 {
             return Some(GameAction::Resume);
@@ -671,8 +616,8 @@ impl GameMenu {
             return None;
         }
         match GAME_OPTIONS[self.sel] {
-            GameAction::Shader => {
-                self.adjusting = Some(0);
+            GameAction::Scanlines => {
+                self.adjusting = true;
                 None
             }
             a => Some(a),
@@ -682,35 +627,20 @@ impl GameMenu {
     /// Com um ajuste de imagem confirmado, o menu sai da frente: quem chama mostra o quadro do jogo
     /// pelo caminho do jogo, com o shader valendo, e [`GameMenu::draw_preview`] escreve nele.
     pub fn preview(&self) -> bool {
-        self.adjusting.is_some()
+        self.adjusting
     }
 
-    /// A faixa com o shader e a intensidade sobre o quadro parado, nas cores do NES.
+    /// A faixa do ajuste sobre o quadro parado, nas cores do NES.
     pub fn draw_preview(&self, fb: &mut [[u8; 256]; 240], menu: &Menu) {
         let tx = menu.lang.texts();
-        for row in &mut fb[196..224] {
-            // o preto do console (0x0F), e não o da interface: a máscara só conhece as 64 cores dele
+        for row in &mut fb[208..224] {
+            // o preto do console (0x0F), e não o da interface
             row[8..248].fill(0x0F);
         }
-        for (k, (name, value)) in [
-            (tx.shader, menu.shader_name(tx)),
-            (tx.strength, menu.strength_name()),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            // amarelo na linha marcada, branco na outra
-            let color = if self.adjusting == Some(k) {
-                0x28
-            } else {
-                0x30
-            };
-            let y = 200 + 12 * k;
-            canvas::nes_text(fb, 12, y, name, color);
-            canvas::nes_text(fb, 108, y, "<", color);
-            canvas::nes_text(fb, 120, y, value, color);
-            canvas::nes_text(fb, 234, y, ">", color);
-        }
+        canvas::nes_text(fb, 12, 212, tx.scanlines, 0x28);
+        canvas::nes_text(fb, 108, 212, "<", 0x28);
+        canvas::nes_text(fb, 120, 212, SCANLINES[menu.scanlines], 0x28);
+        canvas::nes_text(fb, 234, 212, ">", 0x28);
     }
 
     /// O quadro do jogo escurecido com o menu por cima, nas cores e no idioma de `menu`.
@@ -719,7 +649,7 @@ impl GameMenu {
         theme::apply(&mut t.palette, &SCHEMES[menu.scheme % SCHEMES.len()]);
         t.nes_image(fb);
         let options = GAME_OPTIONS.map(|a| match a {
-            GameAction::Shader => (label(a, tx), menu.shader_name(tx)),
+            GameAction::Scanlines => (label(a, tx), SCANLINES[menu.scanlines]),
             _ => (label(a, tx), ""),
         });
         screens::game_menu(t, game, &options, self.sel, tx);
@@ -730,7 +660,7 @@ fn label(a: GameAction, tx: &Texts) -> &'static str {
     match a {
         GameAction::Resume => tx.resume,
         GameAction::Reset => tx.reset,
-        GameAction::Shader => tx.shader,
+        GameAction::Scanlines => tx.scanlines,
         GameAction::Quit => tx.quit_to_menu,
     }
 }
@@ -872,8 +802,7 @@ mod tests {
             style: Style::Plain,
             monitor: Monitor::Wide,
             pixel_perfect: true,
-            shader: 3,
-            strength: 0,
+            scanlines: 37,
             ..Menu::default()
         };
         m.favorite[4] = true;
@@ -891,7 +820,7 @@ mod tests {
         assert!(back.favorite[4] && back.recent[..back.recent_len] == [2, 5]);
         // lixo no arquivo não muda nada nem derruba
         back.load(
-            "colors = nada\n???\nrecent = nao existe\nshader = 999",
+            "colors = nada\n???\nrecent = nao existe\nscanlines = 999",
             &games,
         );
         assert_eq!(back.pack(), m.pack());
@@ -906,10 +835,8 @@ mod tests {
         assert!(m.overclock);
         tap(&mut m, &games, &[LEFT]);
         assert!(!m.overclock);
-        // os outros sete: cada um num valor que não é o primeiro. A intensidade só muda num shader
-        // com máscara
-        m.shader = 2;
-        for _ in 0..7 {
+        // os outros seis: cada um num valor que não é o primeiro
+        for _ in 0..6 {
             tap(&mut m, &games, &[UP, LEFT]);
         }
         let mut after = Menu::default();
@@ -918,8 +845,8 @@ mod tests {
         assert_eq!(after.style, Style::Plain);
         assert_eq!(after.lang, Language::En);
         assert_eq!(after.monitor, Monitor::Ultrawide);
-        assert_eq!(after.strength, STRENGTHS.len() - 2);
-        assert!(after.pixel_perfect && after.shader != 0);
+        assert_eq!(after.scanlines, SCANLINES.len() - 1);
+        assert!(after.pixel_perfect);
         // um número qualquer não derruba o menu
         after.unpack(u32::MAX);
         after.draw(&mut Canvas::default(), &games, "");
@@ -957,10 +884,10 @@ mod tests {
         g.input(0, m);
         g.input(DOWN, m);
         g.input(0, m);
-        // só passar pelo shader não abre a prévia nem troca nada; o A abre, e o B volta para a lista
+        // só passar pelas scanlines não abre a prévia nem troca nada; o A abre, e o B volta à lista
         assert!(!g.preview());
         g.input(RIGHT, m);
-        assert_eq!(m.shader, 0);
+        assert_eq!(m.scanlines, 0);
         g.input(0, m);
         assert_eq!(g.input(A, m), None);
         assert!(g.preview());
@@ -970,26 +897,8 @@ mod tests {
         g.input(0, m);
         g.input(A, m);
         g.input(0, m);
-        assert_eq!(g.input(RIGHT, m), Some(GameAction::Shader));
-        assert_eq!(m.shader, 1);
-        g.input(0, m);
-        g.input(LEFT, m);
-        assert_eq!(m.shader, 0);
-        // a intensidade é a segunda linha da prévia; no shader de só scanlines ela não muda
-        m.shader = 1;
-        g.input(0, m);
-        g.input(DOWN, m);
-        g.input(0, m);
-        g.input(LEFT, m);
-        assert_eq!(m.strength, STRENGTHS.len() - 1);
-        g.input(0, m);
-        g.input(UP, m);
-        m.shader = 2;
-        g.input(0, m);
-        g.input(DOWN, m);
-        g.input(0, m);
-        g.input(LEFT, m);
-        assert_eq!(m.strength, STRENGTHS.len() - 2);
+        assert_eq!(g.input(RIGHT, m), Some(GameAction::Scanlines));
+        assert_eq!(m.scanlines, 1);
         assert!(g.preview());
         let mut g = GameMenu::default();
         g.input(0, m);

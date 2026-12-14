@@ -270,8 +270,7 @@ pub fn simulate(args: &[String]) -> Result<bool, String> {
                 (tx.reset, ""),
                 (tx.save_state, "1"),
                 (tx.load_state, "1"),
-                (tx.shader, "OSSC TV"),
-                (tx.strength, "100%"),
+                (tx.scanlines, "50%"),
                 (tx.settings, ""),
                 (tx.quit_to_menu, ""),
             ];
@@ -455,7 +454,7 @@ fn options(out_dir: &Path, sd: &Path, list: &[Item]) -> Result<(), String> {
         (tx.lang, tx.lang_name),
         (tx.monitor, "4:3"),
         (tx.pixel_perfect, tx.off),
-        (tx.shader, tx.no_shader),
+        (tx.scanlines, "0%"),
         (tx.overclock, menu::OVERCLOCK),
     ];
     screens::settings(&mut t, &*default_bg, &items, 1, tx);

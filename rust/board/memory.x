@@ -64,3 +64,7 @@ SECTIONS {
 
 PROVIDE(start_to_end = __end_block_addr - __start_block_addr);
 PROVIDE(end_to_start = __start_block_addr - __end_block_addr);
+
+/* O que sobra depois do código e dos `static` é a pilha do núcleo 0. O menu usa quase 20 KB dela:
+   com menos, a placa trava ao desenhar, sem chegar a aparecer na USB. */
+ASSERT(_stack_start - __euninit >= 24K, "pilha do nucleo 0 menor que 24 KB: o codigo na RAM ou os static cresceram")
