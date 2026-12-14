@@ -666,7 +666,8 @@ impl GameMenu {
     pub fn draw_preview(&self, fb: &mut [[u8; 256]; 240], menu: &Menu) {
         let tx = menu.lang.texts();
         for row in &mut fb[196..224] {
-            row[24..232].fill(theme::BLACK);
+            // o preto do console (0x0F), e não o da interface: a máscara só conhece as 64 cores dele
+            row[24..232].fill(0x0F);
         }
         for (k, (a, value)) in [
             (GameAction::Shader, menu.shader_name(tx)),
