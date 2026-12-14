@@ -6,9 +6,6 @@ use font8x8::legacy::BASIC_LEGACY;
 
 pub const WIDTH: usize = 320;
 pub const HEIGHT: usize = 240;
-/// Quantos pontos do NES cabem na largura de uma TV 4:3: 256 de imagem e o resto de borda. Cada
-/// ponto sai com 8/7 da altura dele de largura, como na TV e no MiSTer.
-pub const NES_VIEW: usize = 280;
 /// colunas de texto na fonte 8x8
 pub const COLS: usize = WIDTH / 8;
 
@@ -266,16 +263,17 @@ impl Canvas {
         }
     }
 
-    /// A imagem do NES (256x240, índices 0-63) no meio da tela, na proporção da TV ([`NES_VIEW`])
-    /// e preto em volta. Com `crop` (ver [`Overscan`]) somem os 8 pixels de cada lado.
+    /// A imagem do NES (256x240, índices 0-63) na tela inteira, que é 4:3. Com `crop` (ver
+    /// [`Overscan`]) saem pretos os 8 pixels de cada lado.
     pub fn nes_image(&mut self, fb: &[[u8; 256]; 240], crop: bool) {
         let cut = if crop { 8 } else { 0 };
         for (l, src) in self.px.iter_mut().zip(fb.iter()) {
             for (x, d) in l.iter_mut().enumerate() {
-                let column = (x * NES_VIEW / WIDTH).checked_sub((NES_VIEW - 256) / 2);
-                *d = match column {
-                    Some(c) if (cut..256 - cut).contains(&c) => src[c] & 0x3F,
-                    _ => theme::BLACK,
+                let c = x * 256 / WIDTH;
+                *d = if (cut..256 - cut).contains(&c) {
+                    src[c] & 0x3F
+                } else {
+                    theme::BLACK
                 };
             }
         }
@@ -308,19 +306,24 @@ mod tests {
     }
 
     #[test]
-    fn nes_image_has_the_tv_shape() {
+    fn nes_image_fills_the_4x3_screen() {
         let fb = [core::array::from_fn(|x| (x / 4) as u8); 240];
         let mut t = Canvas::default();
         t.nes_image(&fb, false);
         let line = &t.px[0];
-        // 256 pontos de 8/7 numa tela 4:3 de 240 linhas: 292,6 colunas, no meio
-        let (first, last) = (14, 306);
-        assert_eq!(line[first..=last].len(), 293);
-        assert_eq!((line[first], line[last]), (0, 63));
-        assert!(line[..first].iter().all(|&c| c == theme::BLACK));
-        assert!(line[last + 1..].iter().all(|&c| c == theme::BLACK));
+        assert_eq!((line[0], line[WIDTH - 1]), (0, 63));
         // todas as cores, em ordem
-        assert!(line[first..=last].windows(2).all(|w| w[1] - w[0] <= 1));
+        assert!(line.windows(2).all(|w| w[1] - w[0] <= 1));
+        // recortada: 8 pontos do NES de cada lado, 10 da tela
+        t.nes_image(&fb, true);
+        let line = &t.px[0];
+        assert!(
+            line[..10]
+                .iter()
+                .chain(&line[310..])
+                .all(|&c| c == theme::BLACK)
+        );
+        assert_eq!((line[10], line[309]), (2, 61));
     }
 
     #[test]

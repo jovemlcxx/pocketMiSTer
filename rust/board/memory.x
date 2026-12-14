@@ -1,4 +1,5 @@
-/* RP2350: flash de 16 MB (o pacote de jogos fica a partir de 8 MB) e 512 KB de SRAM. */
+/* RP2350: flash de 16 MB (o pacote de jogos fica a partir de 8 MB) e 520 KB de SRAM. SRAM4 e
+   SRAM5, de 4 KB cada, são a pilha do núcleo 1 (`CORE1_STACK` no main.rs). */
 MEMORY {
     FLASH : ORIGIN = 0x10000000, LENGTH = 8M
     RAM : ORIGIN = 0x20000000, LENGTH = 512K
