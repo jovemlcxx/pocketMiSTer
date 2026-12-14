@@ -292,7 +292,7 @@ impl Layout {
     /// Põe as `view` colunas do meio da tela em `width` pontos da linha. Refaz a tabela no lugar:
     /// cópias dela estouram a pilha do núcleo 1.
     fn set(&mut self, width: u32, view: usize) {
-        let words = (width as usize).clamp(WIDTH, H_ACTIVE) / 2;
+        let words = (width as usize).clamp(view, H_ACTIVE) / 2;
         let first = (WIDTH - view) / 2;
         for (k, word) in self.columns[..words].iter_mut().enumerate() {
             *word = [2 * k, 2 * k + 1].map(|x| (first + column(x, 2 * words, view)) as u16);
