@@ -242,7 +242,7 @@ impl<D: DelayNs + Copy> Card<D> {
                 return None;
             }
         }
-        // iniciado a 400 kHz; daqui em diante a 21 MHz (o divisor não chega aos 25 MHz exatos)
+        // iniciado a 400 kHz; daqui em diante a 24 MHz (metade do clk_peri, que vem do PLL da USB)
         sd.spi(|spi| spi.set_baud(25_000_000));
         let volumes = VolumeManager::new(sd, Clock);
         if let Err(e) = volumes.open_volume(VolumeIdx(0)) {
@@ -285,9 +285,12 @@ impl<D: DelayNs + Copy> Card<D> {
             &root
         };
         let file = dir.open_file_in_dir(short, Mode::ReadOnly).map_err(card)?;
+        // em pedaços de 64 KB: de vez em quando uma leitura demora segundos, e a placa tem que dizer
+        // que está viva antes dos 8 s da rede de segurança (`main.rs`)
         let mut got = 0;
         while got < size {
-            match file.read(&mut buf[got..size]) {
+            crate::alive();
+            match file.read(&mut buf[got..size.min(got + 0x1_0000)]) {
                 Ok(0) | Err(_) => return Err(LoadError::Card),
                 Ok(n) => got += n,
             }
