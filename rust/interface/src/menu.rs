@@ -603,27 +603,25 @@ impl Menu {
 pub enum GameAction {
     Resume,
     Reset,
-    /// liga e desliga as scanlines, sem sair do menu
+    /// o shader ou a intensidade mudou na prévia: o menu continua aberto
     Shader,
-    /// troca a força da máscara, sem sair do menu
-    Strength,
     Quit,
 }
 
-const GAME_OPTIONS: [GameAction; 5] = [
+const GAME_OPTIONS: [GameAction; 4] = [
     GameAction::Resume,
     GameAction::Reset,
     GameAction::Shader,
-    GameAction::Strength,
     GameAction::Quit,
 ];
 
-/// Menu dentro do jogo (Select + Start): continuar, reset, shader, intensidade e voltar à lista. B e Start
+/// Menu dentro do jogo (Select + Start): continuar, reset, shader e voltar à lista. B e Start
 /// continuam.
 pub struct GameMenu {
     sel: usize,
-    /// confirmaram o shader ou a intensidade: a lista saiu da frente do jogo
-    adjusting: bool,
+    /// confirmaram o shader: a lista saiu da frente do jogo, e a linha marcada na faixa (0 o
+    /// shader, 1 a intensidade)
+    adjusting: Option<usize>,
     keys: Keys,
 }
 
@@ -631,47 +629,59 @@ impl Default for GameMenu {
     fn default() -> Self {
         GameMenu {
             sel: 0,
-            adjusting: false,
+            adjusting: None,
             keys: Keys::IGNORE_HELD,
         }
     }
 }
 
 impl GameMenu {
-    /// As setas para os lados trocam o shader e a intensidade em `menu`. O A num dos dois abre a
-    /// prévia sobre o jogo ([`GameMenu::preview`]), e o A ou o B voltam dela para a lista.
+    /// O A em "Shader" abre a prévia sobre o jogo ([`GameMenu::preview`]). Nela o cima e o baixo
+    /// escolhem entre o shader e a intensidade, as setas para os lados trocam em `menu`, e o A ou o
+    /// B voltam para a lista.
     pub fn input(&mut self, held: u16, menu: &mut Menu) -> Option<GameAction> {
         let p = self.keys.press(held);
-        self.sel = up_down(self.sel, p, GAME_OPTIONS.len());
-        if p & START != 0 || (p & B != 0 && !self.adjusting) {
+        if p & START != 0 {
             return Some(GameAction::Resume);
         }
-        let dir = isize::from(p & RIGHT != 0) - isize::from(p & LEFT != 0);
-        match GAME_OPTIONS[self.sel] {
-            GameAction::Shader if dir != 0 => menu.turn_shader(dir),
-            GameAction::Strength if dir != 0 => menu.turn_strength(dir),
-            GameAction::Shader | GameAction::Strength => {
-                if p & A != 0 {
-                    self.adjusting = !self.adjusting;
-                } else if p & B != 0 {
-                    self.adjusting = false;
-                }
+        if let Some(row) = self.adjusting {
+            if p & (A | B) != 0 {
+                self.adjusting = None;
                 return None;
             }
-            // o cima ou o baixo saiu dos dois ajustes: a prévia fecha
-            _ if self.adjusting => {
-                self.adjusting = false;
+            let row = up_down(row, p, 2);
+            self.adjusting = Some(row);
+            let dir = isize::from(p & RIGHT != 0) - isize::from(p & LEFT != 0);
+            if dir == 0 {
                 return None;
             }
-            a => return (p & A != 0).then_some(a),
+            if row == 0 {
+                menu.turn_shader(dir);
+            } else {
+                menu.turn_strength(dir);
+            }
+            return Some(GameAction::Shader);
         }
-        Some(GAME_OPTIONS[self.sel])
+        if p & B != 0 {
+            return Some(GameAction::Resume);
+        }
+        self.sel = up_down(self.sel, p, GAME_OPTIONS.len());
+        if p & A == 0 {
+            return None;
+        }
+        match GAME_OPTIONS[self.sel] {
+            GameAction::Shader => {
+                self.adjusting = Some(0);
+                None
+            }
+            a => Some(a),
+        }
     }
 
     /// Com um ajuste de imagem confirmado, o menu sai da frente: quem chama mostra o quadro do jogo
     /// pelo caminho do jogo, com o shader valendo, e [`GameMenu::draw_preview`] escreve nele.
     pub fn preview(&self) -> bool {
-        self.adjusting
+        self.adjusting.is_some()
     }
 
     /// A faixa com o shader e a intensidade sobre o quadro parado, nas cores do NES.
@@ -681,21 +691,21 @@ impl GameMenu {
             // o preto do console (0x0F), e não o da interface: a máscara só conhece as 64 cores dele
             row[8..248].fill(0x0F);
         }
-        for (k, (a, value)) in [
-            (GameAction::Shader, menu.shader_name(tx)),
-            (GameAction::Strength, menu.strength_name()),
+        for (k, (name, value)) in [
+            (tx.shader, menu.shader_name(tx)),
+            (tx.strength, menu.strength_name()),
         ]
         .into_iter()
         .enumerate()
         {
             // amarelo na linha marcada, branco na outra
-            let color = if GAME_OPTIONS[self.sel] == a {
+            let color = if self.adjusting == Some(k) {
                 0x28
             } else {
                 0x30
             };
             let y = 200 + 12 * k;
-            canvas::nes_text(fb, 12, y, label(a, tx), color);
+            canvas::nes_text(fb, 12, y, name, color);
             canvas::nes_text(fb, 108, y, "<", color);
             canvas::nes_text(fb, 120, y, value, color);
             canvas::nes_text(fb, 234, y, ">", color);
@@ -709,7 +719,6 @@ impl GameMenu {
         t.nes_image(fb, CROPS[menu.crop]);
         let options = GAME_OPTIONS.map(|a| match a {
             GameAction::Shader => (label(a, tx), menu.shader_name(tx)),
-            GameAction::Strength => (label(a, tx), menu.strength_name()),
             _ => (label(a, tx), ""),
         });
         screens::game_menu(t, game, &options, self.sel, tx);
@@ -721,7 +730,6 @@ fn label(a: GameAction, tx: &Texts) -> &'static str {
         GameAction::Resume => tx.resume,
         GameAction::Reset => tx.reset,
         GameAction::Shader => tx.shader,
-        GameAction::Strength => tx.strength,
         GameAction::Quit => tx.quit_to_menu,
     }
 }
@@ -947,8 +955,11 @@ mod tests {
         g.input(0, m);
         g.input(DOWN, m);
         g.input(0, m);
-        // só passar pelo shader não abre a prévia; o A abre e fecha, e o B volta para a lista
+        // só passar pelo shader não abre a prévia nem troca nada; o A abre, e o B volta para a lista
         assert!(!g.preview());
+        g.input(RIGHT, m);
+        assert_eq!(m.shader, 0);
+        g.input(0, m);
         assert_eq!(g.input(A, m), None);
         assert!(g.preview());
         g.input(0, m);
@@ -962,6 +973,13 @@ mod tests {
         g.input(0, m);
         g.input(LEFT, m);
         assert_eq!(m.shader, 0);
+        // a intensidade é a segunda linha da prévia
+        g.input(0, m);
+        g.input(DOWN, m);
+        g.input(0, m);
+        g.input(LEFT, m);
+        assert_eq!(m.strength, STRENGTHS.len() - 2);
+        assert!(g.preview());
         let mut g = GameMenu::default();
         g.input(0, m);
         g.input(UP, m);
