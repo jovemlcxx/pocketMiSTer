@@ -40,8 +40,8 @@ const RECENT: usize = 10;
 const PAGE: usize = 11;
 /// os sistemas, depois Favoritos, Recentes e Ajustes
 const HOME_ITEMS: usize = System::ALL.len() + 3;
-/// cores, fundo, idioma, monitor, pixel perfeito, shader e overclock
-const SETTINGS_ITEMS: usize = 7;
+/// cores, fundo, idioma, monitor, pixel perfeito, bordas, shader e overclock
+const SETTINGS_ITEMS: usize = 8;
 
 /// o relógio do overclock, como aparece nos ajustes (`MODES` no `clock.rs` da placa)
 pub const OVERCLOCK: &str = "336 MHz";
@@ -113,6 +113,9 @@ pub struct Menu {
     pub overclock: bool,
     /// cada ponto do NES num bloco de 2x2 da saída (`video::game_width`)
     pub pixel_perfect: bool,
+    /// mostra os 8 pontos de cada lado da imagem, que a TV de tubo escondia e onde muitos jogos
+    /// deixam sujeira da rolagem
+    pub show_edges: bool,
     /// o shader de scanlines: uma linha preta a cada duas
     pub scanlines: bool,
     screen: Screen,
@@ -137,6 +140,7 @@ impl Default for Menu {
             monitor: Monitor::Standard,
             overclock: false,
             pixel_perfect: false,
+            show_edges: false,
             scanlines: false,
             screen: Screen::Home,
             back: Screen::Home,
@@ -310,7 +314,8 @@ impl Menu {
                 self.monitor = Monitor::ALL[next(k, Monitor::ALL.len())];
             }
             4 => self.pixel_perfect = !self.pixel_perfect,
-            5 => self.scanlines = !self.scanlines,
+            5 => self.show_edges = !self.show_edges,
+            6 => self.scanlines = !self.scanlines,
             _ => self.overclock = !self.overclock,
         }
     }
@@ -343,7 +348,8 @@ impl Menu {
             monitor.unwrap_or(0) as u8,
             u8::from(self.lang == Language::En)
                 | u8::from(self.pixel_perfect) << 1
-                | u8::from(self.scanlines) << 2,
+                | u8::from(self.scanlines) << 2
+                | u8::from(self.show_edges) << 3,
         ])
     }
 
@@ -352,6 +358,7 @@ impl Menu {
         let [scheme, style, monitor, flags] = packed.to_le_bytes().map(usize::from);
         self.pixel_perfect = flags & 2 != 0;
         self.scanlines = flags & 4 != 0;
+        self.show_edges = flags & 8 != 0;
         self.scheme = scheme % SCHEMES.len();
         self.style = Style::ALL[style % Style::ALL.len()];
         self.monitor = Monitor::ALL[monitor % Monitor::ALL.len()];
@@ -414,6 +421,7 @@ impl Menu {
                     (tx.lang, tx.lang_name),
                     (tx.monitor, self.monitor.name()),
                     (tx.pixel_perfect, self.pixel_perfect_name(tx)),
+                    (tx.edges, if self.show_edges { tx.full } else { tx.cropped }),
                     (tx.shader, self.shader_name(tx)),
                     (
                         tx.overclock,
@@ -501,10 +509,10 @@ impl GameMenu {
     }
 
     /// O quadro do jogo escurecido com o menu por cima, nas cores e no idioma de `menu`.
-    pub fn draw(&self, t: &mut Canvas, fb: &[[u8; 256]; 240], crop: bool, game: &str, menu: &Menu) {
+    pub fn draw(&self, t: &mut Canvas, fb: &[[u8; 256]; 240], game: &str, menu: &Menu) {
         let tx = menu.lang.texts();
         theme::apply(&mut t.palette, &SCHEMES[menu.scheme % SCHEMES.len()]);
-        t.nes_image(fb, crop);
+        t.nes_image(fb, !menu.show_edges);
         let options = GAME_OPTIONS.map(|a| match a {
             GameAction::Shader => (label(a, tx), menu.shader_name(tx)),
             _ => (label(a, tx), ""),
@@ -656,8 +664,8 @@ mod tests {
         assert!(m.overclock);
         tap(&mut m, &games, &[LEFT]);
         assert!(!m.overclock);
-        // os outros seis: cada um num valor que não é o primeiro
-        for _ in 0..6 {
+        // os outros sete: cada um num valor que não é o primeiro
+        for _ in 0..7 {
             tap(&mut m, &games, &[UP, LEFT]);
         }
         let mut after = Menu::default();
@@ -666,7 +674,7 @@ mod tests {
         assert_eq!(after.style, Style::Plain);
         assert_eq!(after.lang, Language::En);
         assert_eq!(after.monitor, Monitor::Ultrawide);
-        assert!(after.pixel_perfect && after.scanlines);
+        assert!(after.pixel_perfect && after.scanlines && after.show_edges);
         // um número qualquer não derruba o menu
         after.unpack(u32::MAX);
         after.draw(&mut Canvas::default(), &games, "");
@@ -748,7 +756,7 @@ mod tests {
         }
         let mut t = Canvas::default();
         let fb = [[0x21u8; 256]; 240];
-        GameMenu::default().draw(&mut t, &fb, true, "Kirby", &Menu::default());
+        GameMenu::default().draw(&mut t, &fb, "Kirby", &Menu::default());
         assert_eq!(t.px[34][28], theme::BAR);
     }
 }

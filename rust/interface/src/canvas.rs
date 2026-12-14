@@ -46,25 +46,6 @@ fn glyph(c: char) -> &'static [u8; 8] {
     &BASIC_LEGACY[base as usize]
 }
 
-/// Decide o recorte de overscan da imagem do NES, como a TV de tubo fazia: enquanto o jogo esconde
-/// a coluna da esquerda (os 8 primeiros pixels de cada linha), a imagem perde 8 pixels de cada
-/// lado, e continua centrada.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Overscan {
-    pub crop: bool,
-}
-
-impl Overscan {
-    /// `mask` é o PPUMASK ($2001) no fim do quadro. A imagem também conta: o jogo pode esconder a
-    /// coluna só em parte da tela, e nada do que ele desenha nela pode sumir.
-    pub fn update(&mut self, fb: &[[u8; 256]; 240], mask: u8) {
-        // com a tela desligada (troca de cena) fica como estava
-        if mask & 0x18 != 0 {
-            self.crop = mask & 0x06 == 0 && fb.iter().all(|l| l[..8] == [l[0]; 8]);
-        }
-    }
-}
-
 /// Botões do controle desenhados na legenda.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
@@ -263,8 +244,8 @@ impl Canvas {
         }
     }
 
-    /// A imagem do NES (256x240, índices 0-63) na tela inteira, que é 4:3. Com `crop` (ver
-    /// [`Overscan`]) saem pretos os 8 pixels de cada lado.
+    /// A imagem do NES (256x240, índices 0-63) na tela inteira, que é 4:3. Com `crop` saem pretos os 8 pixels de cada
+    /// lado, a borda que a TV de tubo escondia.
     pub fn nes_image(&mut self, fb: &[[u8; 256]; 240], crop: bool) {
         let cut = if crop { 8 } else { 0 };
         for (l, src) in self.px.iter_mut().zip(fb.iter()) {
@@ -283,27 +264,6 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn overscan_only_while_the_game_hides_the_column() {
-        let mut fb = [[0x21u8; 256]; 240];
-        let mut o = Overscan::default();
-        // fundo e sprites ligados e a coluna à mostra: nada some, mesmo com ela lisa
-        o.update(&fb, 0x1E);
-        assert!(!o.crop);
-        o.update(&fb, 0x18);
-        assert!(o.crop);
-        // a tela preta entre duas cenas não muda nada
-        o.update(&fb, 0x00);
-        assert!(o.crop);
-        // a coluna volta na mesma hora: com ela começa o placar do Castlevania
-        o.update(&fb, 0x1E);
-        assert!(!o.crop);
-        // escondida só em parte da tela: o que está nela continua à mostra
-        fb[100][3] = 0x0F;
-        o.update(&fb, 0x18);
-        assert!(!o.crop);
-    }
 
     #[test]
     fn nes_image_fills_the_4x3_screen() {

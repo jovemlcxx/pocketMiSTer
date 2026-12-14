@@ -9,7 +9,7 @@
 
 use crate::roms;
 use interface::background::{Background, Style};
-use interface::canvas::{Canvas, Overscan};
+use interface::canvas::Canvas;
 use interface::catalog::{self, Item, Kind, System, Warning};
 use interface::lang::Language;
 use interface::menu;
@@ -148,20 +148,18 @@ fn compose(t: &Canvas, mode: &video::Mode) -> image::RgbImage {
     img
 }
 
-/// Quadro de jogo (o Kirby depois do roteiro de botões) e a decisão de overscan da sessão.
-fn game_frame() -> Option<(Box<[[u8; 256]; 240]>, bool)> {
+/// Quadro de jogo (o Kirby depois do roteiro de botões).
+fn game_frame() -> Option<Box<[[u8; 256]; 240]>> {
     let rom = roms::games()
         .into_iter()
         .find(|p| p.to_string_lossy().contains("Kirby"))?;
     let rom = std::fs::read(rom).ok()?;
     let mut nes = Box::new(nes_core::Nes::<false>::new(&rom).ok()?);
-    let mut overscan = Overscan::default();
     for f in 0..1000 {
         nes.bus.pad = [trial::buttons(f), 0];
         nes.run_frame();
-        overscan.update(&nes.bus.ppu.fb, nes.bus.ppu.mask);
     }
-    Some((Box::new(nes.bus.ppu.fb), overscan.crop))
+    Some(Box::new(nes.bus.ppu.fb))
 }
 
 /// O papel de parede: `pocketmister/background.fnd` do cartão, ou a paisagem padrão.
@@ -215,15 +213,6 @@ pub fn simulate(args: &[String]) -> Result<bool, String> {
     let hb = read_folder(System::Nes, &sd.join("nes/Homebrew"), false)?;
     let homebrew_list = items(&hb, System::Nes);
     let game = game_frame();
-    if let Some((_, crop)) = &game {
-        let state = if *crop {
-            "recortado (coluna esquerda apagada pelo jogo)"
-        } else {
-            "inteiro"
-        };
-        println!("Kirby: overscan {state}");
-    }
-
     for lang in [Language::PtBr, Language::En] {
         let tx = lang.texts();
         let mut rendered: Vec<(&str, Box<Canvas>)> = Vec::new();
@@ -273,9 +262,9 @@ pub fn simulate(args: &[String]) -> Result<bool, String> {
         rendered.push(("3-games-homebrew", t));
 
         // 4 e 5. o jogo, com e sem o menu do jogo por cima
-        if let Some((fb, crop)) = &game {
+        if let Some(fb) = &game {
             let mut t = Box::<Canvas>::default();
-            t.nes_image(fb, *crop);
+            t.nes_image(fb, true);
             let options = [
                 (tx.resume, ""),
                 (tx.reset, ""),
@@ -288,7 +277,7 @@ pub fn simulate(args: &[String]) -> Result<bool, String> {
             screens::game_menu(&mut t, "Kirby's Adventure", &options, 4, tx);
             rendered.push(("4-game-menu", t));
             let mut t = Box::<Canvas>::default();
-            t.nes_image(fb, *crop);
+            t.nes_image(fb, true);
             rendered.push(("5-game", t));
         }
 
