@@ -379,22 +379,25 @@ impl Menu {
         let monitor = Monitor::ALL.iter().position(|&m| m == self.monitor);
         u32::from_le_bytes([
             self.scheme as u8,
-            style.unwrap_or(0) as u8 | ((STRENGTHS.len() - 1 - self.strength) as u8) << 4,
-            monitor.unwrap_or(0) as u8,
+            style.unwrap_or(0) as u8,
+            // invertida: zero, o de uma placa que nunca gravou, é a intensidade máxima
+            (STRENGTHS.len() - 1 - self.strength) as u8,
             u8::from(self.lang == Language::En)
                 | u8::from(self.pixel_perfect) << 1
+                | (monitor.unwrap_or(0) as u8) << 2
                 | (self.shader as u8) << 4,
         ])
     }
 
     /// Põe de volta os ajustes de [`Menu::pack`].
     pub fn unpack(&mut self, packed: u32) {
-        let [scheme, style, monitor, flags] = packed.to_le_bytes().map(usize::from);
+        let [scheme, style, strength, flags] = packed.to_le_bytes().map(usize::from);
+        let monitor = flags >> 2 & 3;
         self.pixel_perfect = flags & 2 != 0;
         self.shader = (flags >> 4).min(SHADERS.len() - 1);
         self.scheme = scheme % SCHEMES.len();
-        self.style = Style::ALL[(style & 15) % Style::ALL.len()];
-        self.strength = (STRENGTHS.len() - 1).saturating_sub(style >> 4);
+        self.style = Style::ALL[style % Style::ALL.len()];
+        self.strength = (STRENGTHS.len() - 1).saturating_sub(strength);
         self.monitor = Monitor::ALL[monitor % Monitor::ALL.len()];
         self.lang = if flags & 1 != 0 {
             Language::En

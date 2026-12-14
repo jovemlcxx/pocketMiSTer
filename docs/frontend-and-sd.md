@@ -132,7 +132,7 @@ background = Landscape
 monitor = 21:9          ; 4:3, 16:9 ou 21:9
 pixel_perfect = no
 shader = OSSC TV        ; vazio = nenhum
-strength = 100%         ; 0% a 100%, de 10 em 10, só nas máscaras
+strength = 100%         ; 0% a 100%, de 1 em 1
 favorite = Kirby's Adventure (USA).nes
 recent = Kirby's Adventure (USA).nes
 ```
