@@ -141,7 +141,8 @@ impl Cpu {
     /// outra também, até alguma coisa de fora mudar. É o jogo esperando o NMI mexer numa
     /// variável. As voltas que cabem antes de `due` são então contadas de uma vez: só o contador
     /// de ciclos anda, que é a única coisa que elas mudariam. Ler $2002 em laço, à espera do
-    /// vblank ou do sprite 0, também vale, até a PPU poder mudar alguma flag dele.
+    /// vblank ou do sprite 0, também vale, até a PPU poder mudar alguma flag dele; e $4015, à
+    /// espera de uma nota acabar, que só muda num evento da APU.
     ///
     /// Aqui fica só o que todo desvio para trás paga: uma conta e, com outro destino ou com o
     /// aviso do barramento, uma escrita.
@@ -198,15 +199,15 @@ impl Cpu {
         self.idle_key = u32::MAX;
     }
 
-    /// Do barramento: o ciclo completo era uma leitura de $2002 que não mudou nada, e a
-    /// observação (`key`, de antes dele) segue. Um laço que já tinha sido descartado volta a ser
-    /// olhado: pode ter sido só uma flag da PPU que mudou no meio da espera.
+    /// Do barramento: o ciclo completo era uma leitura de $2002 (`ppu`) ou de $4015 que não mudou
+    /// nada, e a observação (`key`, de antes dele) segue. Um laço que já tinha sido descartado
+    /// volta a ser olhado: pode ter sido só uma flag que mudou no meio da espera.
     #[inline(always)]
-    pub fn polled(&mut self, key: u32) {
+    pub fn polled(&mut self, key: u32, ppu: bool) {
         if key & 0x2_0000 == 0 {
             self.idle_key = key;
         }
-        self.idle_poll = true;
+        self.idle_poll |= ppu;
     }
 
     /// O que [`Cpu::polled`] recebe.

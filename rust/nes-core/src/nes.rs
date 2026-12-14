@@ -87,8 +87,9 @@ pub struct Board<'a, const REFERENCIA: bool = false> {
     map_next: u32,
     /// até que ciclo os contadores do mapper andaram
     map_prev: u32,
-    /// antes deste ciclo, um acesso a $2007 é só o acesso (ver [`Board::vram_plan`])
-    vram_due: u32,
+    /// antes deste ciclo, um acesso aos registradores da PPU pode ir com ela atrasada (ver
+    /// [`Board::late_plan`])
+    late_due: u32,
     /// ciclo da última leitura de $2007 que a PPU atendeu (ver [`Board::vram_busy`])
     vram_read_at: u32,
     pub open_bus: u8,
@@ -672,19 +673,21 @@ impl<const R: bool> Board<'_, R> {
             cpu.cycles = cpu.cycles.wrapping_add(1);
             return v;
         }
-        let vram = !R && addr & 0xE007 == 0x2007;
-        if vram
-            && self.before_vram_due(cpu)
-            && !self.vram_busy(cpu)
-            && let Some(v) = self.ppu.vram_read()
+        let reg = !R && addr & 0xE000 == 0x2000;
+        let watched = cpu.watching();
+        cpu.stir();
+        if reg
+            && self.before_late_due(cpu)
+            && !(addr & 7 == 7 && self.vram_busy(cpu))
+            && let Some(v) = self.ppu.late_read(addr)
         {
-            cpu.stir();
+            if addr & 7 == 2 && self.ppu.quiet_poll {
+                cpu.polled(watched, true);
+            }
             self.open_bus = v;
             cpu.cycles = cpu.cycles.wrapping_add(1);
             return v;
         }
-        let watched = cpu.watching();
-        cpu.stir();
         self.sync_master(cpu.cycles);
         let halted = self.dma.need_halt;
         if halted {
@@ -692,13 +695,18 @@ impl<const R: bool> Board<'_, R> {
         }
         self.start_cycle(cpu);
         let v = self.raw_read(cpu, addr);
-        if !R && addr & 0xE007 == 0x2002 && !halted && self.ppu.quiet_poll {
-            cpu.polled(watched);
+        if !R && !halted {
+            if addr & 0xE007 == 0x2002 && self.ppu.quiet_poll {
+                cpu.polled(watched, true);
+            } else if addr == 0x4015 {
+                // ler só apaga a flag da IRQ de quadro, e na volta seguinte ela já está apagada
+                cpu.polled(watched, false);
+            }
         }
         self.cycle_end(cpu);
         self.plan(cpu);
-        if vram {
-            self.vram_plan(cpu);
+        if reg {
+            self.late_plan(cpu);
         }
         v
     }
@@ -707,9 +715,9 @@ impl<const R: bool> Board<'_, R> {
     #[inline(never)]
     fn write_cycle(&mut self, cpu: &mut Cpu, addr: u16, v: u8) {
         cpu.stir();
-        let vram = !R && addr & 0xE007 == 0x2007;
+        let reg = !R && addr & 0xE000 == 0x2000;
         if addr >= 0x6000 && before_due(cpu) && self.cart_write(cpu, addr, v)
-            || vram && self.before_vram_due(cpu) && self.ppu.vram_write(v)
+            || reg && self.before_late_due(cpu) && self.ppu.late_write(addr, v)
         {
             self.open_bus = v;
             cpu.cycles = cpu.cycles.wrapping_add(1);
@@ -725,15 +733,15 @@ impl<const R: bool> Board<'_, R> {
         }
         self.cycle_end(cpu);
         self.plan(cpu);
-        if vram {
-            self.vram_plan(cpu);
+        if reg {
+            self.late_plan(cpu);
         }
     }
 
-    /// O próximo ciclo ainda está no prazo de [`Board::vram_plan`].
+    /// O próximo ciclo ainda está no prazo de [`Board::late_plan`].
     #[inline(always)]
-    fn before_vram_due(&self, cpu: &Cpu) -> bool {
-        (cpu.cycles.wrapping_add(1).wrapping_sub(self.vram_due) as i32) < 0
+    fn before_late_due(&self, cpu: &Cpu) -> bool {
+        (cpu.cycles.wrapping_add(1).wrapping_sub(self.late_due) as i32) < 0
     }
 
     /// Uma leitura de $2007 no ciclo seguinte a outra: a PPU ainda está atendendo a primeira, e a
@@ -748,16 +756,21 @@ impl<const R: bool> Board<'_, R> {
         busy
     }
 
-    /// Depois de um acesso completo a $2007: até que ciclo os próximos podem ser só o acesso à
-    /// memória de vídeo, com a PPU atrasada. Uma tela montada com a renderização desligada são
-    /// mais de mil escritas seguidas. Qualquer outro ciclo completo no meio acaba com o prazo
-    /// ([`Board::plan`]), e o próximo evento também.
-    fn vram_plan(&mut self, cpu: &Cpu) {
+    /// Depois de um acesso completo aos registradores da PPU: até que ciclo os próximos podem ir
+    /// com ela atrasada. Uma tela montada com a renderização desligada são mais de mil escritas
+    /// seguidas, e há jogo que espera o console esquentar escrevendo em $2000 e $2001 sem parar.
+    /// Qualquer outro ciclo completo no meio acaba com o prazo ([`Board::plan`]), e o próximo
+    /// evento também.
+    fn late_plan(&mut self, cpu: &Cpu) {
+        let room = self.ppu.late_room();
+        if room == 0 {
+            return;
+        }
         // a escrita vê a PPU posta em dia até 7 ticks depois do começo do ciclo dela
-        let until = (self.ppu_master + PPU_DIV * (self.ppu.vram_room() + 1) + PPU_OFFSET)
-            .saturating_sub(self.master + 7);
+        let until =
+            (self.ppu_master + PPU_DIV * (room + 1) + PPU_OFFSET).saturating_sub(self.master + 7);
         let due = cpu.cycles.wrapping_add(until.div_ceil(12) + 1);
-        self.vram_due = if (due.wrapping_sub(cpu.due) as i32) < 0 {
+        self.late_due = if (due.wrapping_sub(cpu.due) as i32) < 0 {
             due
         } else {
             cpu.due
@@ -777,7 +790,7 @@ impl<const R: bool> Board<'_, R> {
     ///   linhas só mudam em ciclo completo, e o CPU avisa quando mexe no I.
     fn plan(&mut self, cpu: &mut Cpu) {
         let done = cpu.cycles;
-        self.vram_due = done;
+        self.late_due = done;
         cpu.due = if R || !self.quiet(cpu) || self.dma.need_halt {
             // o próximo ciclo também é completo
             done
@@ -910,7 +923,7 @@ impl<'a, const R: bool> Nes<'a, R> {
                 apu_next: 0,
                 map_next: 0,
                 map_prev: 0,
-                vram_due: 0,
+                late_due: 0,
                 vram_read_at: 0,
                 open_bus: 0,
                 has_cpu_cycle: false,
@@ -986,7 +999,7 @@ impl<'a, const R: bool> Nes<'a, R> {
             apu_next,
             map_next,
             map_prev,
-            vram_due,
+            late_due,
             vram_read_at,
             open_bus,
             has_cpu_cycle,
@@ -1009,7 +1022,7 @@ impl<'a, const R: bool> Nes<'a, R> {
             apu_next,
             map_next,
             map_prev,
-            vram_due,
+            late_due,
             vram_read_at,
         ] {
             *r = 0;
@@ -1077,7 +1090,7 @@ impl<'a, const R: bool> Nes<'a, R> {
         // os contadores do mapper ficam em dia antes
         b.map_catch_up(self.cpu.cycles);
         b.map_prev = 0;
-        b.vram_due = 0;
+        b.late_due = 0;
         b.map_catch_up(0);
         b.dma = Dma::default();
         b.apu.reset(true, 0);
@@ -1126,6 +1139,6 @@ impl<'a, const R: bool> Nes<'a, R> {
         b.sync_at = b.sync_at.wrapping_sub(base);
         // a APU acabou de andar: o próximo ciclo confere tudo e refaz o plano
         self.cpu.due = self.cpu.cycles;
-        self.bus.vram_due = self.cpu.cycles;
+        self.bus.late_due = self.cpu.cycles;
     }
 }

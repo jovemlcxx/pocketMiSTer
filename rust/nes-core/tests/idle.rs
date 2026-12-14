@@ -177,6 +177,47 @@ fn polling_rom() -> Vec<u8> {
     ines(a.0, [ORG; 3], 0xFF)
 }
 
+/// Programa que passa a vida lendo $4015 em laço: espera uma nota do canal de pulso acabar, a flag
+/// da IRQ de quadro (que a própria leitura apaga) e uma amostra do DMC. Conta em $10-$12 quantas
+/// vezes cada espera acabou. A duração da nota e a velocidade da amostra mudam a cada rodada.
+fn sound_rom() -> Vec<u8> {
+    let mut a = Asm(Vec::new());
+    a.put(&[0x78, 0xD8, 0xA2, 0xFF, 0x9A]); // SEI; CLD; LDX #$FF; TXS
+    let round = a.here();
+    let store = |a: &mut Asm, to: u16, v: u8| {
+        a.put(&[0xA9, v]); // LDA #v
+        a.abs(0x8D, to); // STA to
+    };
+    store(&mut a, 0x4015, 0x01);
+    store(&mut a, 0x4000, 0x1F);
+    a.put(&[0xA5, 0x10, 0x29, 0x03]); // LDA $10; AND #3
+    a.put(&[0x0A, 0x0A, 0x0A, 0x0A, 0x09, 0x18]); // ASL A x4; ORA #$18: de 2 a 8 meios quadros
+    a.abs(0x8D, 0x4003);
+    let l = a.here();
+    a.abs(0xAD, 0x4015); // LDA $4015
+    a.put(&[0x29, 0x01]); // AND #1
+    a.back(0xD0, l); // BNE
+    a.put(&[0xE6, 0x10]); // INC $10
+    store(&mut a, 0x4017, 0x00); // a flag da IRQ de quadro liga, e o I desligado a deixa na flag
+    a.abs(0x2C, 0x4015); // BIT $4015
+    let l = a.here();
+    a.abs(0x2C, 0x4015);
+    a.back(0x50, l); // BVC
+    a.put(&[0xE6, 0x11]);
+    a.put(&[0xA5, 0x10, 0x29, 0x0F]); // LDA $10; AND #$0F
+    a.abs(0x8D, 0x4010);
+    store(&mut a, 0x4012, 0x00);
+    store(&mut a, 0x4013, 0x02); // 33 bytes
+    store(&mut a, 0x4015, 0x10);
+    let l = a.here();
+    a.abs(0xAD, 0x4015);
+    a.put(&[0x29, 0x10]); // AND #$10
+    a.back(0xD0, l);
+    a.put(&[0xE6, 0x12]);
+    a.abs(0x4C, round);
+    ines(a.0, [ORG; 3], 0)
+}
+
 /// Cartucho NROM com o programa em $C000, os vetores e a CHR cheia de `chr`.
 fn ines(mut prg: Vec<u8>, vectors: [u16; 3], chr: u8) -> Vec<u8> {
     let mut rom = vec![b'N', b'E', b'S', 0x1A, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -218,6 +259,16 @@ fn same_as_reference(rom: &[u8], frames: u32) -> Box<Nes<'_, false>> {
             fast.bus.ppu.fb == slow.bus.ppu.fb,
             "imagem diferente no quadro {frame}"
         );
+        let mut sound = [[0i16; 1024]; 2];
+        let n = [&mut fast.bus.apu, &mut slow.bus.apu]
+            .into_iter()
+            .zip(&mut sound)
+            .map(|(apu, out)| apu.take_samples(out))
+            .collect::<Vec<_>>();
+        assert!(
+            n[0] == n[1] && sound[0] == sound[1],
+            "som diferente no quadro {frame}"
+        );
     }
     fast
 }
@@ -244,6 +295,20 @@ fn status_polls_match_reference() {
     );
     // o laço do fim, que conta em Y, é feito volta a volta; com todos seriam 3 ciclos em média
     let each = cycles_per_step(&mut fast, 20_000);
+    assert!(each > 9, "poucas voltas contadas de uma vez: {each} ciclos");
+}
+
+#[test]
+fn sound_polls_match_reference() {
+    let rom = sound_rom();
+    let mut fast = same_as_reference(&rom, 400);
+    let ram = &fast.bus.ram;
+    assert!(
+        ram[0x10..0x13].iter().all(|&n| n > 20),
+        "alguma das esperas não acabou: {:?}",
+        &ram[0x10..0x13]
+    );
+    let each = cycles_per_step(&mut fast, 5000);
     assert!(each > 9, "poucas voltas contadas de uma vez: {each} ciclos");
 }
 

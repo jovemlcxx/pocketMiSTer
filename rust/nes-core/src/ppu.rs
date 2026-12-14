@@ -942,6 +942,24 @@ impl<'a> Ppu<'a> {
         self.spr_rows_h = 0;
     }
 
+    /// Escreve um byte da OAM e põe no índice só o que ele muda: há jogo que escreve sprite por
+    /// sprite com a tela ligada, e refazer tudo a cada byte custaria meio quadro.
+    fn oam_put(&mut self, v: u8) {
+        let at = usize::from(self.oam_addr);
+        let old = core::mem::replace(&mut self.oam[at], v);
+        if at & 3 == 0 {
+            // tira das linhas do Y antigo e põe nas do novo; nas que são dos dois, troca duas vezes
+            for y in [old, v] {
+                let y = usize::from(y).min(H);
+                let end = (y + usize::from(self.spr_rows_h)).min(H);
+                for row in &mut self.spr_rows[y..end] {
+                    *row ^= 1 << (at >> 2);
+                }
+            }
+        }
+        self.crowded = CROWDED_UNKNOWN;
+    }
+
     /// Deixa `spr_rows` valendo para a OAM de agora e sprites de `h` linhas.
     fn spr_rows_ready(&mut self, h: u8) {
         if self.spr_rows_h == h {
@@ -1477,22 +1495,88 @@ impl<'a> Ppu<'a> {
         self.event_valid = false;
     }
 
-    /// Por quantos pontos, a partir de agora, um acesso a $2007 é só o acesso à memória: com a
-    /// renderização ligada até a linha de pré-render, e desligada até o quadro virar (a idade do
-    /// barramento interno é contada em quadros). 0 = nenhum.
-    pub fn vram_room(&self) -> u32 {
-        if !self.steady() || self.drawing() || self.queue.busy() {
+    /// Por quantos pontos, a partir de agora, os acessos aos registradores podem ser feitos com a
+    /// PPU atrasada ([`Ppu::late_write`], [`Ppu::late_read`]): só fora do desenho, com a
+    /// renderização ligada até a linha de pré-render, e desligada até o quadro virar. 0 = nenhum.
+    pub fn late_room(&self) -> u32 {
+        // a idade do barramento interno é contada em quadros: se ele inteiro já foi renovado neste,
+        // os acessos atrasados não precisam cuidar dela
+        let fresh = self.db_stamp[0] == self.frame && self.db_stamp[7] == self.frame;
+        if !fresh || !self.steady() || self.drawing() || self.queue.busy() {
             return 0;
+        }
+        if self.scanline == 240 && self.dot == 0 {
+            return 0; // `draw_end` ainda vai pôr `v` no barramento
         }
         let last = PRE_LINE - i32::from(self.render_on());
         self.dots_until(last, 340) - 1
     }
 
-    /// `a` está no barramento, e um acesso ali não mexe em mais nada: nem em A12, nem nas travas
-    /// do MMC2. A paleta fica de fora, que a tela desligada mostra a cor para onde `v` aponta.
+    /// `v` pode passar por `a` com a PPU atrasada: a cor que a tela desligada mostra não depende
+    /// dele (só a paleta muda isso, e no vblank nem ela).
+    #[inline(always)]
+    fn unseen(&self, a: u16) -> bool {
+        a & 0x3F00 != 0x3F00 || self.in_vblank()
+    }
+
+    /// `a` pode ir para o barramento com a PPU atrasada: além de não aparecer, não mexe em A12 (se
+    /// o cartucho olha para ele) nem nas travas do MMC2.
     #[inline(always)]
     fn vram_plain(&self, a: u16) -> bool {
-        a < 0x3F00 && (a & 0x1000 != 0) == self.a12 && !(self.latch_hook && a < 0x2000)
+        self.unseen(a)
+            && (!self.a12_hook || (a & 0x1000 != 0) == self.a12)
+            && !(self.latch_hook && a < 0x2000)
+    }
+
+    /// Uma escrita em $2000-$2007 com a PPU atrasada, dentro do prazo de [`Ppu::late_room`] e sem
+    /// nenhum evento antes dela. Devolve `false`, sem fazer nada, se ela muda algo do que a PPU
+    /// ainda tem por fazer.
+    #[inline(always)]
+    pub fn late_write(&mut self, addr: u16, v: u8) -> bool {
+        if addr & 7 == 7 {
+            self.vram_write(v)
+        } else {
+            self.late_write_reg(addr, v)
+        }
+    }
+
+    fn late_write_reg(&mut self, addr: u16, v: u8) -> bool {
+        let plain = match addr & 7 {
+            // a linha NMI não muda; no MMC5 o tamanho dos sprites troca os bancos
+            0 => !self.line_hook && (self.status & 0x80 == 0 || (self.ctrl ^ v) & 0x80 == 0),
+            1 => (self.mask ^ v) & 0x19 == 0, // nem a renderização, nem os tons de cinza
+            3..=5 => true,
+            6 if self.w => {
+                let next = (self.t & 0x3F00) | u16::from(v);
+                self.unseen(self.v) && self.vram_plain(next)
+            }
+            6 => true,
+            _ => false,
+        };
+        if plain {
+            self.write_reg(addr, v);
+            if self.v_wait != 0 {
+                // $2006 leva 3 pontos para chegar a `v`, e ninguém o lê antes disso
+                self.v_wait = 0;
+                self.v = self.v_next;
+            }
+        }
+        plain
+    }
+
+    /// Como [`Ppu::late_write`], para a leitura.
+    #[inline(always)]
+    pub fn late_read(&mut self, addr: u16) -> Option<u8> {
+        match addr & 7 {
+            2 if self.status & 0x80 == 0 => {
+                self.quiet_poll = !self.w;
+                self.w = false;
+                self.io_db = (self.io_db & 0x1F) | (self.status & 0xE0);
+                Some(self.io_db)
+            }
+            7 => self.vram_read(),
+            _ => None,
+        }
     }
 
     /// Os dois endereços de um acesso a $2007 fora do desenho, o dele e o seguinte, se os dois
@@ -1505,23 +1589,29 @@ impl<'a> Ppu<'a> {
         (self.vram_plain(a) && self.vram_plain(next & 0x3FFF)).then_some((a, next))
     }
 
-    /// Escrita em $2007 com a PPU atrasada, dentro do prazo de [`Ppu::vram_room`]. Devolve
-    /// `false`, sem fazer nada, se ela precisa da PPU em dia.
+    /// A escrita em $2007 de [`Ppu::late_write`].
     #[inline(always)]
-    pub fn vram_write(&mut self, v: u8) -> bool {
+    fn vram_write(&mut self, v: u8) -> bool {
         let Some((a, next)) = self.vram_step() else {
             return false;
         };
         self.io_db = v;
-        self.vram_put(a, v);
+        if a < 0x3F00 {
+            self.vram_put(a, v);
+        } else {
+            self.palette[pal_index(a)] = v & 0x3F;
+        }
         self.v = next;
         true
     }
 
-    /// Como [`Ppu::vram_write`], para a leitura.
+    /// A leitura de $2007 de [`Ppu::late_read`].
     #[inline(always)]
-    pub fn vram_read(&mut self) -> Option<u8> {
+    fn vram_read(&mut self) -> Option<u8> {
         let (a, next) = self.vram_step()?;
+        if a >= 0x3F00 {
+            return None; // a da paleta também busca a tabela de nomes por baixo, e A12 desce
+        }
         self.io_db = self.read_buf;
         self.read_buf = if a < 0x2000 {
             self.chr_at(a)
@@ -1555,8 +1645,7 @@ impl<'a> Ppu<'a> {
             }
             3 => self.oam_addr = v,
             4 => {
-                self.oam[usize::from(self.oam_addr)] = v;
-                self.oam_changed();
+                self.oam_put(v);
                 self.oam_addr = self.oam_addr.wrapping_add(1);
                 self.event_valid = false;
             }
