@@ -1,4 +1,4 @@
-//! Os shaders da placa, com os nomes dos do OSSC: scanlines, e scanlines com uma das máscaras de
+//! Os shaders da placa, com os nomes dos do OSSC: as scanlines, ou uma das máscaras de
 //! sombra dele. As tabelas das máscaras são as do firmware do OSSC (GPL-3,
 //! `software/sys_controller/src/shmask_arrays.c` em github.com/marqs85/ossc, que as tirou do
 //! ShadowMasks_MiSTer). Uma célula por ponto da saída, em ladrilho: `0xCHL`, onde C diz quais de
@@ -8,7 +8,7 @@
 /// As células de uma máscara, linha por linha; vazia = sem máscara.
 pub type Mask = &'static [&'static [u16]];
 
-/// O nome no menu e a máscara. O primeiro é "nenhum"; em todos os outros há scanlines.
+/// O nome no menu e a máscara. O primeiro é "nenhum"; o segundo, sem máscara, é o das scanlines.
 pub const SHADERS: [(&str, Mask); 10] = [
     ("", &[]),
     ("OSSC", &[]),
@@ -139,10 +139,12 @@ pub const STRENGTHS: [&str; 101] = [
     "93%", "94%", "95%", "96%", "97%", "98%", "99%", "100%",
 ];
 
-/// O ganho aproximado de 1 (16) conforme o nível de [`STRENGTHS`].
-pub fn fade(gain: u16, level: usize) -> u16 {
-    let off = i32::from(gain) - 16;
-    (16 + off * level as i32 / (STRENGTHS.len() as i32 - 1)) as u16
+/// A cor `v` com a máscara por cima na transparência do nível de [`STRENGTHS`]: em 0 é a própria
+/// `v`, no último é [`shade`], e no meio anda um nível de cor por vez.
+pub fn blend(v: u8, gain: u16, level: usize) -> u8 {
+    let v = i32::from(v);
+    let full = i32::from(shade(v as u8, gain));
+    (v + (full - v) * level as i32 / (STRENGTHS.len() as i32 - 1)) as u8
 }
 
 /// O nível `v` com o ganho aplicado; o que passa do branco fica branco, como no OSSC.
@@ -164,8 +166,15 @@ mod tests {
 
     #[test]
     fn fading_pulls_the_gain_towards_one() {
-        assert_eq!([fade(28, 0), fade(28, 50), fade(28, 100)], [16, 22, 28]);
-        assert_eq!([fade(4, 0), fade(4, 100), fade(16, 50)], [16, 4, 16]);
+        // 100 com ganho 20/16 vai a 125, e com 12/16 a 75
+        assert_eq!(
+            [blend(100, 20, 0), blend(100, 20, 4), blend(100, 20, 100)],
+            [100, 101, 125]
+        );
+        assert_eq!(
+            [blend(100, 12, 1), blend(100, 12, 50), blend(100, 12, 100)],
+            [100, 88, 75]
+        );
     }
 
     #[test]

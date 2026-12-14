@@ -567,15 +567,16 @@ unsafe fn clear_sides(layout: &Layout) {
 /// usa máscara; no máximo um quadro de jogo sai com as duas misturadas.
 fn build_mask(mask: shader::Mask, strength: usize) {
     MASK.store(0, Ordering::Release);
-    let Some(tile) = shader::tile(mask) else {
+    // em 0% sai pelo caminho sem máscara, que alterna os dois pontos de cada palavra
+    let Some(tile) = shader::tile(mask).filter(|_| strength > 0) else {
         return;
     };
     // SAFETY: só o núcleo 0 escreve nas duas, e o que o núcleo 1 lê no meio são cores válidas.
     let (cells, pattern) = unsafe { (&mut *addr_of_mut!(CELLS), &mut *addr_of_mut!(PATTERN)) };
     for (table, &cell) in cells.iter_mut().zip(&tile.cells[..tile.used]) {
-        let gain = shader::gains(cell).map(|g| shader::fade(g, strength));
+        let gain = shader::gains(cell);
         for (out, rgb) in table.iter_mut().zip(&NES_PALETTE) {
-            let level = |c: usize| LEVEL[usize::from(shader::shade(rgb[c], gain[c]))];
+            let level = |c: usize| LEVEL[usize::from(shader::blend(rgb[c], gain[c], strength))];
             // pista 0 = azul, 1 = verde, 2 = vermelho
             *out = [level(2), level(1), level(0)];
         }
@@ -866,8 +867,9 @@ pub fn set_picture(ui: &Menu) {
     IMAGE_W.store(ui.monitor.width(h) as u32, Ordering::Relaxed);
     let game = game_width(ui.monitor, ui.pixel_perfect, h);
     GAME_W.store(game as u32, Ordering::Relaxed);
-    // em 0% um shader com máscara não faz nada, nem as scanlines; o de só scanlines não tem nível
-    let on = ui.shader != 0 && (SHADERS[ui.shader].1.is_empty() || ui.strength > 0);
+    // As linhas pretas são só do shader "OSSC": nas máscaras elas escureciam o jogo inteiro já em
+    // 1% de intensidade, porque não têm meio-termo.
+    let on = ui.shader != 0 && SHADERS[ui.shader].1.is_empty();
     SCANLINES.store(on, Ordering::Relaxed);
     let built = (ui.shader | ui.strength << 8) as u32;
     if SHADER.load(Ordering::Relaxed) != built {
