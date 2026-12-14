@@ -42,7 +42,7 @@ impl Asm {
 
 /// Uma operação sorteada do programa.
 fn operation(a: &mut Asm, rng: &mut Rng, mapper: u8) {
-    match rng.next() % 20 {
+    match rng.next() % 21 {
         0 => a.store(0x2000, rng.byte() & 0xBC), // NMI, tabelas, tamanho dos sprites e o passo de 32
         1 => {
             let mask = rng.pick(&[0, 0, 0, 1, 0x1E, 0x08, 0x10]);
@@ -59,6 +59,8 @@ fn operation(a: &mut Asm, rng: &mut Rng, mapper: u8) {
         10 | 11 => a.times(rng.byte(), &[0xAD, 0x07, 0x20, 0x9D, 0x00, 0x03]), // LDA $2007; STA $0300,X
         12 => a.put(&[0xEE, 0x07, 0x20]), // INC $2007: uma leitura e duas escritas em ciclos seguidos
         13 => a.put(&[0x2C, 0x02, 0x20]), // BIT $2002
+        // LDX #$10; LDA $20F7,X: a leitura fantasma e a de verdade em $2007, em ciclos seguidos
+        20 => a.put(&[0xA2, 0x10, 0xBD, 0xF7, 0x20, 0x8D, rng.byte(), 0x05]),
         14 | 15 => a.times(rng.byte(), &[0xEA]), // espera
         16 => a.store(0x4014, 3),
         17 => {
