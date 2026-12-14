@@ -8,15 +8,16 @@
 //!   stty -F /dev/ttyACM0 1200                            reinicia a placa em BOOTSEL
 //!   printf '\377\010\000' > /dev/ttyACM0                 aperta Start (0xFF, 7 bits baixos, 5 altos)
 //!
-//! `cargo xtask board` pede o autoteste (`selftest.rs`) com o quadro 0xFE e o número do jogo em
-//! que ele começa, do mesmo jeito: 7 bits baixos, 7 altos.
+//! `cargo xtask board` pede o autoteste (`selftest.rs`) com o quadro 0xFE e dois números de jogo,
+//! o primeiro e o seguinte ao último, cada um do mesmo jeito: 7 bits baixos, 7 altos.
 //!
 //! Tudo roda na interrupção da USB, no núcleo 0. O resto do firmware só escreve no log e lê os
 //! botões, e o núcleo 1 (vídeo) não pode usar nada daqui.
 
 use core::cell::RefCell;
 use core::fmt;
-use core::sync::atomic::{AtomicU16, Ordering};
+use core::ops::Range;
+use core::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 use cortex_m::interrupt::Mutex;
 use rp235x_hal as hal;
 use rp235x_hal::pac::{self, interrupt};
@@ -96,7 +97,8 @@ struct Rx {
     kind: u8,
     /// bytes já recebidos (0 = esperando o primeiro)
     n: u8,
-    low: u8,
+    /// os de depois do primeiro, 7 bits cada, o mais baixo primeiro
+    value: u32,
 }
 
 static USB: Mutex<RefCell<Option<Usb>>> = Mutex::new(RefCell::new(None));
@@ -107,8 +109,9 @@ static LOG: Mutex<RefCell<Ring>> = Mutex::new(RefCell::new(Ring {
 }));
 /// botões mandados pelo PC, no formato do controle de SNES (`pads::snes`)
 static TEST_PAD: AtomicU16 = AtomicU16::new(0);
-/// autoteste pedido pelo PC: o número do primeiro jogo, mais 1 (0 = nenhum pedido)
-static SELF_TEST: AtomicU16 = AtomicU16::new(0);
+/// autoteste pedido pelo PC: o primeiro jogo nos 14 bits baixos e o seguinte ao último nos 14
+/// altos (0 = nenhum pedido)
+static SELF_TEST: AtomicU32 = AtomicU32::new(0);
 
 /// Liga a USB como porta serial. Se algo falhar a placa segue sem ela.
 pub fn init(
@@ -155,12 +158,10 @@ pub fn test_pad() -> u16 {
     TEST_PAD.load(Ordering::Relaxed)
 }
 
-/// O autoteste que o PC pediu: o número do primeiro jogo. Cada pedido vale uma vez.
-pub fn take_self_test() -> Option<usize> {
-    SELF_TEST
-        .swap(0, Ordering::Relaxed)
-        .checked_sub(1)
-        .map(usize::from)
+/// Os jogos do autoteste que o PC pediu. Cada pedido vale uma vez.
+pub fn take_self_test() -> Option<Range<usize>> {
+    let asked = SELF_TEST.swap(0, Ordering::Relaxed) as usize;
+    (asked != 0).then_some((asked & 0x3FFF)..(asked >> 14))
 }
 
 /// Destino do `log!`.
@@ -190,20 +191,24 @@ macro_rules! log {
 }
 pub(crate) use log;
 
-/// Um byte vindo do PC. Quadros: 0xFF (botões) ou 0xFE (autoteste), e o valor em dois bytes, os
-/// 7 bits baixos e os altos (cada um < 0x80).
+/// Um byte vindo do PC. Quadros: 0xFF (botões) e 2 bytes de valor, ou 0xFE (autoteste) e 4; cada
+/// um leva 7 bits (< 0x80), os mais baixos primeiro.
 fn rx(rx: &mut Rx, b: u8) {
     match (rx.n, b) {
-        (_, 0xFE | 0xFF) => (rx.kind, rx.n) = (b, 1),
-        (1, b) if b < 0x80 => (rx.low, rx.n) = (b, 2),
-        (2, b) if b < 0x80 => {
-            let value = u16::from(rx.low) | (u16::from(b) << 7);
-            if rx.kind == 0xFF {
-                TEST_PAD.store(value & 0x0FFF, Ordering::Relaxed);
-            } else {
-                SELF_TEST.store(value + 1, Ordering::Relaxed);
+        (_, 0xFE | 0xFF) => (rx.kind, rx.n, rx.value) = (b, 1, 0),
+        (1.., b) if b < 0x80 => {
+            rx.value |= u32::from(b) << (7 * (rx.n - 1));
+            rx.n += 1;
+            let full = if rx.kind == 0xFF { 3 } else { 5 };
+            if rx.n < full {
+                return;
             }
             rx.n = 0;
+            if rx.kind == 0xFF {
+                TEST_PAD.store(rx.value as u16 & 0x0FFF, Ordering::Relaxed);
+            } else {
+                SELF_TEST.store(rx.value, Ordering::Relaxed);
+            }
         }
         _ => rx.n = 0,
     }

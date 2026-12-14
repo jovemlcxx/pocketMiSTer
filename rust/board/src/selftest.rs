@@ -7,6 +7,7 @@
 
 use crate::serial::log;
 use crate::{alive, psram, sd, video, xip_clear, xip_misses};
+use core::ops::Range;
 use embedded_hal::delay::DelayNs;
 use interface::canvas::Overscan;
 use nes_core::{Nes, trial};
@@ -14,19 +15,25 @@ use nes_core::{Nes, trial};
 /// tempo de um quadro de tela (60 Hz), em microssegundos
 const FRAME_US: u32 = 16_667;
 
-/// Joga os jogos de `games` a partir do `from`. `quit` lê os controles, como o laço do jogo, e
+/// Joga os jogos de `games` com número em `range`. `quit` lê os controles, como o laço do jogo, e
 /// diz se pediram para parar.
 pub fn run<D: DelayNs + Copy>(
     nes: &mut Nes<'static>,
     card: &sd::Card<D>,
     psram_len: usize,
     games: &[sd::Game],
-    from: usize,
+    range: Range<usize>,
     mut quit: impl FnMut(&mut crate::Delay) -> bool,
     timer: &mut crate::Delay,
 ) {
-    log!("autoteste: {} jogos a partir do {}", games.len(), from);
-    for (n, game) in games.iter().enumerate().skip(from) {
+    let end = range.end.min(games.len());
+    log!(
+        "autoteste: jogos {} a {} de {}",
+        range.start,
+        end,
+        games.len()
+    );
+    for (n, game) in games.iter().enumerate().take(end).skip(range.start) {
         let name = game.name();
         log!("autoteste: n={} abrindo nome={}", n, name);
         alive();
