@@ -638,7 +638,8 @@ pub fn set_picture(ui: &Menu) {
     IMAGE_W.store(ui.monitor.width(h) as u32, Ordering::Relaxed);
     let game = game_width(ui.monitor, ui.pixel_perfect, h);
     GAME_W.store(game as u32, Ordering::Relaxed);
-    SCANLINES.store(ui.shader != 0, Ordering::Relaxed);
+    // em 0% o shader não faz nada, nem as scanlines
+    SCANLINES.store(ui.shader != 0 && ui.strength > 0, Ordering::Relaxed);
     let built = (ui.shader | ui.strength << 8) as u32;
     if SHADER.load(Ordering::Relaxed) != built {
         SHADER.store(built, Ordering::Relaxed);
