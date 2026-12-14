@@ -1211,8 +1211,13 @@ impl<'a> Ppu<'a> {
         self.dots = self.dots.wrapping_add(1);
 
         if sl < 240 || sl == PRE_LINE {
+            if sl == PRE_LINE && d == 0 {
+                // A wiki do NESdev apaga as três flags no ponto 1; o Mesen2 apaga estas duas aqui, e
+                // no Rollergames e no Saint Seiya a leitura de $2002 cai bem entre os dois pontos.
+                self.status &= !0x60;
+            }
             if sl == PRE_LINE && d == 1 {
-                self.status &= !0xE0; // limpa vblank, sprite 0 e overflow
+                self.status &= !0x80;
                 self.prevent_vbl = false;
                 // Desenho começando com $2003 em 8 ou mais: o 2C02 copia os 8 bytes daquele trecho
                 // por cima dos dois primeiros sprites. O Toki roda a lista por $2003, e só com
@@ -2632,13 +2637,13 @@ impl<'a> Ppu<'a> {
     }
 
     /// Por quantos pontos, a partir de agora, $2002 com certeza continua dando o que a última
-    /// leitura deu. Uma conta por baixo, e só das flags que mudam no meio da tela: as do vblank
-    /// são eventos ([`Ppu::dots_to_event`]).
+    /// leitura deu. Uma conta por baixo, e só das flags de sprite: a de vblank muda em eventos
+    /// ([`Ppu::dots_to_event`]).
     pub fn status_room(&mut self) -> u32 {
         if (self.status ^ self.io_db) & 0xE0 != 0 || self.status & 0x80 != 0 || !self.steady() {
             return 0;
         }
-        let far = FRAME_DOTS as u32;
+        let far = self.dots_until(PRE_LINE, 0) - 1; // onde as duas flags de sprite apagam
         let (sl, d) = (i32::from(self.scanline), i32::from(self.dot));
         if !self.render_on() || (240..PRE_LINE).contains(&sl) {
             return far;

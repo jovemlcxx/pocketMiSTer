@@ -114,6 +114,26 @@ fn palette_write_with_the_screen_off_shows_for_one_dot() {
     }
 }
 
+/// Quem espera o sprite 0 apagar lendo $2002 o vê apagado um ponto antes do vblank, e a conta de
+/// [`Ppu::status_room`], que o núcleo usa para pular voltas dessa espera, para bem ali.
+#[test]
+fn sprite_flags_clear_one_dot_before_vblank() {
+    for fast in [false, true] {
+        let mut p = Box::new(Ppu::new(&[]));
+        go_to(&mut p, 250, 0, fast);
+        p.status = 0x60;
+        p.read_reg(0x2002);
+        let room = p.status_room();
+        go_to(&mut p, 261, 0, fast);
+        p.status |= 0x80;
+        assert_eq!(room, 11 * 341, "atalhos: {fast}");
+        for left in [0x80, 0x00] {
+            advance(&mut p, 1, fast);
+            assert_eq!(p.status, left, "ponto {}, atalhos: {fast}", p.dot - 1);
+        }
+    }
+}
+
 /// Com a tela sendo desenhada, a escrita em $2007 vai para o endereço que a PPU está buscando, e
 /// grava a parte baixa dele, não o valor. Os casos foram lidos no Mesen2 rodando o Ninja Gaiden II,
 /// que monta a tela de título assim: ponto em que o dado chega, `v` e endereço gravado.
