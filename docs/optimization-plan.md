@@ -1,47 +1,127 @@
-# Plano de otimização (01/12/2026)
+# Plano de otimização
 
 Objetivo: todo jogo suportado a 60 quadros por segundo estáveis na placa, com folga, e com o menor atraso possível
-entre o botão e a imagem. Este plano junta o que já foi medido, o que já foi feito e a ordem do que falta.
+entre o botão e a imagem.
 
-O que é medida está marcado como medida. O resto é estimativa, e só vira número depois de passar pela bancada.
+Este texto junta o que foi medido, como se mede, o que foi feito e o que falta. Ele começou em 01/12/2026 e foi refeito
+em 14/12/2026, quando a coleção inteira passou a caber no prazo. O que é medida está marcado como medida. O resto é
+estimativa, e só vira número depois de passar pela placa.
 
-## Onde estamos
+## Onde estamos (14/12/2026)
 
-Bancada (`m33-bench`: o núcleo compilado para o Cortex-M33, instruções por quadro) e placa (Waveshare
-RP2350-PiZero a 252 MHz, tempo de emulação por quadro pelo log da serial):
+Os 215 jogos da coleção de teste abrem, e todos rodam na placa com todo quadro dentro do prazo, sem overclock. De cada
+jogo são 1.800 quadros (30 segundos) com botões apertados, e a imagem tem que sair igual à do mesmo jogo no computador.
 
-| Jogo | Bancada em 30/11 | Bancada em 01/12 | Placa em 30/11 | Placa em 01/12 |
-|---|---|---|---|---|
-| 8 Eyes | 5,50 M | 2,49 M | 23 a 30 ms | 11,2 a 13,3 ms |
-| Kirby's Adventure | 4,74 M | 2,25 M | não medido | não medido |
-| Probotector II | 4,52 M | 2,31 M | não medido | não medido |
-| 1943 | 4,29 M | 2,08 M | 36,7 ms (código ainda na flash) | 9,9 a 11,5 ms |
-| Akumajou Densetsu | 4,23 M | 1,93 M | não medido | 11,5 a 13,0 ms (antes da 2ª rodada) |
+| Medido na placa (`cargo xtask board`), a 252 MHz | 13/12 | 14/12 |
+|---|---|---|
+| Jogos que abrem | 206 | 215 |
+| Jogos com todo quadro dentro de 16,67 ms | 158 | **215** |
+| Quadros acima do prazo, na soma dos jogos | 6.927 | **0** |
+| Tempo médio por quadro, no jogo mediano | 10,35 ms | 5,81 ms |
+| Tempo médio por quadro, no jogo mais pesado | 23,53 ms | 9,63 ms |
+| Pior quadro: 90% dos jogos ficam até | 18,94 ms | 10,13 ms |
+| Pior quadro de todos | 30,20 ms | 15,34 ms |
+| Imagem diferente da do computador | 0 | 0 |
+| Linhas de vídeo atrasadas | não era contado | 0 |
 
-Na placa, em 01/12, também a 59-60 quadros por segundo: Abadox (10,1 a 11,4 ms), DragonStrike (12,4 a 14,2),
-Adventures of Lolo 3, Battle City e Circus Charlie (11 a 12 ms).
+O tempo é o quadro inteiro do firmware: controles, emulação e cópia da tela. A coluna de 13/12 é o núcleo que já abria
+206 jogos, antes desta rodada.
 
-Em 03/12, com os itens 1 e 2 da frente 1 feitos (abaixo), a bancada caiu mais 9% no total de 35 jogos, e a placa
-mede de 6,7 a 9,1 ms no 1943 e 7,9 ms no 8 Eyes, a 59-60 quadros por segundo.
+O roteiro de 30 segundos vê quase só o começo de cada jogo. Uma cena mais pesada lá na frente pode passar do prazo, e é
+para isso que serve a folga da tabela. Quem achar uma mede do mesmo jeito.
 
-**Orçamento.** Um quadro tem 16,67 ms. Fora da emulação o laço do firmware gasta cerca de 0,4 ms (controles e
-cópia da tela). Pela relação medida no 8 Eyes, 1 milhão de instruções da bancada dá de 5,3 a 5,6 ms na placa. Cabem
-então cerca de 2,9 M instruções por quadro. Com 20% de folga, a meta é ficar abaixo de 2,4 M no pior caso.
+### No overclock de 336 MHz
+
+Três jogos pesados, dois deles recentes, jogaram 2 minutos e meio cada um. Os 2 últimos minutos são de um jogador
+sorteado, que anda, pula e atira. Nenhum dos 27.000 quadros passou do prazo, a imagem saiu igual à do computador e
+nenhuma linha de vídeo atrasou. Em ms:
+
+| Jogo | Média | Pior quadro |
+|---|---|---|
+| Super Mario Kart Rider | 7,94 | 8,78 |
+| The Trial of Kharzoid (2025) | 5,10 | 7,33 |
+| Full Quiet | 5,32 | 6,84 |
+
+Depois da imagem em 4:3 e das scanlines (ADR-024), os 18 jogos mais pesados voltaram a jogar os 30 segundos do roteiro a
+336 MHz, com monitor 4:3 e scanlines ligadas: todos no prazo, 11,48 ms no pior quadro (Toki), imagem igual à do
+computador e nenhuma linha atrasada. A 252 MHz os oito mais pesados também passaram assim, com 15,20 ms no pior quadro.
+A tabela do começo, com os 215 jogos, é de antes dessas duas mudanças e da correção da leitura do controle.
+
+A coleção inteira passou por 336 MHz em 13/12, antes dos últimos cortes no núcleo e só com os 30 segundos do
+roteiro: 215 de 215 jogos no prazo, 4,33 ms no jogo mediano e 16,24 ms no pior quadro de todos.
+
+### Os jogos que mais pesavam
+
+Em ms, a 252 MHz. Os dez primeiros eram os de maior média, e os outros seis, os de pior quadro isolado:
+
+| Jogo | Média antes | Média agora | Pior quadro antes | Pior quadro agora | Quadros acima do prazo, antes |
+|---|---|---|---|---|---|
+| Super Mario Kart Rider | 23,53 | 9,63 | 30,20 | 11,86 | 1.771 |
+| Mappy-Land | 18,61 | 6,65 | 20,65 | 8,42 | 1.360 |
+| Armadillo | 16,48 | 5,36 | 19,88 | 9,78 | 1.174 |
+| The Immortal | 15,39 | 7,42 | 27,29 | 10,51 | 255 |
+| Captain Planet | 14,57 | 4,62 | 15,43 | 8,23 | 0 |
+| Teenage Mutant Ninja Turtles III | 13,33 | 8,34 | 16,70 | 10,38 | 1 |
+| Yo! Noid | 13,33 | 5,56 | 15,59 | 7,24 | 0 |
+| Clash at Demonhead | 13,19 | 5,51 | 16,62 | 7,98 | 0 |
+| Moon Crystal | 13,11 | 7,73 | 15,44 | 8,67 | 0 |
+| Probotector II | 13,03 | 8,35 | 15,60 | 10,43 | 0 |
+| Final Mission | 8,36 | 5,15 | 22,16 | 10,54 | 1 |
+| S.C.A.T. | 9,54 | 5,59 | 22,09 | 9,65 | 1 |
+| Gun Nac | 10,74 | 5,42 | 20,91 | 8,31 | 3 |
+| Teenage Mutant Ninja Turtles II | 12,27 | 7,62 | 20,29 | 9,88 | 2 |
+| Ninja Crusaders | 9,83 | 4,88 | 19,66 | 8,64 | 2 |
+| Star Voyager | 8,15 | 4,96 | 19,61 | 8,49 | 11 |
+
+Nove jogos da coleção não abriam em 13/12, então não têm um antes:
+
+| Jogo que não abria | Média | Pior quadro |
+|---|---|---|
+| Castlevania III - Dracula's Curse | 7,49 | 11,12 |
+| Dragon Ninja | 7,30 | 8,20 |
+| Mike Tyson's Punch-Out!! | 6,01 | 8,15 |
+| Fire Emblem - Ankoku Ryuu to Hikari no T | 5,86 | 9,13 |
+| Splatter House - Wanpaku Graffiti | 5,51 | 8,01 |
+| Rolling Thunder | 4,83 | 8,58 |
+| Star Wars | 4,79 | 8,64 |
+| Shinobi | 4,75 | 7,57 |
+| Project Blue | 4,27 | 7,87 |
+
+Os piores quadros de agora são os de Toki (15,34), Shadow of the Ninja (13,22), Mach Rider (12,87), Dragon Ball Z - Kyoushuu! Saiya Jin (12,76) e Super Mario Kart Rider (11,86).
+
+### De onde veio a diferença
+
+Em milhões de instruções do Cortex-M33 por quadro, medidas na bancada. Um milhão delas dá de 5,3 a 5,9 ms na placa a
+252 MHz.
+
+| O que mudou | Exemplos, antes e depois |
+|---|---|
+| A linha que o jogo não mexe no meio sai de uma vez, e o desenho dela vai para uma fila (ADR-020) | Castlevania: 2,34 para 1,77, e 0,39 disso quem faz é o outro núcleo |
+| A interrupção do MMC3 e do MMC5 é prevista, em vez de contada linha a linha | Mappy-Land: 3,73 para 2,30. The Immortal: 3,69 para 2,23 |
+| Laço que espera uma flag de $2002 é contado de uma vez | Final Fantasy II: 2,70 para 0,82. Mario Runner: 2,76 para 0,85 |
+| Troca de banco de programa não para a PPU | The Immortal, no quadro mais pesado: 3,57 para 1,65 |
+| CLI e SEI só refazem a conta com uma interrupção esperando | Captain Planet: 2,11 para 0,89 |
+| Escritas seguidas em $2007, com a tela desligada, não põem a PPU em dia | Final Fantasy II montando a tela: 2,80 para 1,39 |
+| Os outros registradores da PPU também não, fora do desenho (ADR-021) | Hudson Hawk: 3,81 para 1,39. Nightshade: 3,00 para 1,21 |
+| Sprite escrito byte a byte atualiza só as linhas dele | Final Mission e S.C.A.T.: 3,35 para 1,61 |
+| Laço que espera um som acabar, em $4015, é contado de uma vez | Star Voyager: 2,87 para 0,81 |
 
 ## Como se mede e como se prova
 
-- **Bancada:** `m33-bench rom.nes <quadro> 3 --lines` reparte as instruções pela função embutida e pela linha do
-  fonte. É onde se acha o que cortar.
-- **Placa:** o log da serial dá, a cada 300 quadros, os quadros por segundo, o tempo de emulação por quadro e as
-  faltas no cache da flash.
-- **Nada muda de comportamento.** Toda otimização passa por: teste diferencial da PPU rápida contra a de
-  referência (inclui leituras de $2002 com pontos adiados), nestest (8991), identidade (10/10), blargg (51/56),
-  replay (65/65) e comparação de áudio e tela com a versão anterior do núcleo em 13 jogos por 1.500 quadros.
-- **Prova inversa.** A cada rodada, dois erros são postos de propósito para confirmar que os testes os pegam.
-  Em 01/12: com o evento da PPU conferido um ciclo depois, 0 de 65 casos passam; com a leitura de status sem a
-  proteção do sprite 0, o teste diferencial falha e o áudio do 8 Eyes e do Castlevania sai diferente.
-- **A trazer para o repositório** (hoje são scripts soltos da bancada): a varredura da coleção, a comparação de
-  áudio e tela entre duas versões do núcleo e o passeio pelos jogos na placa pela serial. Viram `cargo xtask`.
+- **Placa:** `cargo xtask board` pede pela serial que ela jogue os jogos do cartão e compara cada um com o computador.
+  `--games 3,17-20` escolhe os jogos, `--clock 1` mede no overclock e `--minutes 2` joga cada um por mais 2 minutos. O
+  resultado diz qual foi o pior quadro de cada um.
+- **Bancada:** `m33-bench rom.nes <quadro> 3 --lines` reparte as instruções pela função embutida e pela linha do fonte.
+  Aberta no pior quadro que a placa apontou, é onde se acha o que cortar.
+- **Sinal de vídeo:** `cargo xtask signal` lê os pinos do HDMI na própria placa, decodifica a imagem e confere as 525
+  linhas e os sincronismos, sem monitor.
+- **Nada muda de comportamento.** Toda otimização passa por `cargo test` (programas sorteados no console rápido e no de
+  referência, que não tem atalho nenhum), `cargo xtask nestest` (8991 instruções), `cargo xtask identity` (os 215 jogos
+  e 2 ROMs de teste, com imagem, RAM, som e ciclos iguais aos da referência; em 14/12 foram 9.000 quadros de cada um),
+  `cargo xtask blargg` (130 de 130) e `cargo xtask mesen` (a coleção contra o Mesen, linha a linha, ADR-018).
+- **Prova inversa.** Cada atalho novo é estragado de propósito, para ver se algum teste pega. Nos de 14/12 foram 29
+  defeitos. Os que passaram na primeira rodada mostraram o que faltava testar: MMC5, as travas do MMC2, uma escrita em
+  $2005 pela metade e dois pontos raros. Hoje só passam os 4 que mudam a velocidade e não o resultado.
 
 ## Frente 1: custo do núcleo
 
@@ -54,147 +134,136 @@ Feito em 30/11 e 01/12 (commits `eddcea1`, `1cbdf01` e `e86a641`):
 - APU: os divisores dos canais andam de uma vez até cada instante de amostra.
 - Firmware: os dois controles lidos juntos e tolerância ao quadro que chega até 0,9 ms atrasado.
 
-Feito em 03/12 (commits `cacdb50` e `6ca11f9`), itens 1 e 2 da tabela:
+Feito em 03/12 (commits `cacdb50` e `6ca11f9`):
 
 - Cópia de sprites (DMA) em lote quando nada pode acontecer no meio, e em lotes parciais até o próximo evento.
-- Laços de espera: um desvio para trás que volta ao mesmo ponto com os mesmos registradores, sem escrita e sem
-  ciclo completo no meio, tem as voltas até o próximo evento contadas de uma vez. A referência nunca pula nada, e
-  `tests/idle.rs` roda dez tipos de espera contra ela.
+- Laços de espera na RAM contados de uma vez.
 
-A fazer, na ordem do retorno estimado:
+Feito em 13 e 14/12: a tabela acima. A linha de pré-render também passou para o caminho rápido.
 
-| # | O quê | Onde pesa | Estimativa |
-|---|---|---|---|
-| 1 | Cópia de sprites (DMA) em lote: são 513 ciclos por quadro pelo caminho completo | todo jogo | feito: 90 a 100 mil instruções a menos por quadro (Probotector II, Kirby, 8 Eyes, 1943) |
-| 2 | Laços de espera: detectar o jogo parado esperando o vblank e saltar para o próximo evento | jogos que esperam em laço (o 8 Eyes passa a tela de título inteira assim) | feito: -9% no total de 35 jogos, até -37%; Final Fantasy II e Pipe Dream ficaram 1% a 2% mais caros (a conferência em todo desvio para trás custa e eles não ganham) |
-| 3 | Linha de pré-render e fim de linha pelo caminho rápido (hoje ponto a ponto) | todo jogo | 40 a 70 mil |
-| 4 | Laço do fundo: atributo uma vez por par de tiles, contas em 32 bits | todo jogo (é 20% do quadro) | 30 a 60 mil |
-| 5 | Processador: uma conferência só no começo de cada instrução, em vez de três | todo jogo | 50 a 100 mil |
-| 6 | Som: serra do VRC6 em lote e mistura das amostras | jogos com VRC6 | 10 a 30 mil |
+Nenhum jogo da coleção pede mais. Se um pedir, sobraram estas ideias, todas pequenas:
 
-Meta da frente: 2,0 M no jogo mediano e 2,4 M no mais pesado.
+| O quê | Quanto custa hoje |
+|---|---|
+| Ler os controles de Super Nintendo sem esperar parado | 0,2 ms por quadro (medido) |
+| Copiar a tela por DMA | 0,25 ms por quadro (medido) |
+| Toki: A12 muda a cada escrita em $2006 quando o jogo monta a tela, e o MMC3 conta essas subidas, então a PPU é posta em dia | o pior quadro dele, e o pior da coleção |
+| Flag de "sprites demais" calculada só para quem a lê | 1,5% do quadro no Shadow of the Ninja (bancada) |
 
 ## Frente 2: jogos pesados e com chip
 
-**MMC3.** São 77 dos 215 jogos da coleção. A interrupção dele depende de prever quando a linha A12 sobe, e essa
-previsão era refeita a cada byte da cópia de sprites e varria os 64 sprites por linha. As duas coisas saíram em
-01/12 (Kirby: de 2,64 M para 2,25 M). Falta um caminho direto para sprites de 16 linhas e medir os 77 jogos.
+**Chips.** Os 24 jogos que não abriam em 03/12 abrem. Entraram MMC2, MMC4, MMC5, AxROM, Color Dreams, Bandai FCG, Namco
+163, VRC2 e VRC4, Taito TC0190, BNROM e NINA-001, RAMBO-1, JY830623C, GTROM e TxSROM, e o MMC1 de 512 KB. Cada um faz o
+que os jogos da coleção usam. O que ficou de fora está no código com um comentário `shortcut:`:
 
-**Som de expansão.** Sunsoft 5B e pulsos do VRC6 já andam em lote. O Namco 163 (4 jogos, ainda sem suporte) tem 8
-canais e é o mais caro: entra já em lote.
+- MMC5: só o que o Castlevania III usa.
+- Namco 163: sem os 8 canais de som dele, e sem a proteção da RAM.
+- Bandai FCG: sem a EEPROM, então o Dragon Ball Z não salva.
+- RAMBO-1 sem a interrupção, que o Shinobi nunca liga, e GTROM sem gravar na própria flash.
 
-**Chips que faltam.** Dos 215 jogos da coleção, 191 (88%) usam chips já suportados. Os 24 restantes:
+**Cabeçalhos velhos.** Frankenstein, Solstice e Willow têm o nome do programa que gerou o arquivo escrito por cima do
+cabeçalho, e o número do chip saía errado. Agora ele sai só da metade que sobra inteira, como no Mesen.
 
-| Dificuldade | Chips (jogos na coleção) |
-|---|---|
-| Fácil (troca de bancos simples) | AxROM (3, entre eles Battletoads), Color Dreams (1), BNROM (1), Camerica (1) |
-| Média (bancos e interrupção própria) | VRC2 e VRC4 (3, entre eles Gradius II), MMC2 (1, Punch-Out), MMC4 (1), Irem H3001 (2), Taito TC0190 (1), TxSROM (1), RAMBO-1 (1), Bandai FCG (1) |
-| Difícil | Namco 163 (4), MMC5 (1, Castlevania III americano) |
-| A identificar | mappers 91 e 111 (1 cada) |
-
-**PSRAM.** O jogo é lido pelo cache de 16 KB. No 8 Eyes são 46 mil acessos e menos de 300 faltas por quadro
-(medido). Em jogo grande com gráficos espalhados pode pesar mais; se pesar, os padrões de imagem vão para a SRAM.
-
-**Varredura da coleção.** Os 191 jogos suportados rodando na bancada, sem apertar nada, até o quadro 1500, com o
-núcleo de 03/12 (`6ca11f9`). Os 10 mais pesados, com as três funções que mais gastam:
-
-| Jogo | Chip | Instruções por quadro | Onde vai |
-|---|---|---|---|
-| Mappy-Land | MMC3 | 3,69 M | `Ppu::run` 29%, `Board::ppu_sync` 26%, `Nes::run_frame` 20% |
-| Final Fantasy II | MMC1 | 3,22 M | `Ppu::run` 24%, `Nes::run_frame` 23%, `Board::io_read` 21% |
-| Pipe Dream | NROM | 3,13 M | `Nes::run_frame` 24%, `Ppu::run` 24%, `Board::io_read` 22% |
-| Shadow of the Ninja | MMC3 | 3,03 M | `Ppu::run` 28%, `Nes::run_frame` 21%, `Board::io_read` 17% |
-| The Immortal | MMC3 | 2,93 M | `Ppu::run` 51%, `Nes::run_frame` 16%, `Ppu::step` 6% |
-| Ninja Gaiden | MMC1 | 2,84 M | `Ppu::run` 28%, `Nes::run_frame` 22%, `Board::io_read` 18% |
-| Super Mario Bros. 2 (e o Super Mario USA) | MMC3 | 2,57 M | `Ppu::run` 39%, `Board::ppu_sync` 37%, `Ppu::step` 9% |
-| Zelda II | MMC1 | 2,52 M | `Ppu::run` 33%, `Nes::run_frame` 19%, `Board::io_read` 13% |
-| Mach Rider | NROM | 2,44 M | `Ppu::run` 42%, `Nes::run_frame` 29%, `Ppu::step` 7% |
-| Teenage Mutant Ninja Turtles II | MMC3 | 2,43 M | `Ppu::run` 44%, `Nes::run_frame` 27%, `Board::ppu_sync` 5% |
-
-Mediana de 1,77 M; 90% dos jogos abaixo de 2,21 M. Acima da meta de 2,4 M ficam esses 10 jogos, e acima dos 2,9 M
-que cabem no quadro, os 5 primeiros: são os candidatos a ficar abaixo de 60 quadros por segundo na placa (a conferir
-nela, jogando). Dois padrões se repetem: `Board::io_read` alto (leitura de registradores em laço que o item 2 não
-pega) e `Board::ppu_sync` alto (a PPU posta em dia a cada escrita, no Mappy-Land e no Super Mario Bros. 2).
+**PSRAM.** O jogo é lido da PSRAM pelo cache de 16 KB, e os padrões de imagem também. São de 1 a 389
+faltas de cache por quadro, e nenhum jogo da coleção precisou sair dela.
 
 ## Frente 3: latência
 
-Hoje, pela conta do laço (ainda não medido com instrumento): o controle é lido logo depois do apagamento
-vertical, o quadro é emulado (10 a 14 ms), espera o próximo apagamento, é copiado e só então começa a sair. Do
-botão até o topo da imagem são cerca de 18 ms, e até o fim dela 35 ms. Num NES de verdade são de 0 a 17 ms. Ou
-seja, há um quadro inteiro a mais, fora o atraso próprio da TV.
+Pela conta do laço, ainda não medida com instrumento: o controle é lido logo depois do apagamento vertical, o quadro é
+emulado, espera o próximo apagamento, é copiado e só então começa a sair. Do botão até o topo da imagem são cerca de 18
+ms, e até o fim dela 35 ms. Num NES de verdade são de 0 a 17 ms. Ou seja, há um quadro inteiro a mais, fora o atraso
+próprio da TV.
+
+A emulação ficou mais rápida, mas isso ainda não virou latência menor: o tempo que sobra é gasto esperando o apagamento.
+É nele que os itens abaixo mexem.
 
 | # | O quê | Ganho estimado | Risco |
 |---|---|---|---|
-| 1 | Ler o controle o mais tarde possível: começar a emular só quando faltar o tempo de emulação mais uma folga | 3 a 6 ms | baixo |
+| 1 | Ler o controle o mais tarde possível: começar a emular só quando faltar o tempo de emulação mais uma folga | 4 a 8 ms | médio: um quadro que pesa de repente muito mais que os anteriores passaria do prazo, e hoje não passa |
 | 2 | Controle USB consultado a cada 1 ms (hoje a cada 4), com o host USB no núcleo 1 | 1,5 ms em média | médio |
 | 3 | Tela acompanhando a emulação linha a linha: o núcleo 1 manda a linha que o console acabou de desenhar, sem esperar o quadro | 16,7 ms (o atraso passa a ser o de um console de verdade) | alto: imagem rasgada se a emulação atrasar numa linha |
-| 4 | Som, quando existir: buffer de 1 a 2 quadros | evita atraso novo | baixo |
+| 4 | Rodar um quadro adiantado: emular dois por quadro de tela e mostrar o segundo | 16,7 ms | médio: em 336 MHz, já em 13/12, o dobro do pior quadro cabia no prazo em 192 dos 215 jogos, sem contar guardar e voltar o estado do console |
+| 5 | Som, quando existir: buffer de 1 a 2 quadros | evita atraso novo | baixo |
 
 Antes de mexer, medir: o PC manda um botão pela serial e o firmware registra em que linha da tela a imagem muda.
 Com isso cada item acima tem número de antes e depois.
 
 ## Frente 4: relógios
 
-**Sistema.** O sinal de vídeo sai um bit por ciclo do processador, então o relógio do sistema é sempre 10 vezes o
-relógio de pixel. Subir o relógio é trocar de modo de vídeo:
+**Sistema.** O chip é vendido para 150 MHz a 1,10 V. A placa liga em 252 MHz, e o menu oferece um overclock de 336 MHz a
+1,30 V (Ajustes > Overclock, ADR-022).
 
-| Modo | Pixel | Sistema | Ganho sobre hoje | Observação |
-|---|---|---|---|---|
-| 640x480 a 60 Hz | 25,2 MHz | 252 MHz | base | o de hoje |
-| 720x480 a 60 Hz | 27,0 MHz | 270 MHz | 7% | o 480p das TVs |
-| 800x480 a 60 Hz | 30,9 MHz | 309 MHz | 23% | |
-| 848x480 a 60 Hz | 33,75 MHz | 337,5 MHz | 34% | 16:9, imagem 4:3 no centro |
-| 1120x480 a 60 Hz | 36,0 MHz | 360 MHz | 43% | 21:9 para monitor ultrawide; modo fora do padrão, a testar no monitor |
-| 800x600 a 60 Hz | 40,0 MHz | 400 MHz | 59% | |
+O plano antigo era trocar de modo de vídeo para subir o relógio, porque o vídeo solta um bit por ciclo. Não foi preciso:
+a imagem continua 640x480 a 60 Hz, e o relógio a mais vira apagamento no fim de cada linha (ADR-023).
 
-Todos ficam acima dos 150 MHz oficiais do chip, e os de cima pedem mais tensão no núcleo (o regulador interno
-sai de fábrica em 1,10 V). O limite varia de placa para placa, então ele é medido, não suposto:
+O limite foi medido nesta placa, um degrau por vez. Cada degrau jogou 4 jogos por 1.800 quadros, com a imagem conferida.
+Os tempos são em ms, média e pior quadro, com o núcleo de 13/12:
 
-1. Para cada degrau: a PSRAM inteira testada, depois um jogo rodando 10 minutos com a soma de verificação de cada
-   quadro comparada com a do PC, lendo a temperatura do chip.
-2. Fica valendo o maior degrau que passa, usado um degrau abaixo. O 252 MHz continua como modo seguro.
+| Relógio | Tensão | Resultado | Punch-Out!! | Super Mario Kart Rider | Castlevania III | Castlevania |
+|---|---|---|---|---|---|---|
+| 252 MHz | 1,10 V | passa | 6,00 e 17,04 | 9,52 e 11,62 | 7,51 e 10,84 | 8,47 e 9,28 |
+| 302,4 MHz | 1,15 V | falha: travou, errou uma imagem e caiu no menu | | | | |
+| 302,4 MHz | 1,20 V | passa | 5,03 e 14,27 | 7,97 e 9,70 | 6,29 e 9,10 | 7,09 e 7,76 |
+| 336 MHz | 1,20 V | falha | | | | |
+| 336 MHz | 1,25 V | passa | 4,56 e 12,89 | 7,22 e 8,85 | 5,69 e 8,20 | 6,41 e 7,01 |
+| **336 MHz** | **1,30 V** | **passa** (o do menu) | 4,56 e 12,89 | 7,22 e 8,83 | 5,69 e 8,24 | 6,41 e 7,00 |
+| 351 MHz | 1,30 V | passa | 4,37 e 12,35 | 6,92 e 8,43 | 5,45 e 7,90 | 6,15 e 6,72 |
+| 360 MHz | 1,30 V | passa | 4,27 e 12,05 | 6,76 e 8,22 | 5,32 e 7,68 | 6,00 e 6,56 |
+| 366 MHz | 1,30 V | passa | 4,21 e 11,88 | 6,65 e 8,08 | 5,24 e 7,58 | 5,91 e 6,45 |
+| 372 MHz | 1,30 V | falha: cai no menu | | | | |
+| 378 MHz | 1,30 V | falha: lê dados errados ao abrir o cartão | | | | |
 
-Esses modos são os mesmos que resolvem a imagem esticada em TV 16:9 e em monitor ultrawide.
+Nos degraus que passam, nenhuma linha de vídeo atrasou e o chip esquentou no máximo 6 graus a mais do que tinha ao ligar.
+O degrau do menu fica com folga dos dois lados: 50 mV acima da menor tensão em que ele passa, e 30 MHz abaixo do maior
+relógio que passa nessa tensão. Acima de 1,30 V o regulador só vai sem a trava de segurança dele, e ela não é tirada.
 
-**Flash.** Está como a ROM de boot a deixa: leitura em 4 fios com um comando a cada acesso, a 84 MHz. Passa para
-leitura contínua, sem o comando, com o relógio do sistema dividido por 2. Durante o jogo quase não há leitura da
-flash; o ganho é no menu e no cartão. O limite do chip (identificação `20 40 18`) vem da folha de dados.
+**Esta tabela vale para uma placa.** O limite muda de chip para chip e com a temperatura. Para medir outra:
 
-**PSRAM.** Hoje 84 MHz. O limite do chip a 3,3 V é 109 MHz pela folha de dados (a conferir). Com o sistema entre
-309 e 327 MHz o divisor 3 dá de 103 a 109 MHz. O atraso de leitura já é medido a cada boot.
+```sh
+cargo xtask board --clock 1                      # todos os jogos no overclock
+cargo xtask board --clock 1 --millivolts 1250    # a mesma coisa com a tensão mais baixa, para ver a folga
+```
 
-**Cartão SD.** SPI a 21 MHz. Há o modo de alta velocidade (50 MHz) e, se os pinos da placa permitirem, o de 4
-fios. Só pesa na hora de abrir o jogo.
+Se a placa travar no meio, ela reinicia sozinha em 252 MHz, e a falha fica anotada no log.
 
-**Controles SNES.** A leitura leva 0,2 ms por quadro. Dá para encurtar os pulsos ou ler durante a espera pelo
-apagamento, que hoje é tempo parado.
+**Flash e PSRAM.** Ficam as duas em 84 MHz nos dois relógios (o sistema dividido por 3 e por 4). O ponto em que a leitura
+é amostrada é medido de novo a cada boot, porque muda com o relógio e com a tensão. Durante o jogo quase não há leitura
+da flash. A PSRAM vai até 109 MHz pela folha de dados, e só vale mexer se um jogo mostrar falta de cache demais.
+
+**Cartão SD.** SPI a 24 MHz em qualquer relógio, porque ele sai do PLL da USB. Há o modo de alta velocidade (50 MHz) e,
+se os pinos da placa permitirem, o de 4 fios. Só pesa na hora de abrir o jogo: 0,3 s no jogo mediano e 1 s nos
+maiores. Em 881 aberturas nas varreduras, 4 demoraram de 2 a 4 s, aos pares, em jogos seguidos e
+diferentes de uma varredura para outra. A causa não foi procurada, e nenhuma falhou. O jogo é lido em pedaços de 64 KB,
+para uma leitura lenta assim não chegar aos 8 s em que o watchdog reinicia a placa.
+
+**O que falta conferir em 336 MHz:** se o monitor aceita a linha mais longa, o controle USB (o divisor do relógio dele é
+exato, mas nenhum controle foi ligado assim ainda) e a coleção inteira pelos 2 minutos e meio.
 
 ## Frente 5: o segundo núcleo
 
-O núcleo 1 só cuida do vídeo. Pela conta do código ele fica ocioso cerca de 70% do tempo (medir antes).
+O núcleo 1 cuida do vídeo e, desde 13/12, desenha também as linhas do NES (ADR-020). Uma linha leva menos de 10 us, e
+ele tem 31,7 us entre uma linha de vídeo e a seguinte.
 
-| O quê | Alívio no núcleo 0 (estimado) | Dificuldade |
+| O quê | Alívio no núcleo 0 | Estado |
 |---|---|---|
-| Host USB no núcleo 1 | o tempo das consultas ao controle | média |
-| Som inteiro no núcleo 1 | 5% a 8% | média |
-| Desenho dos pixels no núcleo 1, com o núcleo 0 só no processador e no estado da PPU | 25% a 30% | alta: sprite 0 e "sprites demais" têm que ser calculados sem desenhar |
+| Desenho dos pixels no núcleo 1, com o núcleo 0 só no processador e no estado da PPU | 22% no Castlevania (bancada) | feito |
+| Host USB no núcleo 1 | o tempo das consultas ao controle (a medir) | a fazer, junto com a latência |
+| Som inteiro no núcleo 1 | 5% a 8% (estimado) | a fazer, junto com a saída de som |
 
 ## Ordem proposta
 
-1. **Núcleo, do item 3 em diante** da frente 1 (1 e 2 feitos em 03/12), com a varredura da coleção como régua e os
-   5 jogos acima de 2,9 M primeiro.
-2. **Relógios junto com os modos de vídeo:** teste de estresse, degraus de 270 e 309 MHz, modos 16:9 e ultrawide.
-3. **Latência, itens 1 e 2:** leitura tardia do controle e USB a 1 ms. Antes, a medição pela serial.
-4. **Chips fáceis**, depois os médios.
-5. **Tela linha a linha** e o que couber no núcleo 1.
+1. **Conferir o overclock com gente:** monitor e controle USB em 336 MHz. Se os dois passarem, dá para ligar nele direto.
+2. **Latência, itens 1 e 2:** leitura tardia do controle e USB a 1 ms. Antes, a medição pela serial.
+3. **Som na placa,** com o custo medido do mesmo jeito: os 215 jogos têm que continuar dentro do prazo.
+4. **Tela linha a linha ou quadro adiantado,** o que a medição mostrar que vale mais.
 
-Cada etapa só fecha com as provas iguais, o número de antes e depois na bancada e a medida na placa.
+Cada etapa só fecha com as provas iguais e a varredura dos 215 jogos na placa.
 
 ## Riscos
 
-- **Relógio acima do oficial.** A estabilidade muda de chip para chip e com a temperatura. Por isso o teste por
-  degrau, a folga de um degrau e o modo seguro. Se a placa travar, ela já reinicia em modo de gravação.
-- **Tela linha a linha.** Se a emulação atrasar numa linha, a imagem rasga. Só entra depois de a frente 1 dar
-  folga em toda linha, e com volta automática para o modo de quadro inteiro.
-- **Otimização que muda o comportamento.** É o risco que as provas e a prova inversa cobrem. Os 65 casos de
-  replay não exercitam jogos que esperam o sprite 0; a comparação em 13 jogos cobre (8 Eyes e Castlevania).
+- **Relógio acima do oficial.** A estabilidade muda de chip para chip e com a temperatura, e a escada foi medida numa
+  placa só. Por isso ela liga em 252 MHz, o degrau do menu tem folga e o watchdog traz a placa de volta.
+- **Tela linha a linha.** Se a emulação atrasar numa linha, a imagem rasga. Só entra com volta automática para o modo de
+  quadro inteiro.
+- **Otimização que muda o comportamento.** É o risco que as provas e a prova inversa cobrem.
+- **Cena mais pesada que as do roteiro.** A folga da tabela do começo é a primeira resposta, e o overclock a segunda.

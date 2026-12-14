@@ -1,9 +1,17 @@
 # Cartão SD, backend e frontend
 
-Escopo traçado em 22/11/2026, para guiar o trabalho daqui em diante. Em 30/11/2026 entrou a primeira parte
-(ADR-012): o firmware (`rust/board`) lê o cartão e mostra numa lista simples os jogos de NES da pasta `nes/` e da
-raiz; sem cartão, vale o pacote gravado na flash (ADR-009). O resto continua por fazer. Onde há uma decisão, ela vem
-com o porquê; dá para mudar depois sem refazer o resto.
+Escopo traçado em 22/11/2026, para guiar o trabalho daqui em diante. Onde há uma decisão, ela vem com o porquê; dá para
+mudar depois sem refazer o resto.
+
+O que já está na placa em 14/12/2026:
+
+- o cartão: os jogos de NES da pasta `nes/` e da raiz (ADR-012), abertos na PSRAM (ADR-014). Sem cartão, vale o pacote
+  gravado na flash (ADR-009);
+- o frontend: sistemas, lista em ordem alfabética, favoritos, recentes, ajustes e o menu dentro do jogo (ADR-016);
+- os ajustes de cores, fundo, idioma, monitor e overclock (ADR-022).
+
+Falta gravar qualquer coisa no cartão: ajustes, favoritos, recentes e saves se perdem ao desligar. Faltam também as
+subpastas e o índice em cache.
 
 ## 1. Árvore do cartão SD
 
@@ -65,9 +73,9 @@ O que o firmware faz por baixo do frontend. Cada parte é um módulo com uma res
 
 ### 2.1 Armazenamento
 
-- **Cartão SD** por SPI1 (SCK 30, MOSI 31, MISO 40, CS 43), começando a 400 kHz e subindo para 21 MHz depois de
-  iniciar (o divisor do relógio de 252 MHz não chega aos 25 MHz exatos). Nomes longos lidos pela tabela de LFN
-  (`iterate_dir_lfn`).
+- **Cartão SD** por SPI1 (SCK 30, MOSI 31, MISO 40, CS 43), começando a 400 kHz e subindo para 24 MHz depois de
+  iniciar. O SPI vem do PLL da USB (48 MHz), então não muda quando o relógio do sistema muda. Nomes longos lidos pela
+  tabela de LFN (`iterate_dir_lfn`).
 - **PSRAM de 8 MB** (CS no GPIO 47) é onde a ROM aberta mora (feito em 30/11/2026, ADR-014). Sem PSRAM, só abrem
   os jogos do pacote gravado na flash.
 - **Escrita no cartão só fora do quadro de emulação** (no menu, ao sair do jogo, ou num intervalo programado), para
@@ -88,7 +96,7 @@ trait Sistema {
 }
 ```
 
-`ErroAbrir` traz motivos legíveis ("mapper 5 ainda não suportado", "precisa de dsp1.rom em snes/bios"), que o
+`ErroAbrir` traz motivos legíveis ("mapper 12 ainda não suportado", "precisa de dsp1.rom em snes/bios"), que o
 frontend mostra como estão.
 
 ### 2.3 Catálogo
@@ -112,7 +120,10 @@ frontend mostra como estão.
 
 ### 2.5 Ajustes
 
-`pocketmister/config.ini`, texto simples, uma chave por linha, para dar para editar no PC:
+Hoje os ajustes ficam só na memória. Trocar o overclock reinicia a placa, e os outros ajustes passam pelo reinício, mas
+tudo se perde ao desligar.
+
+O plano é gravar em `pocketmister/config.ini`, texto simples, uma chave por linha, para dar para editar no PC:
 
 ```ini
 [interface]
@@ -121,9 +132,10 @@ colors = mister                ; mister, light, famicom, super, gameboy, amber, 
 background = landscape.fnd     ; um arquivo de pocketmister/backgrounds/
 
 [video]
-mode = 640x480                 ; 640x480, 800x480, 848x480, 800x600
-shader = ossc                  ; none, ossc, pvm
-scale = integer
+mode = 640x480                 ; só este está ligado na placa (ADR-023)
+monitor = 21:9                 ; 4:3, 16:9, 21:9: estreita a imagem para o monitor que estica o sinal
+pixel_perfect = no             ; cada ponto do jogo em 2x2; só com o monitor em 4:3
+shader = scanlines             ; none, scanlines (ossc e pvm ainda não existem)
 
 [audio]
 volume = 80
@@ -133,8 +145,11 @@ turbo = no
 menu_combo = select+start
 
 [system]
-clock_mhz = 252
+clock_mhz = 252                ; 252 ou 336 (overclock)
 ```
+
+O relógio precisa de um cuidado: se ele for lido do cartão antes de ligar o vídeo e a placa não aguentar, ela trava a
+cada boot. Por isso o firmware só pode ligar direto em 336 se a última vez nele terminou bem.
 
 ## 3. Frontend
 
@@ -143,8 +158,9 @@ jovemlcxx/es-theme-misterfpga-fcamod: cabeçalho rosa `FFDFDF` com o título em 
 com o nome da tela na vertical, painel vinho com a lista (seleção em barra rosa, centrada na 6ª de 11 linhas),
 legenda com os botões do controle desenhados, tudo sobre um papel de parede escurecido a 60%. Só o layout e as
 cores vêm dos temas (que são CC BY-NC-SA); fontes e imagens são nossas. O aplicativo é 4:3 (320x240, 2x) e
-nunca estica: em qualquer modo de vídeo fica no centro, com o resto preto (`interface::video`). Jogo que apaga a
-coluna esquerda perde 8 pixels de cada lado, como o overscan da TV de tubo escondia.
+nunca estica: em qualquer modo de vídeo fica no centro, com o resto preto (`interface::video`). O jogo enche esse 4:3;
+com pixel perfeito, cada ponto vira um quadrado de 2x2 e a imagem fica com 512x480 (ADR-024). Enquanto o jogo esconde a
+coluna da esquerda, 8 pontos de cada lado saem pretos, como o overscan da TV de tubo escondia.
 Simulação de todas as telas, nos dois idiomas e em cada modo: `cargo xtask simulate` (PNGs em `demo/simulation/`).
 
 
@@ -209,11 +225,11 @@ rust/
 
 1. Primeiro teste do firmware atual na placa (vídeo, controles, pacote). Feito em 30/11/2026, com um controle USB;
    os conectores de SNES ainda não estão na placa.
-2. Cartão SD: leitura, árvore criada no boot, catálogo, lista na tela no lugar do pacote. Em 30/11/2026: leitura e
-   lista simples; faltam a árvore e o catálogo.
-3. PSRAM: abrir jogos grandes do cartão.
-4. Saves de bateria no cartão.
-5. Crate `interface` e simulador; telas no estilo MiSTer (item 12) e menu do jogo (item 13).
+2. Cartão SD: leitura, árvore criada no boot, catálogo, lista na tela no lugar do pacote. Feito: leitura e lista em
+   ordem; faltam a árvore e o índice.
+3. PSRAM: abrir jogos grandes do cartão. Feito em 30/11/2026.
+4. Ajustes, favoritos, recentes e saves de bateria gravados no cartão.
+5. Crate `interface` e simulador; telas no estilo MiSTer (item 12) e menu do jogo (item 13). Feito em 03/12/2026.
 6. Som na placa.
 7. Shaders OSSC e PVM (item 14).
 8. Estados (save states).
