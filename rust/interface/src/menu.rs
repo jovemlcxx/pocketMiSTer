@@ -40,8 +40,11 @@ const RECENT: usize = 10;
 const PAGE: usize = 11;
 /// os sistemas, depois Favoritos, Recentes e Ajustes
 const HOME_ITEMS: usize = System::ALL.len() + 3;
-/// cores, fundo, idioma e monitor
-const SETTINGS_ITEMS: usize = 4;
+/// cores, fundo, idioma, monitor e overclock
+const SETTINGS_ITEMS: usize = 5;
+
+/// o relógio do overclock, como aparece nos ajustes (`MODES` no `clock.rs` da placa)
+pub const OVERCLOCK: &str = "336 MHz";
 
 /// Segurar um direcional repete: depois de 20 quadros, um passo a cada 6.
 #[derive(Clone, Copy)]
@@ -106,6 +109,8 @@ pub struct Menu {
     pub style: Style,
     /// formato do monitor: quem mostra a tela aperta a imagem para ela ficar 4:3 nele
     pub monitor: Monitor,
+    /// o relógio mais alto da placa. Trocar pede um reinício, que é de quem roda o menu.
+    pub overclock: bool,
     screen: Screen,
     /// para onde o B volta dos ajustes
     back: Screen,
@@ -126,6 +131,7 @@ impl Default for Menu {
             scheme: 0,
             style: Style::Landscape,
             monitor: Monitor::Standard,
+            overclock: false,
             screen: Screen::Home,
             back: Screen::Home,
             home: 0,
@@ -290,14 +296,41 @@ impl Menu {
                     Language::En => Language::PtBr,
                 }
             }
-            _ => {
+            3 => {
                 let k = Monitor::ALL
                     .iter()
                     .position(|&m| m == self.monitor)
                     .unwrap_or(0);
                 self.monitor = Monitor::ALL[next(k, Monitor::ALL.len())];
             }
+            _ => self.overclock = !self.overclock,
         }
+    }
+
+    /// Os ajustes num número, para eles passarem por um reinício da placa. O overclock fica de
+    /// fora: quem sabe em que relógio ela voltou é ela.
+    pub fn pack(&self) -> u32 {
+        let style = Style::ALL.iter().position(|&s| s == self.style);
+        let monitor = Monitor::ALL.iter().position(|&m| m == self.monitor);
+        u32::from_le_bytes([
+            self.scheme as u8,
+            style.unwrap_or(0) as u8,
+            monitor.unwrap_or(0) as u8,
+            u8::from(self.lang == Language::En),
+        ])
+    }
+
+    /// Põe de volta os ajustes de [`Menu::pack`].
+    pub fn unpack(&mut self, packed: u32) {
+        let [scheme, style, monitor, en] = packed.to_le_bytes().map(usize::from);
+        self.scheme = scheme % SCHEMES.len();
+        self.style = Style::ALL[style % Style::ALL.len()];
+        self.monitor = Monitor::ALL[monitor % Monitor::ALL.len()];
+        self.lang = if en == 1 {
+            Language::En
+        } else {
+            Language::PtBr
+        };
     }
 
     /// Desenha a tela de agora; `version` vai no canto da tela inicial.
@@ -351,6 +384,14 @@ impl Menu {
                     (tx.background, style_name),
                     (tx.lang, tx.lang_name),
                     (tx.monitor, self.monitor.name()),
+                    (
+                        tx.overclock,
+                        if self.overclock {
+                            OVERCLOCK
+                        } else {
+                            tx.overclock_off
+                        },
+                    ),
                 ];
                 screens::settings(t, &self.style, &items, self.setting, tx);
             }
@@ -558,13 +599,35 @@ mod tests {
     fn monitor_setting_cycles() {
         let games = NAMES.map(game);
         let mut m = Menu::default();
-        // nos ajustes, para cima dá a volta até o último item, o monitor
-        tap(&mut m, &games, &[SELECT, UP, RIGHT]);
+        // nos ajustes, para cima dá a volta até o último item, o overclock; o monitor vem antes
+        tap(&mut m, &games, &[SELECT, UP, UP, RIGHT]);
         assert_eq!(m.monitor, Monitor::Wide);
         tap(&mut m, &games, &[RIGHT, RIGHT]);
         assert_eq!(m.monitor, Monitor::Standard);
         tap(&mut m, &games, &[LEFT]);
         assert_eq!(m.monitor, Monitor::Ultrawide);
+    }
+
+    /// o overclock liga e desliga, e os outros ajustes passam por um reinício
+    #[test]
+    fn overclock_and_settings_survive_a_restart() {
+        let games = NAMES.map(game);
+        let mut m = Menu::default();
+        tap(&mut m, &games, &[SELECT, UP, A]);
+        assert!(m.overclock);
+        tap(&mut m, &games, &[LEFT]);
+        assert!(!m.overclock);
+        // cores, fundo, idioma e monitor: cada um num valor que não é o primeiro
+        tap(&mut m, &games, &[UP, LEFT, UP, LEFT, UP, LEFT, UP, LEFT]);
+        let mut after = Menu::default();
+        after.unpack(m.pack());
+        assert_eq!(after.scheme, SCHEMES.len() - 1);
+        assert_eq!(after.style, Style::Plain);
+        assert_eq!(after.lang, Language::En);
+        assert_eq!(after.monitor, Monitor::Ultrawide);
+        // um número qualquer não derruba o menu
+        after.unpack(u32::MAX);
+        after.draw(&mut Canvas::default(), &games, "");
     }
 
     #[test]
