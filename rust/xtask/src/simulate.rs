@@ -453,7 +453,6 @@ fn options(out_dir: &Path, sd: &Path, list: &[Item]) -> Result<(), String> {
         (tx.background, "landscape"),
         (tx.lang, tx.lang_name),
         (tx.monitor, "4:3"),
-        (tx.pixel_perfect, tx.off),
         (tx.scanlines, "0%"),
         (tx.overclock, menu::OVERCLOCK),
     ];

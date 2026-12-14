@@ -12,7 +12,7 @@
 //!   sinal fica balanceado sem contar disparidade, e cada cor vira uma consulta de tabela.
 //! - A tela é a do frontend (`interface::canvas`): 320x240 índices numa paleta de 256 cores, que
 //!   sai dobrada (640x480). No jogo, só as colunas do NES (256x240, no meio dela) vão para a linha:
-//!   espalhadas pelos 640 pontos (4:3) ou, com pixel perfeito, em 512, cada uma em dois.
+//!   espalhadas pelos 640 pontos (4:3).
 //! - Monitor que estica o 640x480 para a largura toda (16:9, 21:9): a imagem sai apertada no meio
 //!   da linha, com faixas pretas dos lados, e o monitor a devolve a 4:3 ([`set_picture`]).
 //! - Scanlines: em 100% as linhas ímpares da saída saem de uma linha preta pronta, sem trabalho a
@@ -36,7 +36,7 @@ use core::sync::atomic::{AtomicBool, AtomicI16, AtomicU32, Ordering};
 use interface::canvas::{Canvas, HEIGHT, WIDTH};
 use interface::hdmi::{self, Island, Packet};
 use interface::menu::Menu;
-use interface::video::{SCANLINES, column, game_width, h_active};
+use interface::video::{SCANLINES, column, h_active};
 use nes_core::ppu::{H, W};
 use rp235x_hal::pac;
 use rp235x_hal::pac::interrupt;
@@ -938,13 +938,13 @@ pub fn run(sys_hz: u32) -> ! {
     }
 }
 
-/// Os ajustes de imagem de `ui` (monitor, pixel perfeito e scanlines), a partir do próximo quadro.
+/// Os ajustes de imagem de `ui` (monitor e scanlines), a partir do próximo quadro.
 /// Pode ser chamado a qualquer hora.
 pub fn set_picture(ui: &Menu) {
     let h = 2 * active();
     IMAGE_W.store(ui.monitor.width(h) as u32, Ordering::Relaxed);
-    let game = game_width(ui.monitor, ui.pixel_perfect, h);
-    GAME_W.store(game as u32, Ordering::Relaxed);
+    // o jogo sai sempre na largura dos menus, que é o 4:3
+    GAME_W.store(ui.monitor.width(h) as u32, Ordering::Relaxed);
     let level = ui.scanlines as u32;
     if LEVEL_OF_LINES.swap(level, Ordering::Relaxed) != level {
         build_dim();

@@ -17,5 +17,4 @@
 | Espera contada | laço que só lê e espera; as voltas iguais são somadas de uma vez | `Cpu::idle`, `Cpu::polled` |
 | Roteiro | os botões apertados em cada quadro, iguais na placa, no PC e no Mesen; depois de 30 segundos são sorteados, sempre do mesmo jeito | `nes_core::trial` |
 | Degrau | um relógio do sistema com a tensão que ele pede | `clock::Mode` |
-| Pixel perfeito | cada ponto do NES em um quadrado de 2x2 pontos da saída, sem colunas desiguais | `video::game_width` |
 | Scanlines | uma linha preta a cada duas, como numa TV de tubo | `Menu::scanlines` |
