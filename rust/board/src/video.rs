@@ -2,8 +2,8 @@
 //! 36/37, 34/35, 32/33 e o clock em 38/39, como o pico-infonesPlus). Roda inteiro no núcleo 1.
 //!
 //! - O PIO solta um bit TMDS por ciclo: o relógio de pixel é um décimo do relógio do sistema. Com
-//!   252 MHz ele é o do 640x480 comum (25,2 MHz); acima disso a linha ganha pontos apagados, e
-//!   continua durando o mesmo tempo ([`line_words`]).
+//!   252 MHz ele é o do 640x480 comum (25,2 MHz); no overclock a linha dura o mesmo tempo
+//!   ([`line_words`]) e leva 960 pontos de imagem, com o apagamento curto ([`set_mode`]).
 //! - Cada pista tem uma máquina do PIO que salta para o próximo bit (`out pc, 1`, o truque do
 //!   PicoDVI): o endereço da instrução é o bit que sai, e o lado dela põe o par diferencial. Cada
 //!   palavra do FIFO leva dois símbolos TMDS de 10 bits, que são dois pontos da tela: com ela
@@ -33,16 +33,31 @@ use interface::canvas::{Canvas, HEIGHT, WIDTH};
 use interface::menu::Menu;
 use interface::shader::{self, SHADERS};
 use interface::theme::NES_PALETTE;
-use interface::video::{column, game_width};
+use interface::video::{column, game_width, h_active};
 use nes_core::ppu::{H, W};
 use rp235x_hal::pac;
 use rp235x_hal::pac::interrupt;
 
-/// pontos da imagem por linha
-const H_ACTIVE: usize = 640;
-/// as palavras deles (dois pontos em cada), e o máximo de uma linha inteira, com o apagamento
-const ACTIVE: usize = H_ACTIVE / 2;
+/// Pontos da imagem por linha (`interface::video::h_active`): 640, ou 960 quando a linha do
+/// relógio tem lugar para eles ([`set_mode`]).
+static H_ACTIVE: AtomicU32 = AtomicU32::new(h_active(false) as u32);
+/// o máximo de palavras (dois pontos em cada) da imagem, e o de uma linha inteira, com o apagamento
+const MAX_ACTIVE: usize = h_active(true) / 2;
 const MAX_WORDS: usize = line_words(clock::MODES[clock::OVERCLOCK].hz());
+/// o menor apagamento horizontal com a imagem larga, em palavras (o do CVT reduzido tem 40)
+const WIDE_BLANK: usize = 40;
+const _: () = assert!(MAX_ACTIVE + WIDE_BLANK <= MAX_WORDS);
+
+/// Escolhe a largura da imagem para o relógio `sys_hz`. Antes de o vídeo ligar.
+pub fn set_mode(sys_hz: u32) {
+    let wide = line_words(sys_hz) >= MAX_ACTIVE + WIDE_BLANK;
+    H_ACTIVE.store(h_active(wide) as u32, Ordering::Relaxed);
+}
+
+/// as palavras da imagem numa linha
+fn active() -> usize {
+    H_ACTIVE.load(Ordering::Relaxed) as usize / 2
+}
 /// linhas por quadro do 640x480 a 60 Hz (VESA), e quantas por segundo
 const LINES_PER_SECOND: u32 = 60 * V_TOTAL;
 const V_ACTIVE: u32 = 480;
@@ -94,8 +109,8 @@ const fn swapped(w: u32) -> u32 {
 const _: () = assert!(swapped(word(0x155, 0x2AA)) == word(0x2AA, 0x155));
 /// Quantos pontos da linha de saída ocupam os menus e o jogo (ver [`set_picture`]); o núcleo 1
 /// confere a cada quadro.
-static IMAGE_W: AtomicU32 = AtomicU32::new(H_ACTIVE as u32);
-static GAME_W: AtomicU32 = AtomicU32::new(H_ACTIVE as u32);
+static IMAGE_W: AtomicU32 = AtomicU32::new(h_active(false) as u32);
+static GAME_W: AtomicU32 = AtomicU32::new(h_active(false) as u32);
 /// o shader de scanlines
 static SCANLINES: AtomicBool = AtomicBool::new(false);
 /// A máscara do shader (ver [`build_mask`]): a palavra de cada pista para cada cor do NES em cada
@@ -192,11 +207,16 @@ fn ctrl(lane: usize, hsync: bool, vsync: bool) -> u32 {
 }
 
 /// Fim da linha (apagamento horizontal), depois dos pontos da imagem. A borda e o pulso são a
-/// mesma parte da linha que no 640x480 comum (16 e 96 de 800 pontos); o resto fica depois.
-fn hblank(line: &mut [u32], lane: usize, vsync: bool) {
-    let front = line.len() / 50;
-    let sync = front..front + line.len() * 3 / 25;
-    for (i, w) in line[ACTIVE..].iter_mut().enumerate() {
+/// mesma parte da linha que no 640x480 comum (16 e 96 de 800 pontos); o resto fica depois. Com a
+/// imagem larga o apagamento é curto: 8 pontos de borda e 32 de pulso, como no CVT reduzido.
+fn hblank(line: &mut [u32], active: usize, lane: usize, vsync: bool) {
+    let (front, pulse) = if active == MAX_ACTIVE {
+        (4, 16)
+    } else {
+        (line.len() / 50, line.len() * 3 / 25)
+    };
+    let sync = front..front + pulse;
+    for (i, w) in line[active..].iter_mut().enumerate() {
         *w = ctrl(lane, sync.contains(&i), vsync);
     }
 }
@@ -204,6 +224,7 @@ fn hblank(line: &mut [u32], lane: usize, vsync: bool) {
 /// Monta as tabelas e as linhas fixas, com `words` palavras por linha.
 fn build_tables(words: usize) {
     let black = LEVEL[0];
+    let active = active();
     // SAFETY: isto roda antes do vídeo ligar; o núcleo 0 só escreve na tela depois da linha 480,
     // que ainda não passou.
     unsafe {
@@ -214,19 +235,19 @@ fn build_tables(words: usize) {
         let lines = &mut *core::ptr::addr_of_mut!(LINES);
         for buf in lines.iter_mut() {
             for (lane, line) in buf.iter_mut().enumerate() {
-                line[..ACTIVE].fill(black);
-                hblank(&mut line[..words], lane, false);
+                line[..active].fill(black);
+                hblank(&mut line[..words], active, lane, false);
             }
         }
         for (lane, line) in (*core::ptr::addr_of_mut!(DARK)).iter_mut().enumerate() {
-            line[..ACTIVE].fill(black);
-            hblank(&mut line[..words], lane, false);
+            line[..active].fill(black);
+            hblank(&mut line[..words], active, lane, false);
         }
         let blank = &mut *core::ptr::addr_of_mut!(BLANK);
         let vsync = &mut *core::ptr::addr_of_mut!(VSYNC);
         for (line, on) in [(blank, false), (vsync, true)] {
-            line[..ACTIVE].fill(ctrl(0, false, on));
-            hblank(&mut line[..words], 0, on);
+            line[..active].fill(ctrl(0, false, on));
+            hblank(&mut line[..words], active, 0, on);
         }
     }
 }
@@ -290,25 +311,26 @@ struct Layout {
     /// cada palavra é uma coluna inteira da tela, a partir desta; `None`: usa a tabela
     doubled: Option<usize>,
     /// a coluna da tela em cada um dos dois pontos de cada palavra
-    columns: [[u16; 2]; ACTIVE],
+    columns: [[u16; 2]; MAX_ACTIVE],
 }
 
 impl Layout {
     const EMPTY: Layout = Layout {
         image: 0..0,
         doubled: None,
-        columns: [[0; 2]; ACTIVE],
+        columns: [[0; 2]; MAX_ACTIVE],
     };
 
     /// Põe as `view` colunas do meio da tela em `width` pontos da linha. Refaz a tabela no lugar:
     /// cópias dela estouram a pilha do núcleo 1.
     fn set(&mut self, width: u32, view: usize) {
-        let words = (width as usize).clamp(WIDTH, H_ACTIVE) / 2;
+        let active = active();
+        let words = (width as usize).clamp(WIDTH, 2 * active) / 2;
         let first = (WIDTH - view) / 2;
         for (k, word) in self.columns[..words].iter_mut().enumerate() {
             *word = [2 * k, 2 * k + 1].map(|x| (first + column(x, 2 * words, view)) as u16);
         }
-        let x0 = (ACTIVE - words) / 2;
+        let x0 = (active - words) / 2;
         self.image = x0..x0 + words;
         self.doubled = (words == view).then_some(first);
     }
@@ -335,7 +357,7 @@ unsafe fn clear_sides(layout: &Layout) {
     let lines = unsafe { &mut *core::ptr::addr_of_mut!(LINES) };
     for lane in lines.iter_mut().flatten() {
         lane[..layout.image.start].fill(black);
-        lane[layout.image.end..ACTIVE].fill(black);
+        lane[layout.image.end..active()].fill(black);
     }
 }
 
@@ -612,8 +634,9 @@ pub fn run(sys_hz: u32) -> ! {
 /// Os ajustes de imagem de `ui` (monitor, pixel perfeito e shader), a partir do próximo quadro.
 /// Pode ser chamado a qualquer hora.
 pub fn set_picture(ui: &Menu) {
-    IMAGE_W.store(ui.monitor.width(H_ACTIVE) as u32, Ordering::Relaxed);
-    let game = game_width(ui.monitor, ui.pixel_perfect, H_ACTIVE);
+    let h = 2 * active();
+    IMAGE_W.store(ui.monitor.width(h) as u32, Ordering::Relaxed);
+    let game = game_width(ui.monitor, ui.pixel_perfect, h);
     GAME_W.store(game as u32, Ordering::Relaxed);
     SCANLINES.store(ui.shader != 0, Ordering::Relaxed);
     let built = (ui.shader | ui.strength << 8) as u32;

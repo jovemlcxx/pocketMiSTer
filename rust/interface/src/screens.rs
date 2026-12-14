@@ -121,7 +121,7 @@ fn warning(t: &mut Canvas, text: &str) {
 
 /// Faixa vinho atrás da legenda: lê bem sobre qualquer papel de parede, claro ou escuro.
 fn legend_strip(t: &mut Canvas) {
-    t.rect(X - 4, LEGEND_Y - 5, PANEL_W + 8, 18, PANEL);
+    t.rect(X, LEGEND_Y - 5, PANEL_W, 18, PANEL);
 }
 
 /// Uma linha da lista: barra rosa e texto vinho se marcada; texto nas cores dadas senão.

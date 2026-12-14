@@ -25,8 +25,8 @@ Dois conectores de controle de Super Nintendo e um adaptador de mini HDMI para H
 centralizada. Se o monitor esticar a imagem para a tela toda, como muitos 16:9 e ultrawide fazem, escolha o formato
 dele no menu, em Ajustes > Monitor: a imagem volta a 4:3, com faixas pretas dos lados.
 
-Em Ajustes dá para ligar também o pixel perfeito, em que cada ponto do jogo vira um quadrado de 2x2 (a imagem fica um
-pouco mais estreita que 4:3), e as scanlines, as linhas escuras da TV de tubo.
+Em Ajustes dá para ligar também o pixel perfeito, em que cada ponto do jogo vira um bloco de largura inteira (a imagem fica um
+pouco fora de 4:3; num monitor 21:9 pede o overclock, que manda uma linha mais larga), e as scanlines, as linhas escuras da TV de tubo.
 
 O esquema de ligação está na pasta [`hardware/`](hardware/).
 

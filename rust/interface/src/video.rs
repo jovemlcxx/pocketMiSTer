@@ -176,15 +176,27 @@ impl Monitor {
 /// Colunas da imagem do NES.
 pub const NES_W: usize = 256;
 
-/// Largura, em pontos de uma linha de `h_active`, da imagem do jogo. Em 4:3 ela ocupa o mesmo que
-/// os menus. Com pixel perfeito é o maior múltiplo de 256 que cabe, e toda coluna sai igual; só
-/// vale num monitor que mostra a linha sem esticar, então nos outros o jogo continua em 4:3.
+/// Pontos de imagem por linha que a placa manda: os 640 do padrão e, no overclock, 960, porque
+/// com mais relógio cabem mais pontos no mesmo tempo de linha. O monitor estica os dois para a
+/// mesma largura, e com 960 cada coluna do jogo ganha mais pontos do sinal.
+pub const fn h_active(overclock: bool) -> usize {
+    if overclock { 960 } else { 640 }
+}
+
+/// A largura do jogo com pixel perfeito: o múltiplo de 256 mais perto do 4:3 de `m`, se a imagem
+/// não ficar mais que 20% estreita nem 7% larga. `None`: não há (21:9 com 640 pontos).
+pub fn pixel_width(m: Monitor, h_active: usize) -> Option<usize> {
+    let width = m.width(h_active);
+    let exact = ((width + NES_W / 2) / NES_W).min(h_active / NES_W) * NES_W;
+    (5 * exact >= 4 * width && 100 * exact <= 107 * width).then_some(exact)
+}
+
+/// Largura, em pontos de uma linha de `h_active`, da imagem do jogo: a mesma dos menus ou, com
+/// pixel perfeito e havendo uma, a de [`pixel_width`], em que toda coluna sai igual.
 pub fn game_width(m: Monitor, pixel_perfect: bool, h_active: usize) -> usize {
-    if pixel_perfect && m == Monitor::Standard {
-        h_active / NES_W * NES_W
-    } else {
-        m.width(h_active)
-    }
+    pixel_width(m, h_active)
+        .filter(|_| pixel_perfect)
+        .unwrap_or(m.width(h_active))
 }
 
 /// De `view` colunas espalhadas por `width` pontos da linha, a que o ponto `x` mostra.
@@ -210,14 +222,24 @@ mod tests {
         };
         assert_eq!(game_width(Monitor::Standard, false, 640), 640);
         assert_eq!(widths(640), (Some(2), Some(3)));
-        assert_eq!(game_width(Monitor::Standard, true, 640), 512);
-        assert_eq!(widths(512), (Some(2), Some(2)));
-        for m in [Monitor::Wide, Monitor::Ultrawide] {
-            for pixel_perfect in [false, true] {
-                assert_eq!(game_width(m, pixel_perfect, 640), m.width(640));
+        // com pixel perfeito toda coluna tem a mesma largura, em pontos inteiros
+        for (overclock, m, exact) in [
+            (false, Monitor::Standard, Some(512)),
+            (false, Monitor::Wide, Some(512)),
+            (false, Monitor::Ultrawide, None),
+            (true, Monitor::Standard, Some(768)),
+            (true, Monitor::Wide, Some(768)),
+            (true, Monitor::Ultrawide, Some(512)),
+        ] {
+            let h = h_active(overclock);
+            assert_eq!(pixel_width(m, h), exact, "{} {h}", m.name());
+            assert_eq!(game_width(m, false, h), m.width(h));
+            let width = game_width(m, true, h);
+            assert_eq!(width, exact.unwrap_or(m.width(h)));
+            if exact.is_some() {
+                let (lo, hi) = widths(width);
+                assert_eq!((lo, hi), (Some(width / NES_W), Some(width / NES_W)));
             }
-            let (lo, hi) = widths(m.width(640));
-            assert_eq!(hi, lo.map(|n| n + 1));
         }
     }
 

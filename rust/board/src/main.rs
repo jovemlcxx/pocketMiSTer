@@ -291,6 +291,7 @@ fn main() -> ! {
         core::ptr::write_bytes(CORE1_STACK.start as *mut u8, 0, CORE1_STACK.len());
         StackAllocation::from_raw_parts(CORE1_STACK.start as *mut _, CORE1_STACK.end as *mut _)
     };
+    video::set_mode(sys_hz);
     let _ = cores[1].spawn(stack, move || {
         // SAFETY: o começo da pilha deste núcleo. Passar dele vira uma falha, em vez de escrever
         // calado em outro lugar (a do núcleo 0 é com a cortex-m-rt).
