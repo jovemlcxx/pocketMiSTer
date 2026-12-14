@@ -345,3 +345,8 @@ Consequências:
 - as máscaras OSSC e PVM (MAP, item 14) saíram em 14/12; ficaram só as scanlines, reguláveis.
 Conferência: `cargo xtask signal` grava o que sai nos pinos, e a largura, as colunas e as linhas pretas foram medidas
 nele.
+Mudança de 14/12/2026: com pixel perfeito e o Monitor em 4:3, a linha passa a levar 512 pontos de imagem (768 no
+overclock) em vez de 640 (960), todos do jogo: cada coluna sai com 2 (3) pontos iguais, e o AVI InfoFrame declara 4:3
+para o monitor esticar a linha. Assim o pixel perfeito e o 4:3 valem juntos. A borda e o pulso horizontal ficam onde
+estavam, e o que sobra da linha vai para depois do pulso. A troca é feita com o vídeo ligado, no apagamento vertical
+(`build_lines`). O menu do jogo sai na largura do jogo. Ainda não medido nos pinos nem visto num monitor.

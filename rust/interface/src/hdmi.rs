@@ -114,11 +114,11 @@ impl Packet {
         Packet::info(0x84, 1, 10, [0x11, 0x09, 0, 0, 0, 0])
     }
 
-    /// A imagem, RGB de faixa completa. `standard`: é o 640x480p60 em 4:3 (VIC 1); senão um modo
-    /// sem número nem proporção declarada, o da imagem larga.
-    pub fn video_info(standard: bool) -> Packet {
-        let (aspect, vic) = if standard { (0x58, 1) } else { (0x48, 0) };
-        Packet::info(0x82, 2, 13, [0x12, aspect, 0x08, vic, 0, 0])
+    /// A imagem, RGB de faixa completa. `standard`: é o 640x480p60 (VIC 1), senão um modo sem
+    /// número. `four_three`: declara a imagem como 4:3, para o monitor esticar a linha até lá.
+    pub fn video_info(standard: bool, four_three: bool) -> Packet {
+        let aspect = if four_three { 0x58 } else { 0x48 };
+        Packet::info(0x82, 2, 13, [0x12, aspect, 0x08, u8::from(standard), 0, 0])
     }
 
     /// Os símbolos das três pistas. O island fica dentro do pulso horizontal (nível 0); `vsync`
@@ -169,8 +169,11 @@ mod tests {
     #[test]
     fn wide_picture_declares_no_standard_mode() {
         // bytes 2 (proporção) e 4 (VIC) do AVI InfoFrame, depois da soma de conferência
-        let [standard, wide] = [true, false].map(|s| Packet::video_info(s).sub[0]);
+        let [standard, pixel, wide] = [(true, true), (false, true), (false, false)]
+            .map(|(s, f)| Packet::video_info(s, f).sub[0]);
         assert_eq!([standard[2], standard[4]], [0x58, 1]);
+        // a linha de 512 ou 768 pontos: sem número, mas 4:3
+        assert_eq!([pixel[2], pixel[4]], [0x58, 0]);
         assert_eq!([wide[2], wide[4]], [0x48, 0]);
     }
 
@@ -181,7 +184,7 @@ mod tests {
             (Packet::clock_regeneration(28000, 6272), true),
             (Packet::audio(&[1000, -2000, 32767], 0), false),
             (Packet::audio_info(), true),
-            (Packet::video_info(true), true),
+            (Packet::video_info(true, true), true),
         ];
         for (i, (packet, vsync)) in ours.iter().enumerate() {
             let mut island = [[0; ISLAND_WORDS]; 3];
