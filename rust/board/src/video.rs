@@ -53,13 +53,18 @@ const _: () = assert!(MAX_ACTIVE + WIDE_BLANK <= MAX_WORDS);
 
 /// Escolhe a largura da imagem para o relógio `sys_hz`. Antes de o vídeo ligar.
 pub fn set_mode(sys_hz: u32) {
-    let wide = line_words(sys_hz) >= MAX_ACTIVE + WIDE_BLANK;
-    for w in [&H_ACTIVE, &FULL, &WANT] {
-        w.store(h_active(wide) as u32, Ordering::Relaxed);
-    }
+    LONG.store(
+        line_words(sys_hz) >= MAX_ACTIVE + WIDE_BLANK,
+        Ordering::Relaxed,
+    );
 }
-/// os pontos de imagem que cabem na linha deste relógio: 640 ou 960
-static FULL: AtomicU32 = AtomicU32::new(h_active(false) as u32);
+/// a linha deste relógio é a longa, a do overclock
+static LONG: AtomicBool = AtomicBool::new(false);
+/// Os pontos de imagem da linha cheia, nos dois relógios: o monitor mostra a imagem conforme os
+/// pontos que conta, e com 960 no overclock a proporção mudava de um relógio para o outro.
+// shortcut: a linha de 960 pontos ficou sem uso (MAX_ACTIVE, o ramo curto de `hblank`); apagar
+// quando o usuário confirmar no monitor que assim a proporção é a mesma nos dois relógios
+const FULL: usize = h_active(false);
 /// os pontos de imagem pedidos por [`set_picture`]; o núcleo 1 troca no apagamento vertical. Com
 /// pixel perfeito a linha leva menos pontos (512 ou 768), todos do jogo: cada coluna dele sai com
 /// 2 ou 3 pontos iguais, e é o monitor que estica a linha até o 4:3.
@@ -67,7 +72,7 @@ static WANT: AtomicU32 = AtomicU32::new(h_active(false) as u32);
 
 /// a linha longa está em uso (overclock)
 fn wide() -> bool {
-    FULL.load(Ordering::Relaxed) == h_active(true) as u32
+    LONG.load(Ordering::Relaxed)
 }
 /// O som de 44,1 kHz numa das duas larguras de linha.
 struct Audio {
@@ -975,12 +980,11 @@ pub fn run(sys_hz: u32) -> ! {
 /// Os ajustes de imagem de `ui` (monitor, pixel perfeito e scanlines), a partir do próximo quadro.
 /// Pode ser chamado a qualquer hora.
 pub fn set_picture(ui: &Menu) {
-    let full = FULL.load(Ordering::Relaxed) as usize;
-    // pixel perfeito num monitor 4:3: a linha encolhe para um múltiplo de 256 (512 ou 768)
+    // pixel perfeito num monitor 4:3: a linha encolhe para um múltiplo de 256 (512)
     let h = if ui.pixel_perfect && ui.monitor == Monitor::Standard {
-        full * 4 / 5
+        FULL * 4 / 5
     } else {
-        full
+        FULL
     };
     WANT.store(h as u32, Ordering::Relaxed);
     IMAGE_W.store(ui.monitor.width(h) as u32, Ordering::Relaxed);

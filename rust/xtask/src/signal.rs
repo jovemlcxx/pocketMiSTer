@@ -253,9 +253,9 @@ pub fn signal(args: &[String]) -> Result<bool, String> {
         }
     }
 
-    // shortcut: a largura vem do relógio, como no firmware; se um dia houver outro modo, ler da linha
-    let width = interface::video::h_active(khz > 300_000);
-    let mut image = image::RgbImage::new(width as u32, HEIGHT as u32);
+    // a largura da imagem é a da primeira linha: muda com o pixel perfeito
+    let mut width = 0;
+    let mut image = image::RgbImage::new(interface::video::h_active(true) as u32, HEIGHT as u32);
     let (mut y, mut shape) = (0, None);
     let (mut taken, mut fixed) = (0, 0);
     // o som: pacotes por tipo, amostras no quadro, o relógio e os InfoFrames
@@ -284,6 +284,9 @@ pub fn signal(args: &[String]) -> Result<bool, String> {
                     (line.sync, line.back, line.active, line.front, line.vsync)
                 ))
             };
+            if y == 0 && line.active <= image.width() as usize {
+                width = line.active;
+            }
             if line.active != if y < HEIGHT { width } else { 0 } || line.rgb.len() != line.active {
                 return wrong("imagem fora do lugar");
             }
@@ -326,7 +329,10 @@ pub fn signal(args: &[String]) -> Result<bool, String> {
             y += 1;
         }
     }
-    image.save(out).map_err(|e| format!("{out}: {e}"))?;
+    image::imageops::crop_imm(&image, 0, 0, width as u32, HEIGHT as u32)
+        .to_image()
+        .save(out)
+        .map_err(|e| format!("{out}: {e}"))?;
     let (total, sync, back, front) = shape.unwrap_or_default();
     let khz = f64::from(khz);
     println!(
