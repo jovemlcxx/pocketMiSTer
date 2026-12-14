@@ -13,6 +13,7 @@ use crate::screens::{self, Folder, Home};
 use core::fmt::{self, Write};
 
 use crate::canvas;
+use crate::sound::Cue;
 use crate::theme::{self, SCHEMES};
 use crate::video::{Monitor, SCANLINES, h_active, pixel_width};
 
@@ -53,6 +54,8 @@ pub const OVERCLOCK: &str = "336 MHz";
 struct Keys {
     prev: u16,
     hold: u32,
+    /// o som do que foi apertado da última vez, até alguém o tocar
+    cue: Option<Cue>,
 }
 
 impl Keys {
@@ -60,6 +63,7 @@ impl Keys {
     const IGNORE_HELD: Keys = Keys {
         prev: u16::MAX,
         hold: 0,
+        cue: None,
     };
 
     /// Os botões que valem neste quadro: os que acabaram de descer e as repetições.
@@ -73,7 +77,9 @@ impl Keys {
         };
         self.prev = held;
         let repeat = self.hold > 20 && self.hold.is_multiple_of(6);
-        fresh | if repeat { held & ARROWS } else { 0 }
+        let pressed = fresh | if repeat { held & ARROWS } else { 0 };
+        self.cue = Cue::of(pressed).or(self.cue);
+        pressed
     }
 }
 
@@ -216,6 +222,11 @@ impl Menu {
 
     /// Um quadro do menu com os botões seguros `held`. Devolve o jogo escolhido (posição em
     /// `games`).
+    /// O som a tocar pelo que [`Menu::input`] recebeu, uma vez só.
+    pub fn take_cue(&mut self) -> Option<Cue> {
+        self.keys.cue.take()
+    }
+
     pub fn input(&mut self, held: u16, games: &[Item]) -> Option<usize> {
         let p = self.keys.press(held);
         match self.screen {
@@ -626,6 +637,11 @@ impl GameMenu {
 
     /// Com um ajuste de imagem confirmado, o menu sai da frente: quem chama mostra o quadro do jogo
     /// pelo caminho do jogo, com o shader valendo, e [`GameMenu::draw_preview`] escreve nele.
+    /// O som a tocar pelo que [`GameMenu::input`] recebeu, uma vez só.
+    pub fn take_cue(&mut self) -> Option<Cue> {
+        self.keys.cue.take()
+    }
+
     pub fn preview(&self) -> bool {
         self.adjusting
     }

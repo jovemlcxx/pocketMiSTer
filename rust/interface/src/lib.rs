@@ -12,5 +12,6 @@ pub mod hdmi;
 pub mod lang;
 pub mod menu;
 pub mod screens;
+pub mod sound;
 pub mod theme;
 pub mod video;

@@ -41,6 +41,7 @@ use interface::canvas::{Button, Canvas, HEIGHT, WIDTH};
 use interface::catalog::{self, Item, Kind, System, Warning};
 use interface::menu::{GameAction, GameMenu, Menu, button};
 use interface::screens;
+use interface::sound::Cue;
 use interface::video::Monitor;
 use nes_core::nes::LoadError;
 use nes_core::{Nes, trial};
@@ -139,6 +140,20 @@ fn send_sound(nes: &mut Nes, dc: &mut (i32, i32)) {
         *s = dc.1.clamp(-32768, 32767) as i16;
     }
     video::push_sound(&samples[..n]);
+}
+
+/// Põe o toque de um botão do frontend na fila do som.
+fn play_cue(cue: Option<Cue>) {
+    let Some(cue) = cue else {
+        return;
+    };
+    let mut chunk = [0i16; 128];
+    for start in (0..cue.samples()).step_by(chunk.len()) {
+        for (k, s) in chunk.iter_mut().enumerate() {
+            *s = cue.sample(start + k);
+        }
+        video::push_sound(&chunk);
+    }
 }
 
 /// O laço principal está vivo: renova o prazo de [`arm_rescue`].
@@ -727,7 +742,9 @@ fn choose(
 ) -> Choice {
     ui.ignore_held();
     loop {
-        if let Some(k) = ui.input(read_pad1(pad, timer), list) {
+        let chosen = ui.input(read_pad1(pad, timer), list);
+        play_cue(ui.take_cue());
+        if let Some(k) = chosen {
             return Choice::Game(k);
         }
         store.settings(ui, list, canvas);
@@ -867,7 +884,9 @@ fn game_menu(
 ) -> GameAction {
     let mut m = GameMenu::default();
     loop {
-        match m.input(read_pad1(pad, timer), ui) {
+        let action = m.input(read_pad1(pad, timer), ui);
+        play_cue(m.take_cue());
+        match action {
             // as scanlines trocam com o menu aberto
             Some(GameAction::Scanlines) => video::set_picture(ui),
             Some(a) => return a,
