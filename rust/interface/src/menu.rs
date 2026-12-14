@@ -622,6 +622,8 @@ const GAME_OPTIONS: [GameAction; 5] = [
 /// continuam.
 pub struct GameMenu {
     sel: usize,
+    /// confirmaram o shader ou a intensidade: a lista saiu da frente do jogo
+    adjusting: bool,
     keys: Keys,
 }
 
@@ -629,37 +631,47 @@ impl Default for GameMenu {
     fn default() -> Self {
         GameMenu {
             sel: 0,
+            adjusting: false,
             keys: Keys::IGNORE_HELD,
         }
     }
 }
 
 impl GameMenu {
-    /// As setas para os lados trocam o shader e a intensidade em `menu`; o A só vale nas opções
-    /// que fazem algo.
+    /// As setas para os lados trocam o shader e a intensidade em `menu`. O A num dos dois abre a
+    /// prévia sobre o jogo ([`GameMenu::preview`]), e o A ou o B voltam dela para a lista.
     pub fn input(&mut self, held: u16, menu: &mut Menu) -> Option<GameAction> {
         let p = self.keys.press(held);
         self.sel = up_down(self.sel, p, GAME_OPTIONS.len());
-        if p & (B | START) != 0 {
+        if p & START != 0 || (p & B != 0 && !self.adjusting) {
             return Some(GameAction::Resume);
         }
         let dir = isize::from(p & RIGHT != 0) - isize::from(p & LEFT != 0);
         match GAME_OPTIONS[self.sel] {
             GameAction::Shader if dir != 0 => menu.turn_shader(dir),
             GameAction::Strength if dir != 0 => menu.turn_strength(dir),
-            GameAction::Shader | GameAction::Strength => return None,
+            GameAction::Shader | GameAction::Strength => {
+                if p & A != 0 {
+                    self.adjusting = !self.adjusting;
+                } else if p & B != 0 {
+                    self.adjusting = false;
+                }
+                return None;
+            }
+            // dentro da prévia o cima e baixo só andam entre os dois ajustes
+            _ if self.adjusting => {
+                self.adjusting = false;
+                return None;
+            }
             a => return (p & A != 0).then_some(a),
         }
         Some(GAME_OPTIONS[self.sel])
     }
 
-    /// Com um ajuste de imagem marcado, o menu sai da frente: quem chama mostra o quadro do jogo
+    /// Com um ajuste de imagem confirmado, o menu sai da frente: quem chama mostra o quadro do jogo
     /// pelo caminho do jogo, com o shader valendo, e [`GameMenu::draw_preview`] escreve nele.
     pub fn preview(&self) -> bool {
-        matches!(
-            GAME_OPTIONS[self.sel],
-            GameAction::Shader | GameAction::Strength
-        )
+        self.adjusting
     }
 
     /// A faixa com o shader e a intensidade sobre o quadro parado, nas cores do NES.
@@ -667,7 +679,7 @@ impl GameMenu {
         let tx = menu.lang.texts();
         for row in &mut fb[196..224] {
             // o preto do console (0x0F), e não o da interface: a máscara só conhece as 64 cores dele
-            row[24..232].fill(0x0F);
+            row[8..248].fill(0x0F);
         }
         for (k, (a, value)) in [
             (GameAction::Shader, menu.shader_name(tx)),
@@ -683,10 +695,10 @@ impl GameMenu {
                 0x30
             };
             let y = 200 + 12 * k;
-            canvas::nes_text(fb, 28, y, label(a, tx), color);
-            canvas::nes_text(fb, 128, y, "<", color);
-            canvas::nes_text(fb, 140, y, value, color);
-            canvas::nes_text(fb, 220, y, ">", color);
+            canvas::nes_text(fb, 12, y, label(a, tx), color);
+            canvas::nes_text(fb, 108, y, "<", color);
+            canvas::nes_text(fb, 120, y, value, color);
+            canvas::nes_text(fb, 234, y, ">", color);
         }
     }
 
@@ -896,7 +908,7 @@ mod tests {
         assert_eq!(after.style, Style::Plain);
         assert_eq!(after.lang, Language::En);
         assert_eq!(after.monitor, Monitor::Ultrawide);
-        assert_eq!(after.strength, 1);
+        assert_eq!(after.strength, STRENGTHS.len() - 2);
         assert!(after.pixel_perfect && after.shader != 0 && after.crop != 0);
         // um número qualquer não derruba o menu
         after.unpack(u32::MAX);
@@ -935,9 +947,15 @@ mod tests {
         g.input(0, m);
         g.input(DOWN, m);
         g.input(0, m);
-        // no shader o A não faz nada; as setas trocam, para os dois lados
-        assert!(g.preview());
+        // só passar pelo shader não abre a prévia; o A abre e fecha, e o B volta para a lista
+        assert!(!g.preview());
         assert_eq!(g.input(A, m), None);
+        assert!(g.preview());
+        g.input(0, m);
+        assert_eq!(g.input(B, m), None);
+        assert!(!g.preview());
+        g.input(0, m);
+        g.input(A, m);
         g.input(0, m);
         assert_eq!(g.input(RIGHT, m), Some(GameAction::Shader));
         assert_eq!(m.shader, 1);

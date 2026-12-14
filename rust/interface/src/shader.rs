@@ -128,12 +128,14 @@ pub fn gains(cell: u16) -> [u16; 3] {
 }
 
 /// Quantos níveis de intensidade a máscara tem; o último é o ganho cheio, o do OSSC.
-pub const STRENGTHS: [&str; 3] = ["33%", "66%", "100%"];
+pub const STRENGTHS: [&str; 11] = [
+    "0%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%",
+];
 
 /// O ganho aproximado de 1 (16) conforme o nível de [`STRENGTHS`].
 pub fn fade(gain: u16, level: usize) -> u16 {
     let off = i32::from(gain) - 16;
-    (16 + off * (level as i32 + 1) / STRENGTHS.len() as i32) as u16
+    (16 + off * level as i32 / (STRENGTHS.len() as i32 - 1)) as u16
 }
 
 /// O nível `v` com o ganho aplicado; o que passa do branco fica branco, como no OSSC.
@@ -155,8 +157,8 @@ mod tests {
 
     #[test]
     fn fading_pulls_the_gain_towards_one() {
-        assert_eq!([fade(28, 0), fade(28, 1), fade(28, 2)], [20, 24, 28]);
-        assert_eq!([fade(4, 0), fade(4, 2), fade(16, 0)], [12, 4, 16]);
+        assert_eq!([fade(28, 0), fade(28, 5), fade(28, 10)], [16, 22, 28]);
+        assert_eq!([fade(4, 0), fade(4, 10), fade(16, 5)], [16, 4, 16]);
     }
 
     #[test]
