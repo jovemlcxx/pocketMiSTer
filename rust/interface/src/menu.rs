@@ -15,7 +15,7 @@ use core::fmt::{self, Write};
 use crate::canvas;
 use crate::shader::{SHADERS, STRENGTHS};
 use crate::theme::{self, SCHEMES};
-use crate::video::Monitor;
+use crate::video::{Monitor, h_active, pixel_width};
 
 /// Botões no formato do controle do SNES, como os controles da placa entregam (1 = apertado).
 pub mod button {
@@ -334,12 +334,13 @@ impl Menu {
         }
     }
 
-    /// o pixel perfeito só vale num monitor que não estica a linha (`video::game_width`)
+    /// em 21:9 o pixel perfeito só cabe na linha mais larga do overclock (`video::pixel_width`)
     fn pixel_perfect_name(&self, tx: &Texts) -> &'static str {
-        match (self.pixel_perfect, self.monitor) {
+        let fits = pixel_width(self.monitor, h_active(self.overclock)).is_some();
+        match (self.pixel_perfect, fits) {
             (false, _) => tx.off,
-            (true, Monitor::Standard) => tx.on,
-            (true, _) => tx.needs_4x3,
+            (true, true) => tx.on,
+            (true, false) => tx.needs_overclock,
         }
     }
 
@@ -974,14 +975,16 @@ mod tests {
     }
 
     #[test]
-    fn pixel_perfect_asks_for_a_4x3_monitor() {
+    fn pixel_perfect_asks_for_overclock_in_21x9() {
         let mut m = Menu::default();
         let tx = m.lang.texts();
         assert_eq!(m.pixel_perfect_name(tx), tx.off);
         m.pixel_perfect = true;
         assert_eq!(m.pixel_perfect_name(tx), tx.on);
         m.monitor = Monitor::Ultrawide;
-        assert_eq!(m.pixel_perfect_name(tx), tx.needs_4x3);
+        assert_eq!(m.pixel_perfect_name(tx), tx.needs_overclock);
+        m.overclock = true;
+        assert_eq!(m.pixel_perfect_name(tx), tx.on);
     }
 
     /// toda tela desenha a moldura (o cabeçalho na cor da barra), com e sem jogos

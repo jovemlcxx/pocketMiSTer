@@ -6,8 +6,8 @@ use crate::board::{self, Lines};
 use std::io::Write;
 use std::time::Duration;
 
-/// O quadro do 640x480 a 60 Hz; só o comprimento da linha muda com o relógio da placa.
-const WIDTH: usize = 640;
+/// O quadro tem 480 linhas a 60 Hz; a largura e o comprimento da linha mudam com o relógio da placa
+/// (`interface::video::h_active`).
 const HEIGHT: usize = 480;
 const V_TOTAL: usize = 525;
 /// linhas com o sincronismo vertical
@@ -180,7 +180,9 @@ pub fn signal(args: &[String]) -> Result<bool, String> {
         }
     }
 
-    let mut image = image::RgbImage::new(WIDTH as u32, HEIGHT as u32);
+    // shortcut: a largura vem do relógio, como no firmware; se um dia houver outro modo, ler da linha
+    let width = interface::video::h_active(khz > 300_000);
+    let mut image = image::RgbImage::new(width as u32, HEIGHT as u32);
     let (mut y, mut shape) = (0, None);
     let (mut taken, mut fixed) = (0, 0);
     while y < V_TOTAL {
@@ -207,7 +209,7 @@ pub fn signal(args: &[String]) -> Result<bool, String> {
                     (line.sync, line.back, line.active, line.front, line.vsync)
                 ))
             };
-            if line.active != if y < HEIGHT { WIDTH } else { 0 } || line.rgb.len() != line.active {
+            if line.active != if y < HEIGHT { width } else { 0 } || line.rgb.len() != line.active {
                 return wrong("imagem fora do lugar");
             }
             if line.vsync != V_SYNC.contains(&y) {
@@ -232,7 +234,7 @@ pub fn signal(args: &[String]) -> Result<bool, String> {
     let (total, sync, back, front) = shape.unwrap_or_default();
     let khz = f64::from(khz);
     println!(
-        "sinal certo nas {V_TOTAL} linhas: {WIDTH}x{HEIGHT}, linha de {total} pontos (imagem {WIDTH}, borda {front}, pulso {sync}, resto {back})"
+        "sinal certo nas {V_TOTAL} linhas: {width}x{HEIGHT}, linha de {total} pontos (imagem {width}, borda {front}, pulso {sync}, resto {back})"
     );
     println!(
         "ponto a {:.3} MHz, {:.3} kHz, {:.3} Hz; imagem em {out}",
