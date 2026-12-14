@@ -342,6 +342,6 @@ Consequências:
 - a proporção de 8:7 de uma TV saiu;
 - as scanlines tiram metade do brilho, e num monitor que amplia as 480 linhas por um número quebrado elas saem com
   espessuras diferentes. Uma scanline mais clara pediria mais memória e mais trabalho do núcleo 1;
-- os shaders OSSC e PVM (MAP, item 14) ainda não existem.
+- as máscaras OSSC e PVM (MAP, item 14) saíram em 14/12; ficaram só as scanlines, reguláveis.
 Conferência: `cargo xtask signal` grava o que sai nos pinos, e a largura, as colunas e as linhas pretas foram medidas
 nele.

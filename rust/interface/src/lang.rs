@@ -75,8 +75,7 @@ pub struct Texts {
     pub reset: &'static str,
     pub save_state: &'static str,
     pub load_state: &'static str,
-    pub shader: &'static str,
-    pub strength: &'static str,
+    pub scanlines: &'static str,
     pub quit_to_menu: &'static str,
     // ajustes
     pub colors: &'static str,
@@ -91,7 +90,6 @@ pub struct Texts {
     /// as 8 colunas de cada lado do jogo
     pub on: &'static str,
     pub off: &'static str,
-    pub no_shader: &'static str,
     /// o aviso antes de trocar de relógio
     pub restarting: [&'static str; 5],
     pub restart: &'static str,
@@ -136,7 +134,7 @@ pub const PT_BR: Texts = Texts {
     reset: "Reset",
     save_state: "Salvar estado",
     load_state: "Carregar estado",
-    shader: "Shader",
+    scanlines: "Scanlines",
     quit_to_menu: "Voltar ao menu",
     colors: "Cores",
     background: "Fundo",
@@ -146,10 +144,8 @@ pub const PT_BR: Texts = Texts {
     overclock: "Overclock",
     pixel_perfect: "Pixel perfeito",
     needs_overclock: "pede overclock",
-    strength: "Intensidade",
     on: "ligado",
     off: "desligado",
-    no_shader: "nenhum",
     restarting: [
         "a placa reinicia, e a tela",
         "apaga por uns segundos",
@@ -198,7 +194,7 @@ pub const EN: Texts = Texts {
     reset: "Reset",
     save_state: "Save state",
     load_state: "Load state",
-    shader: "Shader",
+    scanlines: "Scanlines",
     quit_to_menu: "Quit to menu",
     colors: "Colors",
     background: "Background",
@@ -208,10 +204,8 @@ pub const EN: Texts = Texts {
     overclock: "Overclock",
     pixel_perfect: "Pixel perfect",
     needs_overclock: "needs overclock",
-    strength: "Strength",
     on: "on",
     off: "off",
-    no_shader: "none",
     restarting: [
         "the board restarts and the",
         "screen goes dark for a bit",

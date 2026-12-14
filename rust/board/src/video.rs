@@ -15,7 +15,9 @@
 //!   espalhadas pelos 640 pontos (4:3) ou, com pixel perfeito, em 512, cada uma em dois.
 //! - Monitor que estica o 640x480 para a largura toda (16:9, 21:9): a imagem sai apertada no meio
 //!   da linha, com faixas pretas dos lados, e o monitor a devolve a 4:3 ([`set_picture`]).
-//! - Scanlines: as linhas ímpares da saída saem de uma linha preta pronta, sem trabalho a mais.
+//! - Scanlines: em 100% as linhas ímpares da saída saem de uma linha preta pronta, sem trabalho a
+//!   mais. Num nível do meio, cada linha de saída é codificada sozinha, a ímpar com as cores
+//!   escurecidas ([`DIM`]).
 //! - Por pista, dois canais de DMA se revezam linha a linha (um encadeia no outro); quando um
 //!   termina, a interrupção aponta-o para a linha depois da seguinte. Uma linha inteira de folga.
 //! - No 640x480 o sinal é HDMI, com som: cada apagamento horizontal leva um data island
@@ -35,9 +37,7 @@ use core::sync::atomic::{AtomicBool, AtomicI16, AtomicU32, Ordering};
 use interface::canvas::{Canvas, HEIGHT, WIDTH};
 use interface::hdmi::{self, Island, Packet};
 use interface::menu::Menu;
-use interface::shader::{self, SHADERS};
-use interface::theme::NES_PALETTE;
-use interface::video::{column, game_width, h_active};
+use interface::video::{SCANLINES, column, game_width, h_active};
 use nes_core::ppu::{H, W};
 use rp235x_hal::pac;
 use rp235x_hal::pac::interrupt;
@@ -286,17 +286,34 @@ const _: () = assert!(swapped(word(0x155, 0x2AA)) == word(0x2AA, 0x155));
 /// confere a cada quadro.
 static IMAGE_W: AtomicU32 = AtomicU32::new(h_active(false) as u32);
 static GAME_W: AtomicU32 = AtomicU32::new(h_active(false) as u32);
-/// o shader de scanlines
-static SCANLINES: AtomicBool = AtomicBool::new(false);
-/// A máscara do shader (ver [`build_mask`]): a palavra de cada pista para cada cor do NES em cada
-/// célula, e a célula de cada ponto. `MASK` é `linhas << 8 | palavras até repetir`; 0 = sem
-/// máscara. Só o jogo tem máscara; as scanlines valem nos menus também.
-static mut CELLS: [[[u32; 3]; 64]; shader::CELLS] = [[[0; 3]; 64]; shader::CELLS];
-static mut PATTERN: [[[u8; 2]; shader::PERIOD]; shader::ROWS] =
-    [[[0; 2]; shader::PERIOD]; shader::ROWS];
-static MASK: AtomicU32 = AtomicU32::new(0);
-/// o shader e a intensidade da máscara montada
-static SHADER: AtomicU32 = AtomicU32::new(0);
+/// As scanlines no máximo: as linhas ímpares saem da linha preta pronta.
+static BLACK_LINES: AtomicBool = AtomicBool::new(false);
+/// As scanlines num nível do meio. `DIMMED` é o pedido do menu, e `FINE` o que o quadro em curso
+/// faz: cada linha de saída codificada no buffer da paridade dela, um só de antecedência.
+static DIMMED: AtomicBool = AtomicBool::new(false);
+static FINE: AtomicBool = AtomicBool::new(false);
+/// o nível das scanlines, índice de `video::SCANLINES`
+static LEVEL_OF_LINES: AtomicU32 = AtomicU32::new(0);
+/// As cores das linhas ímpares, nas duas ordens de [`COLOR`], e a paleta de onde elas saem. A
+/// tela só usa as cores do NES (0-63) e as poucas do tema (a partir de 64), todas abaixo de 128.
+const DIM_COLORS: usize = 128;
+static mut DIM: [[[u32; 3]; DIM_COLORS]; 2] = [[[0; 3]; DIM_COLORS]; 2];
+static mut PALETTE: [[u8; 3]; DIM_COLORS] = [[0; 3]; DIM_COLORS];
+
+/// Refaz [`DIM`] com a paleta e o nível de agora.
+fn build_dim() {
+    let most = SCANLINES.len() - 1;
+    let left = most - (LEVEL_OF_LINES.load(Ordering::Relaxed) as usize).min(most);
+    // SAFETY: só o núcleo 0 escreve (e o 1 antes de o vídeo ligar); o que o núcleo 1 lê no meio
+    // são cores válidas.
+    let ([straight, flipped], palette) = unsafe { (&mut *addr_of_mut!(DIM), &*addr_of!(PALETTE)) };
+    for ((out, back), rgb) in straight.iter_mut().zip(flipped).zip(palette) {
+        let level = |c: usize| LEVEL[usize::from(rgb[c]) * left / most];
+        // pista 0 = azul, 1 = verde, 2 = vermelho
+        *out = [level(2), level(1), level(0)];
+        *back = out.map(swapped);
+    }
+}
 /// A tela está com um jogo, e não com o frontend; o núcleo 1 confere a cada quadro.
 static IN_GAME: AtomicBool = AtomicBool::new(false);
 
@@ -369,6 +386,9 @@ unsafe fn set_palette(p: &[[u8; 3]; 256]) {
         ];
         *s = c.map(swapped);
     }
+    // SAFETY: como acima.
+    unsafe { (&mut *addr_of_mut!(PALETTE)).copy_from_slice(&p[..DIM_COLORS]) };
+    build_dim();
 }
 
 /// Controle da pista `lane` com os sincronismos no nível dado (true = pulso, polaridade negativa).
@@ -456,10 +476,19 @@ fn line_source(abs: u32, lane: usize) -> (u32, bool) {
     let l = abs % V_TOTAL;
     // SAFETY: só se tira o endereço; o conteúdo é escrito pelo núcleo 1 fora da janela de leitura.
     unsafe {
-        if l < V_ACTIVE && l % 2 == 1 && SCANLINES.load(Ordering::Relaxed) {
+        if l < V_ACTIVE
+            && l % 2 == 1
+            && BLACK_LINES.load(Ordering::Relaxed)
+            && !FINE.load(Ordering::Relaxed)
+        {
             (core::ptr::addr_of!(DARK[lane]) as u32, true)
         } else if l < V_ACTIVE {
-            let line = core::ptr::addr_of!(LINES[((l / 2) & 1) as usize][lane]);
+            let buffer = if FINE.load(Ordering::Relaxed) {
+                l & 1
+            } else {
+                (l / 2) & 1
+            };
+            let line = core::ptr::addr_of!(LINES[buffer as usize][lane]);
             (line as u32, true)
         } else if lane != 0 && hdmi {
             (core::ptr::addr_of!(BLANK12[lane - 1]) as u32, true)
@@ -563,70 +592,47 @@ unsafe fn clear_sides(layout: &Layout) {
     }
 }
 
-/// Refaz as tabelas da máscara `mask`. Roda no núcleo 0, com o menu na tela, quando o núcleo 1 não
-/// usa máscara; no máximo um quadro de jogo sai com as duas misturadas.
-fn build_mask(mask: shader::Mask, strength: usize) {
-    MASK.store(0, Ordering::Release);
-    // em 0% sai pelo caminho sem máscara, que alterna os dois pontos de cada palavra
-    let Some(tile) = shader::tile(mask).filter(|_| strength > 0) else {
-        return;
-    };
-    // SAFETY: só o núcleo 0 escreve nas duas, e o que o núcleo 1 lê no meio são cores válidas.
-    let (cells, pattern) = unsafe { (&mut *addr_of_mut!(CELLS), &mut *addr_of_mut!(PATTERN)) };
-    for (table, &cell) in cells.iter_mut().zip(&tile.cells[..tile.used]) {
-        let gain = shader::gains(cell);
-        for (out, rgb) in table.iter_mut().zip(&NES_PALETTE) {
-            let level = |c: usize| LEVEL[usize::from(shader::blend(rgb[c], gain[c], strength))];
-            // pista 0 = azul, 1 = verde, 2 = vermelho
-            *out = [level(2), level(1), level(0)];
-        }
-    }
-    *pattern = tile.pattern;
-    MASK.store((tile.rows << 8 | tile.period) as u32, Ordering::Release);
-}
-
-/// Codifica a linha `row` da tela no buffer dela, com as colunas onde `layout` manda e, se `mask`
-/// não é 0, pelas cores da máscara. `frame` é o número do quadro: com a linha, escolhe a ordem
-/// dos dois pontos de cada palavra ([`swapped`]).
-/// shortcut: a máscara não alterna (teria de dobrar [`CELLS`], 5 KB); ela já é listrada de propósito
-fn encode_row(row: usize, layout: &Layout, mask: u32, frame: u32) {
-    // SAFETY: o buffer `row & 1` não está saindo agora (ver `run`), e DISPLAY e COLOR só são
-    // escritos pelo núcleo 0 fora da janela em que o núcleo 1 lê.
+/// Codifica a linha `row` da tela no buffer de linha `buffer`, com as colunas onde `layout` manda;
+/// `dim` pede as cores escurecidas de [`DIM`]. `frame` é o número do quadro: com a linha, escolhe a
+/// ordem dos dois pontos de cada palavra ([`swapped`]).
+// Sem inline: `run` chama em vários lugares, e cada cópia a mais sai da pilha do núcleo 0 (as duas
+// dividem a RAM).
+#[inline(never)]
+fn encode_row(row: usize, buffer: usize, layout: &Layout, frame: u32, dim: bool) {
+    // SAFETY: o buffer não está saindo agora (ver `run`), e DISPLAY, COLOR e DIM só são escritos
+    // pelo núcleo 0 quando este não os lê, ou com cores válidas.
     unsafe {
-        let color = &(*core::ptr::addr_of!(COLOR))[(row ^ frame as usize) & 1];
-        let src = &(*core::ptr::addr_of!(DISPLAY))[row];
-        let lines = &mut (*core::ptr::addr_of_mut!(LINES))[row & 1];
-        let [blue, green, red] = lines.each_mut().map(|l| &mut l[layout.image.clone()]);
-        let out = blue.iter_mut().zip(green).zip(red);
-        let (rows, period) = ((mask >> 8) as usize, (mask & 0xFF) as usize);
-        if mask != 0 {
-            let cells = &*addr_of!(CELLS);
-            let pattern = &(&(*addr_of!(PATTERN))[row % rows])[..period];
-            // a máscara é presa aos pontos da saída, e não à imagem
-            // contado à mão: o `cycle().skip()` vira uma chamada que roda da flash
-            let mut at = layout.image.start % period;
-            for (((b, g), r), &[x, y]) in out.zip(&layout.columns) {
-                let [p, q] = pattern[at];
-                at = if at + 1 == period { 0 } else { at + 1 };
-                // SAFETY: `columns` só tem colunas da tela (`Layout::set`), `p` e `q` são células
-                // da máscara (`shader::tile`), e a cor tem 6 bits.
-                let first = cells
-                    .get_unchecked(usize::from(p))
-                    .get_unchecked(usize::from(*src.get_unchecked(usize::from(x)) & 63));
-                let second = cells
-                    .get_unchecked(usize::from(q))
-                    .get_unchecked(usize::from(*src.get_unchecked(usize::from(y)) & 63));
-                let mix = |lane: usize| first[lane] & FIRST | second[lane] & !FIRST;
-                [*b, *g, *r] = [mix(0), mix(1), mix(2)];
-            }
-        } else if let Some(first) = layout.doubled {
+        let order = (row ^ frame as usize) & 1;
+        let (color, limit): (&[[u32; 3]], u8) = if dim {
+            (&(&*addr_of!(DIM))[order], (DIM_COLORS - 1) as u8)
+        } else {
+            (&(&*addr_of!(COLOR))[order], u8::MAX)
+        };
+        let src = &(*addr_of!(DISPLAY))[row];
+        let lines = &mut (*addr_of_mut!(LINES))[buffer];
+        let [b, g, r] = lines;
+        let image = layout.image.clone();
+        let out = b[image.clone()]
+            .iter_mut()
+            .zip(&mut g[image.clone()])
+            .zip(&mut r[image]);
+        if let Some(first) = layout.doubled {
             for (((b, g), r), &c) in out.zip(&src[first..]) {
-                [*b, *g, *r] = color[usize::from(c)];
+                [*b, *g, *r] = color[usize::from(c & limit)];
             }
         } else {
             for (((b, g), r), &[x, y]) in out.zip(&layout.columns) {
-                let first = &color[usize::from(src[usize::from(x)])];
-                let second = &color[usize::from(src[usize::from(y)])];
+                // SAFETY: `columns` só tem colunas da tela (`Layout::set`), e `limit` é o último
+                // índice da tabela de cores em uso.
+                let first =
+                    color.get_unchecked(usize::from(*src.get_unchecked(usize::from(x)) & limit));
+                if x == y {
+                    // os dois pontos da mesma coluna: a palavra pronta
+                    [*b, *g, *r] = *first;
+                    continue;
+                }
+                let second =
+                    color.get_unchecked(usize::from(*src.get_unchecked(usize::from(y)) & limit));
                 let mix = |lane: usize| first[lane] & FIRST | second[lane] & !FIRST;
                 [*b, *g, *r] = [mix(0), mix(1), mix(2)];
             }
@@ -815,23 +821,44 @@ pub fn run(sys_hz: u32) -> ! {
     // SAFETY: o vídeo ainda não ligou.
     unsafe { clear_sides(&layouts[shown]) };
     for row in 0..2 {
-        encode_row(row, &layouts[shown], 0, 0);
+        encode_row(row, row, &layouts[shown], 0, false);
     }
     start(words);
     let mut f = 0u32;
-    let mut mask = 0;
+    let mut fine = false;
+    let late_if_past = |out: u32| {
+        if LINE.load(Ordering::Acquire).wrapping_sub(out) as i32 >= 0 {
+            LATE.store(LATE.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
+        }
+    };
     loop {
         let base = frame_start(f);
-        // linhas 2..239: o buffer da linha k fica livre quando a tela passa da linha 2k-2
-        for row in 2..HEIGHT {
-            wait_line(base + 2 * row as u32 - 2);
-            encode_row(row, &layouts[shown], mask, f);
-            // Ao menos uma linha do NES por linha da tela, haja folga ou não: sem isto, um vídeo
-            // atrasado para de desenhar o jogo, e o núcleo 0 espera para sempre.
-            draw_line();
-            let out = base + 2 * row as u32;
-            if LINE.load(Ordering::Acquire).wrapping_sub(out) as i32 >= 0 {
-                LATE.store(LATE.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
+        if fine {
+            // linha a linha: o buffer da linha l fica livre quando a tela passa para a l-1
+            for line in 2..V_ACTIVE {
+                // Sem desenhar linhas do NES na espera: uma começada perto da virada come o tempo
+                // da codificação, que aqui só tem uma linha de prazo.
+                while (LINE.load(Ordering::Acquire).wrapping_sub(base + line - 1) as i32) < 0 {}
+                let odd = line % 2 == 1;
+                encode_row(
+                    (line / 2) as usize,
+                    usize::from(odd),
+                    &layouts[shown],
+                    f,
+                    odd,
+                );
+                late_if_past(base + line);
+                draw_line();
+            }
+        } else {
+            // linhas 2..239: o buffer da linha k fica livre quando a tela passa da linha 2k-2
+            for row in 2..HEIGHT {
+                wait_line(base + 2 * row as u32 - 2);
+                encode_row(row, row & 1, &layouts[shown], f, false);
+                late_if_past(base + 2 * row as u32);
+                // Ao menos uma linha do NES por linha da tela, haja folga ou não: sem isto, um
+                // vídeo atrasado para de desenhar o jogo, e o núcleo 0 espera para sempre.
+                draw_line();
             }
         }
         // linhas 0 e 1 do próximo quadro, no fim do apagamento (o núcleo 0 copia antes)
@@ -848,34 +875,32 @@ pub fn run(sys_hz: u32) -> ! {
             // SAFETY: no apagamento vertical nenhum buffer de linha está saindo.
             unsafe { clear_sides(&layouts[shown]) };
         }
-        // o frontend usa 256 cores, e não tem máscara
-        mask = if shown == 1 {
-            MASK.load(Ordering::Acquire)
+        fine = DIMMED.load(Ordering::Relaxed);
+        FINE.store(fine, Ordering::Relaxed);
+        encode_row(0, 0, &layouts[shown], f + 1, false);
+        if fine {
+            encode_row(0, 1, &layouts[shown], f + 1, true);
         } else {
-            0
-        };
-        encode_row(0, &layouts[shown], mask, f + 1);
-        encode_row(1, &layouts[shown], mask, f + 1);
+            encode_row(1, 1, &layouts[shown], f + 1, false);
+        }
         f += 1;
     }
 }
 
-/// Os ajustes de imagem de `ui` (monitor, pixel perfeito e shader), a partir do próximo quadro.
+/// Os ajustes de imagem de `ui` (monitor, pixel perfeito e scanlines), a partir do próximo quadro.
 /// Pode ser chamado a qualquer hora.
 pub fn set_picture(ui: &Menu) {
     let h = 2 * active();
     IMAGE_W.store(ui.monitor.width(h) as u32, Ordering::Relaxed);
     let game = game_width(ui.monitor, ui.pixel_perfect, h);
     GAME_W.store(game as u32, Ordering::Relaxed);
-    // As linhas pretas são só do shader "OSSC": nas máscaras elas escureciam o jogo inteiro já em
-    // 1% de intensidade, porque não têm meio-termo.
-    let on = ui.shader != 0 && SHADERS[ui.shader].1.is_empty();
-    SCANLINES.store(on, Ordering::Relaxed);
-    let built = (ui.shader | ui.strength << 8) as u32;
-    if SHADER.load(Ordering::Relaxed) != built {
-        SHADER.store(built, Ordering::Relaxed);
-        build_mask(SHADERS[ui.shader].1, ui.strength);
+    let level = ui.scanlines as u32;
+    if LEVEL_OF_LINES.swap(level, Ordering::Relaxed) != level {
+        build_dim();
     }
+    let most = SCANLINES.len() - 1;
+    BLACK_LINES.store(ui.scanlines == most, Ordering::Relaxed);
+    DIMMED.store(ui.scanlines > 0 && ui.scanlines < most, Ordering::Relaxed);
 }
 
 /// Quantas linhas saíram atrasadas desde o boot.

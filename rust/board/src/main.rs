@@ -795,7 +795,7 @@ fn play(
             let action = game_menu(nes, canvas, ui, title, pad1, timer);
             store.settings(ui, list, canvas);
             match action {
-                GameAction::Resume | GameAction::Shader => {}
+                GameAction::Resume | GameAction::Scanlines => {}
                 GameAction::Reset => nes.reset(),
                 GameAction::Quit => return,
             }
@@ -866,8 +866,8 @@ fn game_menu(
     let mut m = GameMenu::default();
     loop {
         match m.input(read_pad1(pad, timer), ui) {
-            // o shader troca com o menu aberto
-            Some(GameAction::Shader) => video::set_picture(ui),
+            // as scanlines trocam com o menu aberto
+            Some(GameAction::Scanlines) => video::set_picture(ui),
             Some(a) => return a,
             None => {}
         }

@@ -29,8 +29,8 @@ Anotados a pedido do usuário; entram depois do firmware da RP2350 (unidade 11).
 | # | Pedido | Notas |
 |---|---|---|
 | 12 | Frontend no estilo do menu do MiSTer FPGA | lista de jogos do cartão SD, navegação pelo controle; visual próprio inspirado no do MiSTer (sem copiar arte ou marca). Na placa desde 03/12 (ADR-016) |
-| 13 | Menu dentro do jogo | abrir com uma combinação de botões: voltar ao menu, reset, salvar/carregar estado, trocar shader. Na placa desde 03/12 com Select+Start: continuar, reset e voltar ao menu, e desde 14/12 o shader (scanlines); faltam os estados |
-| 14 | Shaders iguais aos do emulador do usuário | os do emulador do usuário (repositório privado), em especial OSSC e PVM, os últimos adicionados. Na RP2350 não há GPU: viram filtros feitos na hora de mandar cada linha para o HDMI (linhas de varredura, máscara), em inteiro |
+| 13 | Menu dentro do jogo | abrir com uma combinação de botões: voltar ao menu, reset, salvar/carregar estado, regular as scanlines. Na placa desde 03/12 com Select+Start: continuar, reset e voltar ao menu, e desde 14/12 as scanlines; faltam os estados |
+| 14 | Scanlines | de 0% a 100%. As máscaras OSSC e PVM saíram a pedido do usuário em 14/12 |
 | 15 | Outros consoles seguindo o Mesen2 (ADR-010), começando pelo SNES quando a placa chegar | unidades S1-S7 e ordem dos consoles em [`docs/consoles-roadmap.md`](../docs/consoles-roadmap.md); viabilidade medida em `docs/performance-and-snes.md` |
 
 ## Estado em 14/12/2026
