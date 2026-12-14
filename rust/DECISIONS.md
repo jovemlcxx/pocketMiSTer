@@ -345,5 +345,3 @@ Consequências:
 - as máscaras OSSC e PVM (MAP, item 14) saíram em 14/12; ficaram só as scanlines, reguláveis.
 Conferência: `cargo xtask signal` grava o que sai nos pinos, e a largura, as colunas e as linhas pretas foram medidas
 nele.
-Mudança de 14/12/2026: o pixel perfeito saiu, a pedido do usuário. Todo jogo sai em 4:3, na mesma largura dos menus,
-para a imagem não mudar de tamanho entre o jogo, o menu do jogo e a prévia das scanlines.

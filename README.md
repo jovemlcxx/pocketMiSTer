@@ -31,7 +31,7 @@ Toda a documentação é em português e vai passo a passo.
 | Parte | Estado |
 |---|---|
 | Console | NES (Nintendinho), com os cartuchos mais comuns |
-| Imagem | HDMI, 640x480 a 60 Hz, jogo sempre em 4:3, com scanlines reguláveis |
+| Imagem | HDMI, 640x480 a 60 Hz, jogo em 4:3, com pixel perfeito e scanlines reguláveis |
 | Som | Pelo HDMI, com todos os canais do NES e os chips extras de alguns cartuchos |
 | Jogos | No cartão micro SD (FAT32), até 256 na lista |
 | Controles | Dois de Super Nintendo pelos pinos da placa, ou um USB |
