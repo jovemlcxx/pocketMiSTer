@@ -329,7 +329,8 @@ impl Menu {
             }
             4 => self.pixel_perfect = !self.pixel_perfect,
             5 => self.shader = next(self.shader, SHADERS.len()),
-            6 => self.strength = next(self.strength, STRENGTHS.len()),
+            6 if self.has_strength() => self.strength = next(self.strength, STRENGTHS.len()),
+            6 => {}
             _ => self.overclock = !self.overclock,
         }
     }
@@ -352,8 +353,13 @@ impl Menu {
     }
 
     /// só as máscaras têm força; as linhas pretas são sempre pretas
+    /// só os shaders com máscara têm intensidade: as scanlines saem sempre pretas
+    fn has_strength(&self) -> bool {
+        !SHADERS[self.shader].1.is_empty()
+    }
+
     fn strength_name(&self) -> &'static str {
-        if self.shader == 0 {
+        if !self.has_strength() {
             "-"
         } else {
             STRENGTHS[self.strength]
@@ -368,6 +374,9 @@ impl Menu {
 
     /// Troca a intensidade, para o menu do jogo.
     fn turn_strength(&mut self, dir: isize) {
+        if !self.has_strength() {
+            return;
+        }
         self.strength = turn(self.strength, dir, STRENGTHS.len());
         self.dirty = true;
     }
@@ -894,7 +903,9 @@ mod tests {
         assert!(m.overclock);
         tap(&mut m, &games, &[LEFT]);
         assert!(!m.overclock);
-        // os outros sete: cada um num valor que não é o primeiro
+        // os outros sete: cada um num valor que não é o primeiro. A intensidade só muda num shader
+        // com máscara
+        m.shader = 2;
         for _ in 0..7 {
             tap(&mut m, &games, &[UP, LEFT]);
         }
@@ -961,7 +972,16 @@ mod tests {
         g.input(0, m);
         g.input(LEFT, m);
         assert_eq!(m.shader, 0);
-        // a intensidade é a segunda linha da prévia
+        // a intensidade é a segunda linha da prévia; no shader de só scanlines ela não muda
+        m.shader = 1;
+        g.input(0, m);
+        g.input(DOWN, m);
+        g.input(0, m);
+        g.input(LEFT, m);
+        assert_eq!(m.strength, STRENGTHS.len() - 1);
+        g.input(0, m);
+        g.input(UP, m);
+        m.shader = 2;
         g.input(0, m);
         g.input(DOWN, m);
         g.input(0, m);
