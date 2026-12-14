@@ -121,7 +121,21 @@ const POWER_ON_PALETTE: [u8; 32] = [
     0x09,0x01,0x34,0x03,0x00,0x04,0x00,0x14,0x08,0x3A,0x00,0x02,0x00,0x20,0x2C,0x08,
 ];
 
-const CROWDED_UNKNOWN: u8 = 0xFF;
+/// Onde a flag de sprites demais ($2002, bit 5) liga, da linha `from` em diante: a linha (H = não
+/// liga mais) e o ponto dela.
+#[derive(Clone, Copy)]
+struct Crowded {
+    from: u8,
+    line: u8,
+    dot: u8,
+}
+
+/// nenhuma linha está entre `from` e `line`: ninguém procurou ainda
+const CROWDED_UNKNOWN: Crowded = Crowded {
+    from: 0xFF,
+    line: 0,
+    dot: 0,
+};
 
 /// quantas vezes por quadro a tabela de cores do fundo pode ser refeita; passou disso (paleta
 /// trocada linha a linha), o resto do quadro sai pixel a pixel
@@ -211,6 +225,10 @@ pub struct Ppu<'a> {
     /// e quantos pontos faltam (0 = nada esperando).
     v_next: u16,
     v_wait: u8,
+    /// Um acesso a $2007 à vista (ver [`Ppu::port_seen`]): em quantos pontos ele acaba, com `v`
+    /// andando (0 = nenhum), e a escrita que ele leva.
+    port_wait: u8,
+    port_data: Option<u8>,
     /// a última leitura de $2002 não mudou nada na PPU: outra igual logo depois daria no mesmo
     pub quiet_poll: bool,
     /// buffer de leitura de $2007
@@ -332,9 +350,8 @@ pub struct Ppu<'a> {
     spr_rows: [u64; H],
     /// 0 = por fazer
     spr_rows_h: u8,
-    /// a primeira linha com mais de 8 sprites (H = nenhuma), se `spr_rows_h` vale;
-    /// [`CROWDED_UNKNOWN`] = por procurar
-    crowded: u8,
+    /// vale enquanto `spr_rows_h` vale (ver [`Ppu::crowded_from`])
+    crowded: Crowded,
     /// A cor final (já com o modo cinza) de 4 pixels de fundo de uma vez, por atributo: o índice
     /// junta 4 bits do plano alto e 4 do baixo. Vale para a paleta e o cinza guardados em
     /// `lut_pal` e `lut_grey`; [`Ppu::bg_lut_ready`] a refaz quando eles mudam.
@@ -365,6 +382,8 @@ impl<'a> Ppu<'a> {
             w,
             v_next,
             v_wait,
+            port_wait,
+            port_data,
             quiet_poll,
             read_buf,
             io_db,
@@ -436,11 +455,12 @@ impl<'a> Ppu<'a> {
             fb,
         } = self;
         for r in [
-            ctrl, mask, status, oam_addr, fine_x, v_wait, read_buf, io_db, nt_byte, at_byte,
-            pat_lo, pat_hi, spr_count,
+            ctrl, mask, status, oam_addr, fine_x, v_wait, port_wait, read_buf, io_db, nt_byte,
+            at_byte, pat_lo, pat_hi, spr_count,
         ] {
             *r = 0;
         }
+        *port_data = None;
         for r in [
             v,
             t,
@@ -560,6 +580,8 @@ impl<'a> Ppu<'a> {
             w: false,
             v_next: 0,
             v_wait: 0,
+            port_wait: 0,
+            port_data: None,
             quiet_poll: false,
             read_buf: 0,
             io_db: 0,
@@ -946,23 +968,72 @@ impl<'a> Ppu<'a> {
         if self.ctrl & 0x20 != 0 { 16 } else { 8 }
     }
 
-    /// A primeira linha, de `from` em diante, com mais de 8 sprites (240 = nenhuma): é no ponto
-    /// 257 dela que a flag de sprites demais liga.
-    fn crowded_from(&mut self, from: i32) -> i32 {
-        self.spr_rows_ready(self.spr_height());
-        let rows = &self.spr_rows;
-        let scan = |from: usize| {
-            let more = rows.iter().skip(from).position(|r| r.count_ones() > 8);
-            more.map_or(H, |n| from + n)
-        };
-        if self.crowded == CROWDED_UNKNOWN {
-            self.crowded = scan(0) as u8;
+    /// O ponto da linha em que a flag de sprites demais liga, se liga; `eighth` é o 8º sprite dela.
+    /// O chip avalia os sprites a partir do ponto 65: 2 pontos para cada um fora da linha, 8 para
+    /// cada um dentro. Achados 8, ele deveria só procurar o 9º, mas tem um defeito: a cada sprite
+    /// fora da linha avança também o byte que compara, e passa a tomar o tile, o atributo ou o X
+    /// pelo Y. A flag pode faltar com 9 sprites e sobrar com 8, e há jogo que decide por ela (o
+    /// Flintstones reveza os sprites).
+    fn overflow_dot(&self, line: u8, eighth: usize) -> Option<u8> {
+        let sprites = self.oam.as_chunks::<4>().0;
+        let late = sprites[eighth + 1..]
+            .iter()
+            .enumerate()
+            .position(|(k, s)| {
+                let byte = if k & 3 == 2 { s[2] & 0xE3 } else { s[k & 3] };
+                byte <= line && line - byte < self.spr_rows_h
+            })?;
+        Some((66 + 8 * 8 + 2 * (eighth - 7 + late)) as u8)
+    }
+
+    /// A primeira linha, de `from` em diante, em que a flag de sprites demais liga, e o ponto dela
+    /// (`spr_rows` tem que estar em dia).
+    fn find_crowded(&self, from: u8) -> Option<(u8, u8)> {
+        let mut few = 0; // uma combinação com menos de 8 sprites: em geral a linha de baixo a repete
+        for line in from..H as u8 {
+            let mut row = self.spr_rows[usize::from(line)];
+            if row == few {
+                continue;
+            }
+            let same = row;
+            for _ in 0..7 {
+                row &= row.wrapping_sub(1);
+            }
+            if row == 0 {
+                few = same;
+            } else if let Some(dot) = self.overflow_dot(line, row.trailing_zeros() as usize) {
+                return Some((line, dot));
+            }
         }
-        let first = i32::from(self.crowded);
-        if from <= first {
-            first
-        } else {
-            scan(from as usize) as i32
+        None
+    }
+
+    /// Onde a flag de sprites demais liga da linha `from` em diante: a linha (240 = não liga mais)
+    /// e o ponto.
+    fn crowded_from(&mut self, from: i32) -> (i32, i32) {
+        self.spr_rows_ready(self.spr_height());
+        let from = from as u8;
+        if !(self.crowded.from..=self.crowded.line).contains(&from) {
+            let (line, dot) = self.find_crowded(from).unwrap_or((H as u8, 0));
+            self.crowded = Crowded { from, line, dot };
+        }
+        (self.crowded.line.into(), self.crowded.dot.into())
+    }
+
+    /// A flag de sprites demais, ainda apagada, liga num destes pontos da linha visível `line`?
+    #[inline(always)]
+    fn overflow_in(&mut self, line: i32, dots: core::ops::Range<i32>) -> bool {
+        self.status & 0x20 == 0 && {
+            let (l, d) = self.crowded_from(line);
+            l == line && dots.contains(&d)
+        }
+    }
+
+    /// O desenho passou por estes pontos da linha visível `line`.
+    #[inline(always)]
+    fn overflow_pass(&mut self, line: i32, dots: core::ops::Range<i32>) {
+        if self.overflow_in(line, dots) {
+            self.status |= 0x20;
         }
     }
 
@@ -983,22 +1054,13 @@ impl<'a> Ppu<'a> {
         self.spr_count = 0;
         self.spr0_in_line = false;
         self.spr_line_ok = false;
-        // os até 9 sprites que cobrem a linha, na ordem da OAM (o 9º só liga o overflow)
+        // os até 8 primeiros sprites que cobrem a linha, na ordem da OAM
         self.spr_rows_ready(h as u8);
-        let mut hits = [0u8; 9];
-        let mut nh = 0;
         let mut on_line = self.sprites_on(line);
-        while on_line != 0 && nh < hits.len() {
-            hits[nh] = on_line.trailing_zeros() as u8;
-            nh += 1;
+        while on_line != 0 && self.spr_count < 8 {
+            let i = on_line.trailing_zeros();
             on_line &= on_line - 1;
-        }
-        if nh == hits.len() {
-            self.status |= 0x20;
-            nh = 8;
-        }
-        for &i in &hits[..nh] {
-            let o = usize::from(i) * 4;
+            let o = i as usize * 4;
             let mut row = line.wrapping_sub(i32::from(self.oam[o])) as u32;
             let tile = u16::from(self.oam[o + 1]);
             let attr = self.oam[o + 2];
@@ -1152,6 +1214,14 @@ impl<'a> Ppu<'a> {
             if sl == PRE_LINE && d == 1 {
                 self.status &= !0xE0; // limpa vblank, sprite 0 e overflow
                 self.prevent_vbl = false;
+                // Desenho começando com $2003 em 8 ou mais: o 2C02 copia os 8 bytes daquele trecho
+                // por cima dos dois primeiros sprites. O Toki roda a lista por $2003, e só com
+                // isto pisca como no console. (No chip sai um byte por ponto, nos pontos 1 a 8.)
+                if rend && self.oam_addr >= 8 {
+                    let from = usize::from(self.oam_addr & 0xF8);
+                    self.oam.copy_within(from..from + 8, 0);
+                    self.oam_changed();
+                }
             }
             if self.line_hook {
                 match d {
@@ -1169,6 +1239,7 @@ impl<'a> Ppu<'a> {
                 }
                 if sl < 240 && (1..=256).contains(&d) {
                     self.render_pixel();
+                    self.overflow_pass(sl, d..d + 1);
                 }
 
                 if (1..=256).contains(&d) || (321..=336).contains(&d) {
@@ -1254,6 +1325,9 @@ impl<'a> Ppu<'a> {
         }
         self.dot = d as u16;
         self.scanline = sl as i16;
+        if self.port_wait != 0 {
+            self.port_tick();
+        }
     }
 
     /// $2000-$2007
@@ -1277,17 +1351,22 @@ impl<'a> Ppu<'a> {
                 self.db_apply(0x00, v);
             }
             7 => {
+                self.port_finish();
                 let a = self.v & 0x3FFF;
-                if a >= 0x3F00 {
+                if a >= 0x3F00 && !self.drawing() {
                     // paleta: só 6 bits; os 2 de cima são o barramento interno
                     let pal = self.mem_read(a);
                     self.db_apply(0xC0, pal);
                     self.read_buf = self.mem_read(a - 0x1000); // buffer recebe a tabela de nomes por baixo
                 } else {
                     self.db_apply(0x00, self.read_buf);
+                    if self.port_seen() {
+                        self.port_start(None);
+                        return self.io_db;
+                    }
                     self.read_buf = self.mem_read(a);
                 }
-                self.inc_v();
+                self.step_v();
             }
             _ => {
                 // registradores só de escrita: devolve o barramento interno (que decai)
@@ -1322,9 +1401,64 @@ impl<'a> Ppu<'a> {
         self.rendering && (sl < 240 || sl == PRE_LINE)
     }
 
+    /// Um acesso a $2007 leva 6 pontos: o dado chega à memória no 5º e `v` anda no 6º. Só se
+    /// espera por ele quando dá para ver a diferença: no meio do desenho, ou com a tela desligada
+    /// mostrando a cor da paleta para onde `v` aponta.
+    fn port_seen(&self) -> bool {
+        self.drawing() || self.scanline < 240 && self.v & 0x3F00 == 0x3F00
+    }
+
+    fn port_start(&mut self, write: Option<u8>) {
+        self.port_wait = 6;
+        self.port_data = write;
+        self.event_valid = false;
+    }
+
+    /// Mais um ponto do acesso a $2007 que está em andamento.
+    fn port_tick(&mut self) {
+        self.port_wait -= 1;
+        match self.port_wait {
+            0 => self.step_v(),
+            1 => self.port_access(),
+            _ => {}
+        }
+    }
+
+    /// Outro acesso a $2007 antes do fim deste: acaba já.
+    fn port_finish(&mut self) {
+        while self.port_wait != 0 {
+            self.port_tick();
+        }
+    }
+
+    /// O acesso à memória. No meio do desenho o endereço é o do barramento, e o valor escrito se
+    /// perde: fica a parte baixa do endereço. Jogos que montam a tela sem esperar o vblank passam
+    /// por aqui (o Commando ao ligar).
+    fn port_access(&mut self) {
+        let drawing = self.drawing();
+        let a = if drawing { self.fetch_addr() } else { self.v };
+        match self.port_data {
+            Some(v) => self.mem_write(a, if drawing { a as u8 } else { v }),
+            None => self.read_buf = self.mem_read(a),
+        }
+    }
+
+    /// O endereço da busca que a PPU está fazendo, com a tela sendo desenhada.
+    fn fetch_addr(&self) -> u16 {
+        let last = (self.dot + 340) % 341; // o último ponto executado
+        let step = last.wrapping_sub(1) & 7;
+        let high = if step >= 6 { 8 } else { 0 };
+        match (last, step) {
+            (257..=320, 4..) => self.spr_addr[usize::from((last - 257) >> 3)] + high,
+            (1..=256 | 321..=336, 4..) => self.pat_addr | high,
+            (1..=256 | 321..=336, 2..) => self.at_addr(),
+            _ => 0x2000 | (self.v & 0x0FFF),
+        }
+    }
+
     /// $2007 avança v; o endereço incrementado fica no barramento. No meio do desenho o chip
     /// anda com o X e o Y ao mesmo tempo, em vez de somar.
-    fn inc_v(&mut self) {
+    fn step_v(&mut self) {
         if self.drawing() {
             self.inc_x();
             self.inc_y();
@@ -1443,8 +1577,13 @@ impl<'a> Ppu<'a> {
                 self.event_valid = false;
             }
             7 => {
-                self.mem_write(self.v, v);
-                self.inc_v();
+                self.port_finish();
+                if self.port_seen() {
+                    self.port_start(Some(v));
+                } else {
+                    self.mem_write(self.v, v);
+                    self.step_v();
+                }
             }
             _ => {}
         }
@@ -1458,7 +1597,8 @@ impl<'a> Ppu<'a> {
     #[inline(always)]
     fn steady(&self) -> bool {
         let rend = self.render_on();
-        self.rendering == rend && self.scrolling == rend && self.v_wait == 0
+        let waiting = self.v_wait | self.port_wait;
+        self.rendering == rend && self.scrolling == rend && waiting == 0
     }
 
     /// Quantos pontos executar para que o ponto (sl, d) seja o último (1 = o próximo).
@@ -1653,6 +1793,11 @@ impl<'a> Ppu<'a> {
             k = k.min(self.dots_until(240, 0));
             if self.v_wait != 0 {
                 k = k.min(u32::from(self.v_wait));
+            }
+            match u32::from(self.port_wait) {
+                0 => {}
+                1 => k = 1,            // `v` anda no próximo ponto
+                n => k = k.min(n - 1), // e o acesso é um ponto antes dele
             }
             if self.ctrl & 0x20 != 0 {
                 self.spr_rows_ready(16); // para `predict_spr_a12`
@@ -2293,6 +2438,7 @@ impl<'a> Ppu<'a> {
         {
             self.status |= 0x40;
         }
+        self.overflow_pass(i32::from(self.scanline), 1..257);
         if self.queue.full() {
             // quem desenha está atrasado: esta sai daqui mesmo (as linhas não dependem umas das
             // outras)
@@ -2456,7 +2602,7 @@ impl<'a> Ppu<'a> {
     ///
     /// Um jogo que espera o sprite 0 (ou o vblank) lendo $2002 em laço faria a PPU andar de
     /// poucos em poucos pontos, sempre fora dos atalhos. Na linha visível com a renderização
-    /// estável o status só muda no ponto 257 (sprites demais) e onde o sprite 0 encontra o
+    /// estável o status só muda onde a flag de sprites demais liga e onde o sprite 0 encontra o
     /// fundo, e a leitura só mexe na flag de vblank e na trava de escrita, que não entram no
     /// desenho. Então o que não chega ao fim da linha espera, se nenhum dos dois pode acontecer
     /// ali.
@@ -2475,7 +2621,7 @@ impl<'a> Ppu<'a> {
             }
             let visible = (257 - d).clamp(0, left as i32) as u32;
             if visible != 0 && self.spr0_may_hit(d, visible)
-                || d <= 257 && d + left as i32 > 257 && self.may_overflow()
+                || self.overflow_in(i32::from(self.scanline), d..d + left as i32)
             {
                 break;
             }
@@ -2483,12 +2629,6 @@ impl<'a> Ppu<'a> {
         }
         self.run(left);
         n
-    }
-
-    /// A avaliação de sprites desta linha vai ligar a flag de sprites demais?
-    fn may_overflow(&mut self) -> bool {
-        let line = i32::from(self.scanline);
-        self.status & 0x20 == 0 && self.crowded_from(line) == line
     }
 
     /// Por quantos pontos, a partir de agora, $2002 com certeza continua dando o que a última
@@ -2517,9 +2657,12 @@ impl<'a> Ppu<'a> {
             }
         }
         if self.status & 0x20 == 0 {
-            let line = self.crowded_from(if d <= 257 { sl.max(0) } else { sl + 1 });
+            let (line, dot) = self.crowded_from(sl.max(0));
+            if line == sl && dot < d {
+                return 0; // passou sem ligar (a tela estava apagada): não vale procurar a próxima
+            }
             if line < 240 {
-                room = room.min(self.dots_until(line, 257) - 1);
+                room = room.min(self.dots_until(line, dot) - 1);
             }
         }
         room
@@ -2547,6 +2690,7 @@ impl<'a> Ppu<'a> {
                     }
                     let avail = ((257 - d) as u32 >> 3).min(n >> 3);
                     self.fast_chunks(avail);
+                    self.overflow_pass(sl, d..d + avail as i32 * 8);
                     n -= avail * 8;
                     continue;
                 }
@@ -2554,6 +2698,7 @@ impl<'a> Ppu<'a> {
                     // no meio de um bloco, ou sem pontos para um inteiro: até o fim dele
                     let k = (8 - ((d - 1) & 7) as u32).min(n);
                     self.fast_dots(k);
+                    self.overflow_pass(sl, d..d + k as i32);
                     n -= k;
                     continue;
                 }

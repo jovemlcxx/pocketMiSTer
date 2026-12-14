@@ -89,6 +89,8 @@ pub struct Board<'a, const REFERENCIA: bool = false> {
     map_prev: u32,
     /// antes deste ciclo, um acesso a $2007 é só o acesso (ver [`Board::vram_plan`])
     vram_due: u32,
+    /// ciclo da última leitura de $2007 que a PPU atendeu (ver [`Board::vram_busy`])
+    vram_read_at: u32,
     pub open_bus: u8,
     pub has_cpu_cycle: bool,
     map_event: bool,
@@ -328,6 +330,9 @@ impl<'a, const R: bool> Board<'a, R> {
 
     fn io_read(&mut self, cpu: &mut Cpu, addr: u16) -> u8 {
         if addr < 0x4000 {
+            if addr & 7 == 7 && self.vram_busy(cpu) {
+                return self.ppu.io_db;
+            }
             if !R && addr & 7 == 2 {
                 self.catch_up_for_status();
             } else {
@@ -670,6 +675,7 @@ impl<const R: bool> Board<'_, R> {
         let vram = !R && addr & 0xE007 == 0x2007;
         if vram
             && self.before_vram_due(cpu)
+            && !self.vram_busy(cpu)
             && let Some(v) = self.ppu.vram_read()
         {
             cpu.stir();
@@ -728,6 +734,18 @@ impl<const R: bool> Board<'_, R> {
     #[inline(always)]
     fn before_vram_due(&self, cpu: &Cpu) -> bool {
         (cpu.cycles.wrapping_add(1).wrapping_sub(self.vram_due) as i32) < 0
+    }
+
+    /// Uma leitura de $2007 no ciclo seguinte a outra: a PPU ainda está atendendo a primeira, e a
+    /// segunda devolve o mesmo byte sem andar o endereço. Acontece com a leitura fantasma de um
+    /// índice que vira a página e com o DMC parando o CPU em cima da leitura.
+    #[inline(always)]
+    fn vram_busy(&mut self, cpu: &Cpu) -> bool {
+        let busy = cpu.cycles == self.vram_read_at.wrapping_add(1);
+        if !busy {
+            self.vram_read_at = cpu.cycles;
+        }
+        busy
     }
 
     /// Depois de um acesso completo a $2007: até que ciclo os próximos podem ser só o acesso à
@@ -893,6 +911,7 @@ impl<'a, const R: bool> Nes<'a, R> {
                 map_next: 0,
                 map_prev: 0,
                 vram_due: 0,
+                vram_read_at: 0,
                 open_bus: 0,
                 has_cpu_cycle: false,
                 map_event: false,
@@ -968,6 +987,7 @@ impl<'a, const R: bool> Nes<'a, R> {
             map_next,
             map_prev,
             vram_due,
+            vram_read_at,
             open_bus,
             has_cpu_cycle,
             map_event,
@@ -983,7 +1003,15 @@ impl<'a, const R: bool> Nes<'a, R> {
             ppu: _,
             prg_ram,
         } = &mut self.bus;
-        for r in [sync_at, ppu_master, apu_next, map_next, map_prev, vram_due] {
+        for r in [
+            sync_at,
+            ppu_master,
+            apu_next,
+            map_next,
+            map_prev,
+            vram_due,
+            vram_read_at,
+        ] {
             *r = 0;
         }
         // O Mesen liga com o relógio-mestre um ciclo adiantado e o CPU dele gasta 8 ciclos na
