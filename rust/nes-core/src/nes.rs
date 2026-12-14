@@ -212,8 +212,11 @@ impl<'a, const R: bool> Board<'a, R> {
     fn ppu_plan(&mut self) {
         if !R {
             self.ppu.irq_need = self.map.irq_need();
+            // com outro núcleo desenhando, a PPU anda de 16 em 16 linhas: o desenho sai ao longo
+            // do quadro, e não todo no fim, com este núcleo esperando
+            let lines = if self.ppu.queue.shared { 16 } else { 262 };
             // o k-ésimo ponto futuro roda quando master - 1 >= ppu_master + 4k
-            let k = self.ppu.dots_to_event(262 * 341);
+            let k = self.ppu.dots_to_event(lines * 341);
             self.sync_at = self.ppu_master.wrapping_add(PPU_DIV * k + PPU_OFFSET);
         }
     }

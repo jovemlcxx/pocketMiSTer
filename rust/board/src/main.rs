@@ -29,6 +29,7 @@ mod serial;
 mod usbh;
 mod video;
 
+use core::ops::Range;
 use core::ptr::addr_of_mut;
 use embedded_hal::digital::{InputPin, OutputPin};
 use interface::canvas::{Button, Canvas, HEIGHT, Overscan, WIDTH};
@@ -265,6 +266,9 @@ fn main() -> ! {
     if let Some(stack) = CORE1_STACK.take() {
         let _ = cores[1].spawn(stack, || video::run());
     }
+    // ele também desenha as linhas do NES (`video::draw_line`)
+    // SAFETY: NES só é usado pelo núcleo 0, e a fila está vazia.
+    unsafe { (*addr_of_mut!(NES)).bus.ppu.queue.shared = true };
     usbh::init(sys_hz);
     log!(
         "pocketMiSTer {}: {} bytes de pilha livres",
@@ -347,14 +351,14 @@ fn main() -> ! {
         let nes = unsafe { &mut *addr_of_mut!(NES) };
         let k = match choose(canvas, &mut ui, list, &mut pad1, &mut timer) {
             Choice::Game(k) => k,
-            Choice::SelfTest(from) => {
+            Choice::SelfTest(range) => {
                 match &card {
                     Some(card) if on_card > 0 && psram_len > 0 => selftest::run(
                         nes,
                         card,
                         psram_len,
                         &games[..on_card],
-                        from,
+                        range,
                         |t| pads::read_both(&mut pad1, &mut pad2, t).0 & QUIT == QUIT,
                         &mut timer,
                     ),
@@ -474,8 +478,8 @@ const QUIT: u16 = pads::snes::SELECT | pads::snes::START;
 enum Choice {
     /// abrir o jogo desta posição da lista
     Game(usize),
-    /// o PC pediu o autoteste, a partir deste jogo do cartão
-    SelfTest(usize),
+    /// o PC pediu o autoteste, com estes jogos do cartão
+    SelfTest(Range<usize>),
 }
 
 /// O frontend até escolherem um jogo ou o PC pedir o autoteste.
@@ -491,8 +495,8 @@ fn choose(
         if let Some(k) = ui.input(read_pad1(pad, timer), list) {
             return Choice::Game(k);
         }
-        if let Some(from) = serial::take_self_test() {
-            return Choice::SelfTest(from);
+        if let Some(range) = serial::take_self_test() {
+            return Choice::SelfTest(range);
         }
         video::set_monitor(ui.monitor);
         ui.draw(canvas, list, VERSION);

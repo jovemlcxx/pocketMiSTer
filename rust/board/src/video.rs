@@ -14,10 +14,13 @@
 //! - Por pista, dois canais de DMA se revezam linha a linha (um encadeia no outro); quando um
 //!   termina, a interrupção aponta-o para a linha depois da seguinte. Uma linha inteira de folga.
 //! - O núcleo 1 codifica cada linha da tela num de dois buffers, duas linhas de saída à frente.
+//!   No tempo que sobra ele desenha as linhas do NES que o núcleo 0 deixa na fila da PPU
+//!   ([`draw_line`]).
 //!
 //! Tudo aqui é acesso direto a registrador: o `unsafe` fica isolado neste arquivo, cada bloco com
 //! o seu `SAFETY`.
 
+use core::ptr::{addr_of, addr_of_mut};
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use interface::canvas::{Canvas, HEIGHT, WIDTH};
 use interface::video::Monitor;
@@ -426,6 +429,35 @@ fn DMA_IRQ_0() {
     }
 }
 
+/// Desenha uma linha do NES, se há alguma na fila da PPU ([`nes_core::line::Queue`]): é a parte
+/// do console que roda neste núcleo. Uma linha leva menos de 10 us.
+fn draw_line() {
+    // SAFETY: só campos da PPU, um a um, e nunca a PPU inteira, que o núcleo 0 está usando. A
+    // fila é feita para dois núcleos. Enquanto há linha nela o núcleo 0 não escreve `vram`,
+    // `bg_lut` nem `palette` (ver `Ppu::settle`), e a linha de `fb` que sai daqui é só desta
+    // linha da fila: ele só volta a tocar nela depois do `finish`.
+    unsafe {
+        let ppu = addr_of_mut!(crate::NES.bus.ppu);
+        let queue = &*addr_of!((*ppu).queue);
+        let Some(line) = queue.next() else { return };
+        let out = &mut *addr_of_mut!((*ppu).fb[line.row()]);
+        line.draw(
+            &*addr_of!((*ppu).vram),
+            &*addr_of!((*ppu).bg_lut),
+            &*addr_of!((*ppu).palette),
+            out,
+        );
+        queue.finish();
+    }
+}
+
+/// Espera a varredura chegar à linha absoluta `abs`, desenhando linhas do NES enquanto isso.
+fn wait_line(abs: u32) {
+    while (LINE.load(Ordering::Acquire).wrapping_sub(abs) as i32) < 0 {
+        draw_line();
+    }
+}
+
 /// Começo do quadro de tela `f` (linha absoluta da primeira linha visível).
 fn frame_start(f: u32) -> u32 {
     f * V_TOTAL
@@ -446,16 +478,12 @@ pub fn run() -> ! {
         let base = frame_start(f);
         // linhas 2..239: o buffer da linha k fica livre quando a tela passa da linha 2k-2
         for row in 2..HEIGHT {
-            while (LINE
-                .load(Ordering::Acquire)
-                .wrapping_sub(base + 2 * row as u32 - 2) as i32)
-                < 0
-            {}
+            wait_line(base + 2 * row as u32 - 2);
             encode_row(row, &layout);
         }
         // linhas 0 e 1 do próximo quadro, no fim do apagamento (o núcleo 0 copia antes)
         let next = frame_start(f + 1);
-        while (LINE.load(Ordering::Acquire).wrapping_sub(next - 5) as i32) < 0 {}
+        wait_line(next - 5);
         // troca de monitor: só aqui, com os buffers de linha parados
         let w = IMAGE_W.load(Ordering::Relaxed);
         if w != layout.width {

@@ -6,8 +6,9 @@
 use crate::roms;
 use nes_core::{Nes, trial};
 use serialport::{SerialPort, SerialPortType};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
+use std::ops::Range;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -29,8 +30,8 @@ fn on_pc(rom: &[u8]) -> Option<u32> {
     }))
 }
 
-/// A soma da imagem de cada jogo de `roms/`, pela soma do arquivo.
-fn expected() -> HashMap<u32, Option<u32>> {
+/// A soma da imagem de cada jogo de `roms/` que a placa jogou, pela soma do arquivo.
+fn expected(played: &HashSet<u32>) -> HashMap<u32, Option<u32>> {
     let games = roms::games();
     let (next, out) = (AtomicUsize::new(0), Mutex::new(HashMap::new()));
     let threads = std::thread::available_parallelism().map_or(4, usize::from);
@@ -39,9 +40,13 @@ fn expected() -> HashMap<u32, Option<u32>> {
             s.spawn(|| {
                 while let Some(p) = games.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let Ok(rom) = std::fs::read(p) else { continue };
-                    let entry = (trial::digest(trial::DIGEST, &rom), on_pc(&rom));
+                    let id = trial::digest(trial::DIGEST, &rom);
+                    if !played.contains(&id) {
+                        continue;
+                    }
+                    let image = on_pc(&rom);
                     if let Ok(mut out) = out.lock() {
-                        out.insert(entry.0, entry.1);
+                        out.insert(id, image);
                     }
                 }
             });
@@ -107,11 +112,12 @@ struct Row {
     worst: u32,
     over: u32,
     misses: u32,
-    /// a imagem é a do PC (`None`: o arquivo do cartão não está em `roms/`)
-    same: Option<bool>,
+    /// a soma do arquivo e a da imagem de todos os quadros
+    rom: u32,
+    image: u32,
 }
 
-fn parse(line: &str, pc: &HashMap<u32, Option<u32>>) -> Option<Row> {
+fn parse(line: &str) -> Option<Row> {
     let num = |k| field(line, k).and_then(|v| v.parse::<u32>().ok());
     let hex = |k| field(line, k).and_then(|v| u32::from_str_radix(v, 16).ok());
     Some(Row {
@@ -120,23 +126,41 @@ fn parse(line: &str, pc: &HashMap<u32, Option<u32>>) -> Option<Row> {
         worst: num("pior")?,
         over: num("acima")?,
         misses: num("faltas")?,
-        same: pc.get(&hex("rom")?).map(|img| *img == hex("imagem")),
+        rom: hex("rom")?,
+        image: hex("imagem")?,
     })
 }
 
-/// `cargo xtask board [--port COM5] [--from jogo]`
+/// `3,17-20,50-` -> os jogos 3, 17 a 20 e do 50 em diante.
+fn ranges(list: &str) -> Option<Vec<Range<u16>>> {
+    /// o maior número que cabe no pedido
+    const LAST: u16 = 0x3FFF;
+    list.split(',')
+        .map(|part| {
+            let (from, to) = match part.split_once('-') {
+                None => (part, part),
+                Some((from, to)) => (from, to),
+            };
+            let from = from.parse().ok()?;
+            let to = if to.is_empty() {
+                LAST
+            } else {
+                to.parse::<u16>().ok()?.checked_add(1)?
+            };
+            (from < to && to <= LAST).then_some(from..to)
+        })
+        .collect()
+}
+
+/// `cargo xtask board [--port COM5] [--games 3,17-20]`: sem `--games`, a coleção inteira.
 pub fn board(args: &[String]) -> Result<bool, String> {
     let option = |name: &str| {
         let at = args.iter().position(|a| a == name)?;
         args.get(at + 1).map(String::as_str)
     };
-    let from: u16 = match option("--from") {
-        Some(n) => n.parse().map_err(|_| "--from pede um número")?,
-        None => 0,
-    };
+    let asked = ranges(option("--games").unwrap_or("0-"))
+        .ok_or("--games pede números de jogo, como 3,17-20")?;
     let name = find_port(option("--port"))?;
-    eprintln!("jogando a coleção no PC...");
-    let pc = expected();
     let mut port = serialport::new(&name, 115_200)
         .timeout(Duration::from_millis(200))
         .dtr_on_open(false)
@@ -151,36 +175,47 @@ pub fn board(args: &[String]) -> Result<bool, String> {
     };
     // ao abrir a porta a placa repete o log guardado: passa
     while lines.next(Duration::from_millis(1500)).is_some() {}
-    lines
-        .port
-        .write_all(&[0xFE, (from & 0x7F) as u8, (from >> 7) as u8])
-        .map_err(|e| e.to_string())?;
 
     let (mut rows, mut refused) = (Vec::new(), Vec::new());
-    let mut current = String::from("(antes do primeiro jogo)");
-    loop {
-        let Some(line) = lines.next(SILENCE) else {
-            return Err(format!("a placa parou de responder em: {current}"));
-        };
-        println!("{line}");
-        if line == "autoteste: fim" {
-            break;
-        }
-        if let Some(row) = parse(&line, &pc) {
-            rows.push(row);
-        } else if line.contains(" erro=") {
-            refused.push(line);
-        } else if line.contains(" abrindo ") {
-            current = line;
+    for Range { start, end } in asked {
+        let seven = |v: u16, shift: u16| (v >> shift & 0x7F) as u8;
+        let packet = [
+            0xFE,
+            seven(start, 0),
+            seven(start, 7),
+            seven(end, 0),
+            seven(end, 7),
+        ];
+        lines.port.write_all(&packet).map_err(|e| e.to_string())?;
+        let mut current = String::from("(antes do primeiro jogo)");
+        loop {
+            let Some(line) = lines.next(SILENCE) else {
+                return Err(format!("a placa parou de responder em: {current}"));
+            };
+            println!("{line}");
+            if line == "autoteste: fim" {
+                break;
+            }
+            if let Some(row) = parse(&line) {
+                rows.push(row);
+            } else if line.contains(" erro=") {
+                refused.push(line);
+            } else if line.contains(" abrindo ") {
+                current = line;
+            }
         }
     }
 
+    eprintln!("jogando os mesmos jogos no PC...");
+    let pc = expected(&rows.iter().map(|r| r.rom).collect());
+    // `None`: o arquivo do cartão não está em `roms/`
+    let same = |r: &Row| pc.get(&r.rom).map(|image| *image == Some(r.image));
     rows.sort_by_key(|r| std::cmp::Reverse(r.worst));
     println!(
         "\n  média   pior  acima  faltas  imagem  jogo (tempos em ms, do mais pesado ao mais leve)"
     );
     for r in &rows {
-        let image = match r.same {
+        let image = match same(r) {
             Some(true) => "igual",
             Some(false) => "OUTRA",
             None => "?",
@@ -195,7 +230,7 @@ pub fn board(args: &[String]) -> Result<bool, String> {
         );
     }
     let slow = rows.iter().filter(|r| r.worst > FRAME_US).count();
-    let wrong = rows.iter().filter(|r| r.same == Some(false)).count();
+    let wrong = rows.iter().filter(|r| same(r) == Some(false)).count();
     println!(
         "\n{} jogos: {} com todo quadro dentro de {:.2} ms, {slow} com algum acima; {wrong} com imagem diferente da do PC; {} não abriram",
         rows.len() + refused.len(),
@@ -207,4 +242,17 @@ pub fn board(args: &[String]) -> Result<bool, String> {
         println!("{line}");
     }
     Ok(slow == 0 && wrong == 0 && refused.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn game_ranges() {
+        assert_eq!(
+            super::ranges("3,17-20,50-"),
+            Some(vec![3..4, 17..21, 50..0x3FFF])
+        );
+        assert_eq!(super::ranges("20-17"), None);
+        assert_eq!(super::ranges("tudo"), None);
+    }
 }
