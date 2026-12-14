@@ -9,7 +9,10 @@
 //!   printf '\377\010\000' > /dev/ttyACM0                 aperta Start (0xFF, 7 bits baixos, 5 altos)
 //!
 //! `cargo xtask board` pede o autoteste (`selftest.rs`) com o quadro 0xFE e dois números de jogo,
-//! o primeiro e o seguinte ao último, cada um do mesmo jeito: 7 bits baixos, 7 altos.
+//! o primeiro e o seguinte ao último, cada um do mesmo jeito: 7 bits baixos, 7 altos. Com 0xFD e
+//! um degrau de `clock::MODES` mais a tensão (em passos de 50 mV, 0 = a do degrau) ele reinicia a
+//! placa em outro relógio. Com 0xFC e o número de uma linha da tela, manda o que saiu nos pinos do
+//! HDMI a partir dela (`probe.rs`).
 //!
 //! Tudo roda na interrupção da USB, no núcleo 0. O resto do firmware só escreve no log e lê os
 //! botões, e o núcleo 1 (vídeo) não pode usar nada daqui.
@@ -112,6 +115,12 @@ static TEST_PAD: AtomicU16 = AtomicU16::new(0);
 /// autoteste pedido pelo PC: o primeiro jogo nos 14 bits baixos e o seguinte ao último nos 14
 /// altos (0 = nenhum pedido)
 static SELF_TEST: AtomicU32 = AtomicU32::new(0);
+/// troca de relógio pedida pelo PC, mais 1 (0 = nenhuma): o degrau nos 7 bits baixos e a tensão,
+/// em passos de 50 mV, nos altos
+static CLOCK: AtomicU32 = AtomicU32::new(0);
+
+/// linha da tela em que o PC pediu para capturar o sinal de vídeo, mais 1 (0 = nenhum pedido)
+static PROBE: AtomicU32 = AtomicU32::new(0);
 
 /// Liga a USB como porta serial. Se algo falhar a placa segue sem ela.
 pub fn init(
@@ -164,6 +173,26 @@ pub fn take_self_test() -> Option<Range<usize>> {
     (asked != 0).then_some((asked & 0x3FFF)..(asked >> 14))
 }
 
+/// O degrau de relógio que o PC pediu e a tensão, em milivolts (0 = a do degrau).
+pub fn take_clock() -> Option<(usize, u32)> {
+    let asked = CLOCK.swap(0, Ordering::Relaxed).checked_sub(1)?;
+    Some(((asked & 0x7F) as usize, (asked >> 7) * 50))
+}
+
+/// A linha da tela a partir da qual o PC pediu o sinal de vídeo.
+pub fn take_probe() -> Option<u32> {
+    PROBE.swap(0, Ordering::Relaxed).checked_sub(1)
+}
+
+/// Espera o PC levar tudo o que está no log, ou fechar a porta.
+pub fn flush() {
+    while cortex_m::interrupt::free(|cs| {
+        let log = LOG.borrow(cs).borrow();
+        let usb = USB.borrow(cs).borrow();
+        log.sent < log.written && usb.as_ref().is_some_and(|u| u.open)
+    }) {}
+}
+
 /// Destino do `log!`.
 pub struct Log;
 
@@ -191,23 +220,25 @@ macro_rules! log {
 }
 pub(crate) use log;
 
-/// Um byte vindo do PC. Quadros: 0xFF (botões) e 2 bytes de valor, ou 0xFE (autoteste) e 4; cada
-/// um leva 7 bits (< 0x80), os mais baixos primeiro.
+/// Um byte vindo do PC. Quadros: 0xFF (botões), 0xFD (relógio) e 0xFC (sinal de vídeo) com 2
+/// bytes de valor, e 0xFE (autoteste) com 4; cada um leva 7 bits (< 0x80), os mais baixos
+/// primeiro.
 fn rx(rx: &mut Rx, b: u8) {
     match (rx.n, b) {
-        (_, 0xFE | 0xFF) => (rx.kind, rx.n, rx.value) = (b, 1, 0),
+        (_, 0xFC..=0xFF) => (rx.kind, rx.n, rx.value) = (b, 1, 0),
         (1.., b) if b < 0x80 => {
             rx.value |= u32::from(b) << (7 * (rx.n - 1));
             rx.n += 1;
-            let full = if rx.kind == 0xFF { 3 } else { 5 };
+            let full = if rx.kind == 0xFE { 5 } else { 3 };
             if rx.n < full {
                 return;
             }
             rx.n = 0;
-            if rx.kind == 0xFF {
-                TEST_PAD.store(rx.value as u16 & 0x0FFF, Ordering::Relaxed);
-            } else {
-                SELF_TEST.store(rx.value, Ordering::Relaxed);
+            match rx.kind {
+                0xFF => TEST_PAD.store(rx.value as u16 & 0x0FFF, Ordering::Relaxed),
+                0xFE => SELF_TEST.store(rx.value, Ordering::Relaxed),
+                0xFD => CLOCK.store(rx.value + 1, Ordering::Relaxed),
+                _ => PROBE.store(rx.value + 1, Ordering::Relaxed),
             }
         }
         _ => rx.n = 0,

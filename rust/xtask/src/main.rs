@@ -6,6 +6,7 @@
 //!   identity                PPU rápida contra a referência, quadro a quadro (imagem, RAM, ciclos)
 //!   mesen Mesen.exe roms    nes-core contra o Mesen2, linha a linha da imagem em cada quadro
 //!   board                   autoteste da placa: todo jogo do cartão, com o tempo e a imagem conferidos
+//!   signal [saida.png]      o sinal de vídeo nos pinos da placa, conferido e gravado como imagem
 //!   clip rom saida INICIO   vídeo de 60 quadros 4:3 (precisa do ffmpeg)
 //!   schematic [pasta]       os dois SVGs do manual (hardware/)
 //!   pack saida.bin roms     jogos para gravar na flash da placa (picotool load -o 0x10800000)
@@ -20,6 +21,7 @@ mod mesen;
 mod pack;
 mod roms;
 mod schematic;
+mod signal;
 mod simulate;
 mod uf2;
 
@@ -34,6 +36,7 @@ fn main() -> ExitCode {
         Some("identity") => checks::identity(rest),
         Some("mesen") => mesen::mesen(rest),
         Some("board") => board::board(rest),
+        Some("signal") => signal::signal(rest),
         Some("clip") => clip::clip(rest),
         Some("schematic") => schematic::schematic(rest),
         Some("pack") => pack::pack(rest),
@@ -43,7 +46,7 @@ fn main() -> ExitCode {
         Some("uf2") => uf2::uf2(rest),
         _ => {
             eprintln!(
-                "uso: cargo xtask <nestest|blargg|identity|mesen|board|clip|schematic|pack|simulate|background|backgrounds|uf2> [args]"
+                "uso: cargo xtask <nestest|blargg|identity|mesen|board|signal|clip|schematic|pack|simulate|background|backgrounds|uf2> [args]"
             );
             return ExitCode::from(2);
         }

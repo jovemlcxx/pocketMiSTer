@@ -6,7 +6,7 @@
 //! caber num quadro de tela.
 
 use crate::serial::log;
-use crate::{alive, psram, sd, video, xip_clear, xip_misses};
+use crate::{alive, clock, psram, sd, video, xip_clear, xip_misses};
 use core::ops::Range;
 use embedded_hal::delay::DelayNs;
 use interface::canvas::Overscan;
@@ -63,6 +63,7 @@ pub fn run<D: DelayNs + Copy>(
         let mut overscan = Overscan::default();
         let (mut sum, mut worst, mut worst_at, mut over) = (0u64, 0u32, 0u32, 0u32);
         let (mut misses, mut image) = (0u64, trial::DIGEST);
+        let late = video::late();
         for f in 0..trial::FRAMES {
             let start = timer.get_counter();
             xip_clear();
@@ -90,7 +91,7 @@ pub fn run<D: DelayNs + Copy>(
         }
         nes.eject();
         log!(
-            "autoteste: n={} rom={:08x} abrir={} media={} pior={} quadro={} acima={} faltas={} imagem={:08x} nome={}",
+            "autoteste: n={} rom={:08x} abrir={} media={} pior={} quadro={} acima={} faltas={} tarde={} aqueceu={} imagem={:08x} nome={}",
             n,
             id,
             load_ms,
@@ -99,6 +100,8 @@ pub fn run<D: DelayNs + Copy>(
             worst_at,
             over,
             misses / u64::from(trial::FRAMES),
+            video::late() - late,
+            clock::warming(),
             image,
             name
         );

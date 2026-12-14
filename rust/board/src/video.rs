@@ -1,12 +1,15 @@
 //! Vídeo DVI 640x480 a 60 Hz pelo PIO0 nos GPIO 32-39 da Waveshare RP2350-PiZero (pares TMDS em
 //! 36/37, 34/35, 32/33 e o clock em 38/39, como o pico-infonesPlus). Roda inteiro no núcleo 1.
 //!
-//! - Relógio do sistema = 252 MHz = 10 x 25,2 MHz: o PIO solta um bit TMDS por ciclo.
-//! - Cada pista tem uma máquina do PIO que faz `out pins, 2`: cada palavra do FIFO leva um
-//!   símbolo TMDS de 10 bits já expandido em pares (bit, bit negado) = 20 bits, um por pixel.
-//! - Só se usam símbolos TMDS com 5 uns e 5 zeros (as cores são levadas ao valor mais próximo que
-//!   tem um): o sinal fica balanceado sem contar disparidade, e cada pixel vira uma consulta de
-//!   tabela.
+//! - O PIO solta um bit TMDS por ciclo: o relógio de pixel é um décimo do relógio do sistema. Com
+//!   252 MHz ele é o do 640x480 comum (25,2 MHz); acima disso a linha ganha pontos apagados, e
+//!   continua durando o mesmo tempo ([`line_words`]).
+//! - Cada pista tem uma máquina do PIO que salta para o próximo bit (`out pc, 1`, o truque do
+//!   PicoDVI): o endereço da instrução é o bit que sai, e o lado dela põe o par diferencial. Cada
+//!   palavra do FIFO leva dois símbolos TMDS de 10 bits, que são dois pontos da tela: com ela
+//!   dobrada, uma coluna.
+//! - Os dois símbolos de uma palavra se compensam: juntos têm 10 uns e 10 zeros ([`LEVEL`]). O
+//!   sinal fica balanceado sem contar disparidade, e cada cor vira uma consulta de tabela.
 //! - A tela é a do frontend (`interface::canvas`): 320x240 índices numa paleta de 256 cores, que
 //!   sai dobrada (640x480). No jogo, a imagem do NES (256x240) fica no meio dela, preto dos lados.
 //! - Monitor que estica o 640x480 para a largura toda (16:9, 21:9): a tela sai apertada no meio
@@ -20,6 +23,8 @@
 //! Tudo aqui é acesso direto a registrador: o `unsafe` fica isolado neste arquivo, cada bloco com
 //! o seu `SAFETY`.
 
+use crate::clock;
+use core::ops::Range;
 use core::ptr::{addr_of, addr_of_mut};
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use interface::canvas::{Canvas, HEIGHT, WIDTH};
@@ -28,11 +33,13 @@ use nes_core::ppu::{H, W};
 use rp235x_hal::pac;
 use rp235x_hal::pac::interrupt;
 
-/// pontos por linha e linhas por quadro (VESA 640x480@60, pixel de 25,2 MHz)
+/// pontos da imagem por linha
 const H_ACTIVE: usize = 640;
-const H_FRONT: usize = 16;
-const H_SYNC: usize = 96;
-const H_TOTAL: usize = 800;
+/// as palavras deles (dois pontos em cada), e o máximo de uma linha inteira, com o apagamento
+const ACTIVE: usize = H_ACTIVE / 2;
+const MAX_WORDS: usize = line_words(clock::MODES[clock::OVERCLOCK].hz());
+/// linhas por quadro do 640x480 a 60 Hz (VESA), e quantas por segundo
+const LINES_PER_SECOND: u32 = 60 * V_TOTAL;
 const V_ACTIVE: u32 = 480;
 const V_FRONT: u32 = 10;
 const V_SYNC: u32 = 2;
@@ -60,11 +67,13 @@ const CTRL: [u16; 4] = [
 /// [`show_nes`] e [`show_canvas`]); o núcleo 1 só volta a ler na linha 520.
 static mut DISPLAY: [[u8; WIDTH]; HEIGHT] = [[0; WIDTH]; HEIGHT];
 /// buffers de linha: [buffer][pista][palavra]
-static mut LINES: [[[u32; H_TOTAL]; 3]; 2] = [[[0; H_TOTAL]; 3]; 2];
-/// linha de apagamento vertical e linha de sincronismo vertical, por pista
-static mut BLANK: [[u32; H_TOTAL]; 3] = [[0; H_TOTAL]; 3];
-static mut VSYNC: [[u32; H_TOTAL]; 3] = [[0; H_TOTAL]; 3];
-/// cor da paleta (256) -> palavra de cada pista
+static mut LINES: [[[u32; MAX_WORDS]; 3]; 2] = [[[0; MAX_WORDS]; 3]; 2];
+/// Linha de apagamento vertical e linha de sincronismo vertical da pista 0, a que leva os
+/// sincronismos. As outras duas repetem `IDLE` a linha toda.
+static mut BLANK: [u32; MAX_WORDS] = [0; MAX_WORDS];
+static mut VSYNC: [u32; MAX_WORDS] = [0; MAX_WORDS];
+static mut IDLE: u32 = word(CTRL[0], CTRL[0]);
+/// cor da paleta (256) -> palavra de cada pista, com o mesmo símbolo duas vezes
 static mut COLOR: [[u32; 3]; 256] = [[0; 3]; 256];
 /// As colunas da tela fora da imagem do NES têm o que um menu deixou: o jogo só copia a imagem
 /// dele, e apaga os lados uma vez. Só o núcleo 0 usa.
@@ -78,71 +87,53 @@ static IMAGE_W: AtomicU32 = AtomicU32::new(H_ACTIVE as u32);
 static LINE: AtomicU32 = AtomicU32::new(0);
 /// linha absoluta que cada canal de DMA vai mandar na próxima vez
 static mut NEXT: [u32; 6] = [0; 6];
+/// linhas da tela que ficaram prontas tarde demais (saíram com o conteúdo de duas antes)
+static LATE: AtomicU32 = AtomicU32::new(0);
 
-/// Codificação TMDS de `d` com disparidade 0; `Some` só se o símbolo tem 5 uns.
-const fn tmds_balanced(d: u8) -> Option<u16> {
+/// Símbolo TMDS do valor `d`, sempre com os bits 8 e 9 diferentes um do outro.
+const fn tmds(d: u8) -> u16 {
     let n1 = d.count_ones();
     let xnor = n1 > 4 || (n1 == 4 && d & 1 == 0);
-    let mut q: u16 = (d & 1) as u16;
+    let mut q = (d & 1) as u16;
     let mut i = 1;
     while i < 8 {
-        let prev = (q >> (i - 1)) & 1;
-        let di = ((d >> i) & 1) as u16;
-        let b = if xnor { !(prev ^ di) & 1 } else { prev ^ di };
-        q |= b << i;
+        q |= ((q >> (i - 1) ^ (d >> i) as u16 ^ xnor as u16) & 1) << i;
         i += 1;
     }
-    let q8: u16 = if xnor { 0 } else { 1 };
-    let low = q & 0xFF;
-    let data = if q8 == 1 { low } else { !low & 0xFF };
-    let sym = data | (q8 << 8) | ((1 - q8) << 9);
-    if sym.count_ones() == 5 {
-        Some(sym)
-    } else {
-        None
-    }
+    if xnor { !q & 0xFF | 0x200 } else { q | 0x100 }
 }
 
-/// Símbolo balanceado do valor mais próximo de `v`.
-const fn tmds_near(v: u8) -> u16 {
-    let mut dist = 0u16;
-    loop {
-        if v as u16 >= dist
-            && let Some(s) = tmds_balanced((v as u16 - dist) as u8)
-        {
-            return s;
-        }
-        if v as u16 + dist <= 255
-            && let Some(s) = tmds_balanced((v as u16 + dist) as u8)
-        {
-            return s;
-        }
-        dist += 1;
-    }
+/// Uma palavra do FIFO com os símbolos de dois pontos. O primeiro a sair fica nos bits de baixo
+/// ([`FIRST`]).
+const fn word(first: u16, second: u16) -> u32 {
+    first as u32 | (second as u32) << 10
 }
-
-/// Símbolo de 10 bits -> 20 bits em pares (bit, bit negado), o primeiro a sair no bit 0.
-const fn expand(sym: u16) -> u32 {
-    let mut w = 0u32;
-    let mut i = 0;
-    while i < 10 {
-        let b = ((sym >> i) & 1) as u32;
-        w |= (b << (2 * i)) | ((1 - b) << (2 * i + 1));
-        i += 1;
-    }
-    w
-}
+/// os bits do primeiro dos dois pontos de uma palavra
+const FIRST: u32 = 0x3FF;
 
 /// A palavra de cada nível de cor (0-255), calculada na compilação: trocar a paleta é só consulta.
+/// O segundo símbolo é o primeiro com os 8 bits de dados trocados, que é o código do valor com o
+/// bit mais baixo trocado: um nível de diferença, que não se vê.
 const LEVEL: [u32; 256] = {
     let mut t = [0u32; 256];
     let mut v = 0;
     while v < 256 {
-        t[v] = expand(tmds_near(v as u8));
+        let sym = tmds(v as u8);
+        t[v] = word(sym, sym ^ 0xFF);
+        // dez uns e dez zeros
+        assert!(t[v].count_ones() == 10);
         v += 1;
     }
     t
 };
+
+/// Quantas palavras dura uma linha com o relógio do sistema em `sys_hz`. A 252 MHz são os 800
+/// pontos do padrão; com mais relógio cabem mais pontos na mesma duração, todos apagados.
+const fn line_words(sys_hz: u32) -> usize {
+    // 10 bits por ponto, 2 pontos por palavra, arredondado
+    let per_second = 20 * LINES_PER_SECOND;
+    ((sys_hz + per_second / 2) / per_second) as usize
+}
 
 /// Refaz a tabela de cores a partir de uma paleta RGB.
 ///
@@ -164,24 +155,25 @@ unsafe fn set_palette(p: &[[u8; 3]; 256]) {
 /// Controle da pista `lane` com os sincronismos no nível dado (true = pulso, polaridade negativa).
 fn ctrl(lane: usize, hsync: bool, vsync: bool) -> u32 {
     if lane == 0 {
-        let c0 = u16::from(!hsync);
-        let c1 = u16::from(!vsync);
-        expand(CTRL[usize::from((c1 << 1) | c0)])
+        let sym = CTRL[usize::from(!vsync) << 1 | usize::from(!hsync)];
+        word(sym, sym)
     } else {
-        expand(CTRL[0])
+        word(CTRL[0], CTRL[0])
     }
 }
 
-/// Fim da linha (apagamento horizontal) a partir da posição 640.
-fn hblank(line: &mut [u32; H_TOTAL], lane: usize, vsync: bool) {
-    for (i, w) in line[H_ACTIVE..].iter_mut().enumerate() {
-        let in_sync = (H_FRONT..H_FRONT + H_SYNC).contains(&i);
-        *w = ctrl(lane, in_sync, vsync);
+/// Fim da linha (apagamento horizontal), depois dos pontos da imagem. A borda e o pulso são a
+/// mesma parte da linha que no 640x480 comum (16 e 96 de 800 pontos); o resto fica depois.
+fn hblank(line: &mut [u32], lane: usize, vsync: bool) {
+    let front = line.len() / 50;
+    let sync = front..front + line.len() * 3 / 25;
+    for (i, w) in line[ACTIVE..].iter_mut().enumerate() {
+        *w = ctrl(lane, sync.contains(&i), vsync);
     }
 }
 
-/// Monta as tabelas e as linhas fixas.
-fn build_tables() {
+/// Monta as tabelas e as linhas fixas, com `words` palavras por linha.
+fn build_tables(words: usize) {
     let black = LEVEL[0];
     // SAFETY: isto roda antes do vídeo ligar; o núcleo 0 só escreve na tela depois da linha 480,
     // que ainda não passou.
@@ -191,33 +183,68 @@ fn build_tables() {
             l.fill(BLACK);
         }
         let lines = &mut *core::ptr::addr_of_mut!(LINES);
+        for buf in lines.iter_mut() {
+            for (lane, line) in buf.iter_mut().enumerate() {
+                line[..ACTIVE].fill(black);
+                hblank(&mut line[..words], lane, false);
+            }
+        }
         let blank = &mut *core::ptr::addr_of_mut!(BLANK);
         let vsync = &mut *core::ptr::addr_of_mut!(VSYNC);
-        for lane in 0..3 {
-            for buf in lines.iter_mut() {
-                buf[lane][..H_ACTIVE].fill(black);
-                hblank(&mut buf[lane], lane, false);
-            }
-            blank[lane][..H_ACTIVE].fill(ctrl(lane, false, false));
-            hblank(&mut blank[lane], lane, false);
-            vsync[lane][..H_ACTIVE].fill(ctrl(lane, false, true));
-            hblank(&mut vsync[lane], lane, true);
+        for (line, on) in [(blank, false), (vsync, true)] {
+            line[..ACTIVE].fill(ctrl(0, false, on));
+            hblank(&mut line[..words], 0, on);
         }
     }
 }
 
-/// Endereço da linha absoluta `abs` para a pista `lane`.
-fn line_addr(abs: u32, lane: usize) -> u32 {
+/// De onde o DMA da pista `lane` tira a linha absoluta `abs`: o endereço, e se ele anda (`false`:
+/// a mesma palavra a linha toda).
+fn line_source(abs: u32, lane: usize) -> (u32, bool) {
     let l = abs % V_TOTAL;
     // SAFETY: só se tira o endereço; o conteúdo é escrito pelo núcleo 1 fora da janela de leitura.
     unsafe {
         if l < V_ACTIVE {
-            core::ptr::addr_of!(LINES[((l / 2) & 1) as usize][lane]) as u32
+            let line = core::ptr::addr_of!(LINES[((l / 2) & 1) as usize][lane]);
+            (line as u32, true)
+        } else if lane != 0 {
+            (core::ptr::addr_of!(IDLE) as u32, false)
         } else if (V_ACTIVE + V_FRONT..V_ACTIVE + V_FRONT + V_SYNC).contains(&l) {
-            core::ptr::addr_of!(VSYNC[lane]) as u32
+            (core::ptr::addr_of!(VSYNC) as u32, true)
         } else {
-            core::ptr::addr_of!(BLANK[lane]) as u32
+            (core::ptr::addr_of!(BLANK) as u32, true)
         }
+    }
+}
+
+/// Prepara o canal de DMA `ch`, parado, para a linha absoluta `abs`.
+///
+/// # Safety
+/// Só o núcleo 1, e só com o canal parado.
+unsafe fn aim(dma: &pac::dma::RegisterBlock, ch: usize, abs: u32) {
+    let lane = ch / 2;
+    let (addr, moves) = line_source(abs, lane);
+    let c = dma.ch(ch);
+    // SAFETY: garantido por quem chama; o registrador `al1_ctrl` não dispara o canal.
+    unsafe {
+        c.ch_read_addr().write(|w| w.bits(addr));
+        c.ch_al1_ctrl().write(|w| {
+            w.en()
+                .set_bit()
+                .high_priority()
+                .set_bit()
+                .data_size()
+                .size_word()
+                .incr_read()
+                .bit(moves)
+                .incr_write()
+                .clear_bit()
+                // os dois canais da pista se revezam: cada um encadeia no outro
+                .chain_to()
+                .bits((ch ^ 1) as u8)
+                .treq_sel()
+                .bits(lane as u8) // DREQ_PIO0_TX0 + pista
+        });
     }
 }
 
@@ -225,26 +252,25 @@ fn line_addr(abs: u32, lane: usize) -> u32 {
 struct Layout {
     /// o pedido em [`IMAGE_W`] de que saiu
     width: u32,
-    /// pontos antes da imagem e onde ela acaba
-    x0: usize,
-    end: usize,
-    /// pontos de saída de cada coluna da tela: 2 no 4:3 cheio; 1 ou 2 quando ela sai apertada
-    rep: [u8; WIDTH],
+    /// as palavras da linha que a imagem ocupa
+    image: Range<usize>,
+    /// a coluna da tela em cada um dos dois pontos de cada palavra
+    columns: [[u16; 2]; ACTIVE],
 }
 
 impl Layout {
     fn new(width: u32) -> Self {
-        let w = (width as usize).clamp(WIDTH, H_ACTIVE);
-        let mut rep = [0u8; WIDTH];
-        for (x, r) in rep.iter_mut().enumerate() {
-            *r = ((x + 1) * w / WIDTH - x * w / WIDTH) as u8;
+        let words = (width as usize).clamp(WIDTH, H_ACTIVE) / 2;
+        let mut columns = [[0u16; 2]; ACTIVE];
+        for (k, word) in columns[..words].iter_mut().enumerate() {
+            // o ponto `x` da imagem, de `2 * words`, mostra a coluna em que ele cai
+            *word = [2 * k, 2 * k + 1].map(|x| (x * WIDTH / (2 * words)) as u16);
         }
-        let x0 = (H_ACTIVE - w) / 2;
+        let x0 = (ACTIVE - words) / 2;
         Layout {
             width,
-            x0,
-            end: x0 + w,
-            rep,
+            image: x0..x0 + words,
+            columns,
         }
     }
 }
@@ -258,40 +284,39 @@ unsafe fn clear_sides(layout: &Layout) {
     // SAFETY: garantido por quem chama.
     let lines = unsafe { &mut *core::ptr::addr_of_mut!(LINES) };
     for lane in lines.iter_mut().flatten() {
-        lane[..layout.x0].fill(black);
-        lane[layout.end..H_ACTIVE].fill(black);
+        lane[..layout.image.start].fill(black);
+        lane[layout.image.end..ACTIVE].fill(black);
     }
 }
 
-/// Codifica a linha `row` da tela no buffer dela, cada ponto repetido como `layout` manda.
+/// Codifica a linha `row` da tela no buffer dela, com as colunas onde `layout` manda.
 fn encode_row(row: usize, layout: &Layout) {
     // SAFETY: o buffer `row & 1` não está saindo agora (ver `run`), e DISPLAY e COLOR só são
     // escritos pelo núcleo 0 fora da janela em que o núcleo 1 lê.
     unsafe {
         let color = &*core::ptr::addr_of!(COLOR);
         let src = &(*core::ptr::addr_of!(DISPLAY))[row];
-        let buf = &mut (*core::ptr::addr_of_mut!(LINES))[row & 1];
-        let mut j = layout.x0;
-        // sempre dois pontos, sem desvio no laço; com 1 o segundo é coberto pelo ponto seguinte
-        for (&c, &n) in src.iter().zip(&layout.rep) {
-            let w = color[usize::from(c)];
-            for lane in 0..3 {
-                buf[lane][j] = w[lane];
-                buf[lane][j + 1] = w[lane];
+        let lines = &mut (*core::ptr::addr_of_mut!(LINES))[row & 1];
+        let [blue, green, red] = lines.each_mut().map(|l| &mut l[layout.image.clone()]);
+        let out = blue.iter_mut().zip(green).zip(red);
+        if layout.width as usize == H_ACTIVE {
+            // a tela dobrada: cada coluna é uma palavra
+            for (((b, g), r), &c) in out.zip(src) {
+                [*b, *g, *r] = color[usize::from(c)];
             }
-            j += usize::from(n);
-        }
-        // o segundo ponto da última coluna, se ela tem um só, caiu na faixa preta
-        if layout.end < H_ACTIVE {
-            for lane in buf.iter_mut() {
-                lane[layout.end] = LEVEL[0];
+        } else {
+            for (((b, g), r), &[x, y]) in out.zip(&layout.columns) {
+                let first = &color[usize::from(src[usize::from(x)])];
+                let second = &color[usize::from(src[usize::from(y)])];
+                let mix = |lane: usize| first[lane] & FIRST | second[lane] & !FIRST;
+                [*b, *g, *r] = [mix(0), mix(1), mix(2)];
             }
         }
     }
 }
 
-/// Configura PIO0 e DMA e liga o vídeo. Roda no núcleo 1.
-fn start() {
+/// Configura PIO0 e DMA, com linhas de `words` palavras, e liga o vídeo. Roda no núcleo 1.
+fn start(words: usize) {
     // SAFETY: o núcleo 1 é dono do PIO0, dos canais de DMA 0-5 e dos pinos 32-39 (o núcleo 0 não
     // os toca); os registradores são escritos como o datasheet manda, com o PIO e o DMA parados.
     unsafe {
@@ -325,10 +350,13 @@ fn start() {
         let pio = &p.PIO0;
         pio.ctrl().write(|w| w.bits(0));
         pio.gpiobase().write(|w| w.bits(u32::from(GPIO_BASE)));
-        // programa 0 (pistas): `out pins, 2`; programa 1-2 (clock): `set pins, 01 [4]`, `set pins, 10 [4]`
-        pio.instr_mem(0).write(|w| w.bits(0x6002));
-        pio.instr_mem(1).write(|w| w.bits(0xE401));
-        pio.instr_mem(2).write(|w| w.bits(0xE402));
+        // Pistas, nas instruções 0 e 1: `out pc, 1` com o lado 10 na 0 e 01 na 1. O bit que sai é
+        // o endereço da próxima, e o lado dela é o par diferencial desse bit (o primeiro pino é o
+        // positivo).
+        // Relógio, nas 2 e 3: `set pins, 01 [4]`, `set pins, 10 [4]`.
+        for (at, code) in [0x70A1, 0x68A1, 0xE401, 0xE402].into_iter().enumerate() {
+            pio.instr_mem(at).write(|w| w.bits(code));
+        }
         #[expect(
             clippy::needless_range_loop,
             reason = "sm é o número da máquina do PIO"
@@ -336,10 +364,10 @@ fn start() {
         for sm in 0..4usize {
             let s = pio.sm(sm);
             s.sm_clkdiv().write(|w| w.bits(1 << 16));
-            let (pin, out, wrap_bottom, wrap_top, start) = if sm < 3 {
-                (PIN_LANE[sm] - GPIO_BASE, true, 0u32, 0u32, 0u32)
+            let (pin, lane, wrap_bottom, wrap_top, start) = if sm < 3 {
+                (PIN_LANE[sm] - GPIO_BASE, true, 0u32, 1u32, 0u32)
             } else {
-                (PIN_CLOCK - GPIO_BASE, false, 1, 2, 1)
+                (PIN_CLOCK - GPIO_BASE, false, 2, 3, 2)
             };
             s.sm_execctrl()
                 .write(|w| w.bits((wrap_top << 12) | (wrap_bottom << 7)));
@@ -347,8 +375,9 @@ fn start() {
             s.sm_shiftctrl()
                 .write(|w| w.bits((1 << 30) | (20 << 25) | (1 << 19) | (1 << 17)));
             let pin = u32::from(pin);
-            let pinctrl = if out {
-                (2 << 20) | pin
+            // pistas: 2 pinos de lado (SIDESET); relógio: 2 pinos de SET
+            let pinctrl = if lane {
+                (2 << 29) | (pin << 10)
             } else {
                 (2 << 26) | (pin << 5)
             };
@@ -359,36 +388,17 @@ fn start() {
             s.sm_instr().write(|w| w.bits(start)); // jmp para o começo do programa
         }
 
-        // DMA: canais 2*pista e 2*pista+1 se revezam; cada um encadeia no outro
+        // DMA: canais 2*pista e 2*pista+1 se revezam
         let dma = &p.DMA;
         for lane in 0..3usize {
             for k in 0..2usize {
                 let ch = lane * 2 + k;
-                let partner = lane * 2 + (1 - k);
                 let c = dma.ch(ch);
                 c.ch_write_addr()
                     .write(|w| w.bits(pio.txf(lane).as_ptr() as u32));
-                c.ch_trans_count().write(|w| w.bits(H_TOTAL as u32));
-                NEXT[ch] = k as u32;
-                c.ch_read_addr()
-                    .write(|w| w.bits(line_addr(k as u32, lane)));
+                c.ch_trans_count().write(|w| w.bits(words as u32));
+                aim(dma, ch, k as u32);
                 NEXT[ch] = k as u32 + 2;
-                c.ch_al1_ctrl().write(|w| {
-                    w.en()
-                        .set_bit()
-                        .high_priority()
-                        .set_bit()
-                        .data_size()
-                        .size_word()
-                        .incr_read()
-                        .set_bit()
-                        .incr_write()
-                        .clear_bit()
-                        .chain_to()
-                        .bits(partner as u8)
-                        .treq_sel()
-                        .bits(lane as u8) // DREQ_PIO0_TX0 + pista
-                });
             }
         }
         dma.inte0().write(|w| w.bits(0b11_1111));
@@ -415,14 +425,11 @@ fn DMA_IRQ_0() {
         #[expect(clippy::needless_range_loop, reason = "ch é o número do canal de DMA")]
         for ch in 0..6usize {
             if done & (1 << ch) != 0 {
-                let lane = ch / 2;
-                if lane == 0 {
+                if ch / 2 == 0 {
                     // a linha que este canal acabou de mandar + 1 é a que sai agora
                     LINE.store(next[ch] - 1, Ordering::Release);
                 }
-                dma.ch(ch)
-                    .ch_read_addr()
-                    .write(|w| w.bits(line_addr(next[ch], lane)));
+                aim(dma, ch, next[ch]);
                 next[ch] += 2;
             }
         }
@@ -464,15 +471,16 @@ fn frame_start(f: u32) -> u32 {
 }
 
 /// Laço do núcleo 1: liga o vídeo e codifica as linhas da tela à frente da varredura.
-pub fn run() -> ! {
-    build_tables();
+pub fn run(sys_hz: u32) -> ! {
+    let words = line_words(sys_hz).min(MAX_WORDS);
+    build_tables(words);
     let mut layout = Layout::new(IMAGE_W.load(Ordering::Relaxed));
     // SAFETY: o vídeo ainda não ligou.
     unsafe { clear_sides(&layout) };
     for row in 0..2 {
         encode_row(row, &layout);
     }
-    start();
+    start(words);
     let mut f = 0u32;
     loop {
         let base = frame_start(f);
@@ -480,6 +488,10 @@ pub fn run() -> ! {
         for row in 2..HEIGHT {
             wait_line(base + 2 * row as u32 - 2);
             encode_row(row, &layout);
+            let out = base + 2 * row as u32;
+            if LINE.load(Ordering::Acquire).wrapping_sub(out) as i32 >= 0 {
+                LATE.store(LATE.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
+            }
         }
         // linhas 0 e 1 do próximo quadro, no fim do apagamento (o núcleo 0 copia antes)
         let next = frame_start(f + 1);
@@ -501,6 +513,18 @@ pub fn run() -> ! {
 /// linha (ver `interface::video::Monitor`). Pode ser chamado a qualquer hora.
 pub fn set_monitor(m: Monitor) {
     IMAGE_W.store(m.width(H_ACTIVE) as u32, Ordering::Relaxed);
+}
+
+/// Quantas linhas saíram atrasadas desde o boot.
+pub fn late() -> u32 {
+    LATE.load(Ordering::Relaxed)
+}
+
+/// Espera a varredura entrar na linha `line` da tela (0 a 524).
+pub fn wait_screen_line(line: u32) {
+    let there = || LINE.load(Ordering::Acquire) % V_TOTAL == line % V_TOTAL;
+    while there() {}
+    while !there() {}
 }
 
 /// Quantas linhas depois do começo do apagamento a cópia do jogo ainda pode começar. O núcleo 1
@@ -560,16 +584,4 @@ pub fn show_canvas(t: &Canvas) {
         *core::ptr::addr_of_mut!(DISPLAY) = t.px;
     }
     SIDES_DIRTY.store(true, Ordering::Relaxed);
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn balanced_symbols() {
-        for v in 0..=255u8 {
-            if let Some(s) = super::tmds_balanced(v) {
-                assert_eq!(s.count_ones(), 5);
-            }
-        }
-    }
 }
