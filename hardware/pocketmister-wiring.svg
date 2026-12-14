@@ -25,16 +25,16 @@
 <text x="311" y="186" font-size="10.5" font-family="'Barlow Semi Condensed','Arial Narrow',sans-serif" font-weight="600" fill="#1b2632" text-anchor="start" transform="rotate(-90 311 186)">6 · GND</text>
 <rect x="327" y="235" width="22" height="22" rx="3" fill="#2f9e44" stroke="#ffffff" stroke-width="1"/>
 <rect x="334" y="242" width="8" height="8" fill="#d9b45f"/>
-<text x="342" y="270" font-size="10.5" font-family="'Barlow Semi Condensed','Arial Narrow',sans-serif" font-weight="400" fill="#4d5b69" text-anchor="end" transform="rotate(-90 342 270)">7 · GPIO4</text>
+<text x="342" y="270" font-size="10.5" font-family="'Barlow Semi Condensed','Arial Narrow',sans-serif" font-weight="400" fill="#4d5b69" text-anchor="end" transform="rotate(-90 342 270)">7 · GPIO14</text>
 <rect x="327" y="199" width="22" height="22" rx="3" fill="#2f9e44" stroke="#ffffff" stroke-width="1"/>
 <rect x="334" y="206" width="8" height="8" fill="#d9b45f"/>
-<text x="342" y="186" font-size="10.5" font-family="'Barlow Semi Condensed','Arial Narrow',sans-serif" font-weight="400" fill="#4d5b69" text-anchor="start" transform="rotate(-90 342 186)">8 · GPIO14</text>
+<text x="342" y="186" font-size="10.5" font-family="'Barlow Semi Condensed','Arial Narrow',sans-serif" font-weight="400" fill="#4d5b69" text-anchor="start" transform="rotate(-90 342 186)">8 · GPIO4</text>
 <rect x="373" y="235" width="22" height="22" rx="3" fill="#2b2d31" stroke="#ffffff" stroke-width="1"/>
 <rect x="380" y="242" width="8" height="8" fill="#d9b45f"/>
 <text x="388" y="270" font-size="10.5" font-family="'Barlow Semi Condensed','Arial Narrow',sans-serif" font-weight="400" fill="#4d5b69" text-anchor="end" transform="rotate(-90 388 270)">9 · GND</text>
 <rect x="373" y="199" width="22" height="22" rx="3" fill="#2f9e44" stroke="#ffffff" stroke-width="1"/>
 <rect x="380" y="206" width="8" height="8" fill="#d9b45f"/>
-<text x="388" y="186" font-size="10.5" font-family="'Barlow Semi Condensed','Arial Narrow',sans-serif" font-weight="400" fill="#4d5b69" text-anchor="start" transform="rotate(-90 388 186)">10 · GPIO15</text>
+<text x="388" y="186" font-size="10.5" font-family="'Barlow Semi Condensed','Arial Narrow',sans-serif" font-weight="400" fill="#4d5b69" text-anchor="start" transform="rotate(-90 388 186)">10 · GPIO5</text>
 <rect x="419" y="235" width="22" height="22" rx="3" fill="#2f9e44" stroke="#ffffff" stroke-width="1"/>
 <rect x="426" y="242" width="8" height="8" fill="#d9b45f"/>
 <text x="434" y="270" font-size="10.5" font-family="'Barlow Semi Condensed','Arial Narrow',sans-serif" font-weight="400" fill="#4d5b69" text-anchor="end" transform="rotate(-90 434 270)">11 · GPIO17</text>
@@ -61,19 +61,19 @@
 <text x="572" y="186" font-size="10.5" font-family="'Barlow Semi Condensed','Arial Narrow',sans-serif" font-weight="400" fill="#4d5b69" text-anchor="start" transform="rotate(-90 572 186)">18 · GPIO24</text>
 <rect x="603" y="235" width="22" height="22" rx="3" fill="#2f9e44" stroke="#1c7ed6" stroke-width="4"/>
 <rect x="610" y="242" width="8" height="8" fill="#d9b45f"/>
-<text x="633" y="270" font-size="10.5" font-family="'Barlow Semi Condensed','Arial Narrow',sans-serif" font-weight="600" fill="#1b2632" text-anchor="end" transform="rotate(-90 633 270)">19 · GPIO10</text>
+<text x="633" y="270" font-size="10.5" font-family="'Barlow Semi Condensed','Arial Narrow',sans-serif" font-weight="600" fill="#1b2632" text-anchor="end" transform="rotate(-90 633 270)">19 · GPIO11</text>
 <rect x="603" y="199" width="22" height="22" rx="3" fill="#2b2d31" stroke="#ffffff" stroke-width="1"/>
 <rect x="610" y="206" width="8" height="8" fill="#d9b45f"/>
 <text x="618" y="186" font-size="10.5" font-family="'Barlow Semi Condensed','Arial Narrow',sans-serif" font-weight="400" fill="#4d5b69" text-anchor="start" transform="rotate(-90 618 186)">20 · GND</text>
 <rect x="649" y="235" width="22" height="22" rx="3" fill="#2f9e44" stroke="#0c8599" stroke-width="4"/>
 <rect x="656" y="242" width="8" height="8" fill="#d9b45f"/>
-<text x="679" y="270" font-size="10.5" font-family="'Barlow Semi Condensed','Arial Narrow',sans-serif" font-weight="600" fill="#1b2632" text-anchor="end" transform="rotate(-90 679 270)">21 · GPIO9</text>
+<text x="679" y="270" font-size="10.5" font-family="'Barlow Semi Condensed','Arial Narrow',sans-serif" font-weight="600" fill="#1b2632" text-anchor="end" transform="rotate(-90 679 270)">21 · GPIO12</text>
 <rect x="649" y="199" width="22" height="22" rx="3" fill="#2f9e44" stroke="#ffffff" stroke-width="1"/>
 <rect x="656" y="206" width="8" height="8" fill="#d9b45f"/>
 <text x="664" y="186" font-size="10.5" font-family="'Barlow Semi Condensed','Arial Narrow',sans-serif" font-weight="400" fill="#4d5b69" text-anchor="start" transform="rotate(-90 664 186)">22 · GPIO25</text>
 <rect x="695" y="235" width="22" height="22" rx="3" fill="#2f9e44" stroke="#0c8599" stroke-width="4"/>
 <rect x="702" y="242" width="8" height="8" fill="#d9b45f"/>
-<text x="725" y="270" font-size="10.5" font-family="'Barlow Semi Condensed','Arial Narrow',sans-serif" font-weight="600" fill="#1b2632" text-anchor="end" transform="rotate(-90 725 270)">23 · GPIO11</text>
+<text x="725" y="270" font-size="10.5" font-family="'Barlow Semi Condensed','Arial Narrow',sans-serif" font-weight="600" fill="#1b2632" text-anchor="end" transform="rotate(-90 725 270)">23 · GPIO10</text>
 <rect x="695" y="199" width="22" height="22" rx="3" fill="#2f9e44" stroke="#ffffff" stroke-width="1"/>
 <rect x="702" y="206" width="8" height="8" fill="#d9b45f"/>
 <text x="710" y="186" font-size="10.5" font-family="'Barlow Semi Condensed','Arial Narrow',sans-serif" font-weight="400" fill="#4d5b69" text-anchor="start" transform="rotate(-90 710 186)">24 · GPIO8</text>
@@ -91,7 +91,7 @@
 <text x="802" y="186" font-size="10.5" font-family="'Barlow Semi Condensed','Arial Narrow',sans-serif" font-weight="400" fill="#4d5b69" text-anchor="start" transform="rotate(-90 802 186)">28 · GPIO1</text>
 <rect x="833" y="235" width="22" height="22" rx="3" fill="#2f9e44" stroke="#1c7ed6" stroke-width="4"/>
 <rect x="840" y="242" width="8" height="8" fill="#d9b45f"/>
-<text x="863" y="270" font-size="10.5" font-family="'Barlow Semi Condensed','Arial Narrow',sans-serif" font-weight="600" fill="#1b2632" text-anchor="end" transform="rotate(-90 863 270)">29 · GPIO5</text>
+<text x="863" y="270" font-size="10.5" font-family="'Barlow Semi Condensed','Arial Narrow',sans-serif" font-weight="600" fill="#1b2632" text-anchor="end" transform="rotate(-90 863 270)">29 · GPIO15</text>
 <rect x="833" y="199" width="22" height="22" rx="3" fill="#2b2d31" stroke="#ffffff" stroke-width="1"/>
 <rect x="840" y="206" width="8" height="8" fill="#d9b45f"/>
 <text x="848" y="186" font-size="10.5" font-family="'Barlow Semi Condensed','Arial Narrow',sans-serif" font-weight="400" fill="#4d5b69" text-anchor="start" transform="rotate(-90 848 186)">30 · GND</text>
@@ -100,7 +100,7 @@
 <text x="909" y="270" font-size="10.5" font-family="'Barlow Semi Condensed','Arial Narrow',sans-serif" font-weight="600" fill="#1b2632" text-anchor="end" transform="rotate(-90 909 270)">31 · GPIO6</text>
 <rect x="879" y="199" width="22" height="22" rx="3" fill="#2f9e44" stroke="#c99700" stroke-width="4"/>
 <rect x="886" y="206" width="8" height="8" fill="#d9b45f"/>
-<text x="909" y="186" font-size="10.5" font-family="'Barlow Semi Condensed','Arial Narrow',sans-serif" font-weight="600" fill="#1b2632" text-anchor="start" transform="rotate(-90 909 186)">32 · GPIO12</text>
+<text x="909" y="186" font-size="10.5" font-family="'Barlow Semi Condensed','Arial Narrow',sans-serif" font-weight="600" fill="#1b2632" text-anchor="start" transform="rotate(-90 909 186)">32 · GPIO9</text>
 <rect x="925" y="235" width="22" height="22" rx="3" fill="#2f9e44" stroke="#ffffff" stroke-width="1"/>
 <rect x="932" y="242" width="8" height="8" fill="#d9b45f"/>
 <text x="940" y="270" font-size="10.5" font-family="'Barlow Semi Condensed','Arial Narrow',sans-serif" font-weight="400" fill="#4d5b69" text-anchor="end" transform="rotate(-90 940 270)">33 · GPIO13</text>
@@ -145,7 +145,7 @@
 <text x="470" y="700" font-size="10.5" font-family="'IBM Plex Sans','Segoe UI',sans-serif" font-weight="600" fill="#1c7ed6" text-anchor="middle">clock</text>
 <text x="435" y="700" font-size="10.5" font-family="'IBM Plex Sans','Segoe UI',sans-serif" font-weight="600" fill="#0c8599" text-anchor="middle">latch</text>
 <text x="400" y="700" font-size="10.5" font-family="'IBM Plex Sans','Segoe UI',sans-serif" font-weight="600" fill="#c99700" text-anchor="middle">data</text>
-<text x="390" y="782" font-size="13" font-family="'IBM Plex Sans','Segoe UI',sans-serif" font-weight="600" fill="#1b2632" text-anchor="middle">Controle 2 · conector visto por trás</text>
+<text x="390" y="782" font-size="13" font-family="'IBM Plex Sans','Segoe UI',sans-serif" font-weight="600" fill="#1b2632" text-anchor="middle">Controle 1 · conector visto por trás</text>
 <text x="390" y="799" font-size="10.5" font-family="'IBM Plex Sans','Segoe UI',sans-serif" font-weight="400" fill="#4d5b69" text-anchor="middle">lado reto = pino 1 · lado arredondado = pino 7</text>
 <path d="M792,600 L1080,600 L1080,664 L792,664 A32,32 0 0 1 792,600 Z" fill="#2b2d31"/>
 <circle cx="800" cy="632" r="8" fill="#d9b45f" stroke="#b08a3a"/><circle cx="800" cy="632" r="3" fill="#6b5a32"/>
@@ -165,7 +165,7 @@
 <text x="1000" y="700" font-size="10.5" font-family="'IBM Plex Sans','Segoe UI',sans-serif" font-weight="600" fill="#1c7ed6" text-anchor="middle">clock</text>
 <text x="965" y="700" font-size="10.5" font-family="'IBM Plex Sans','Segoe UI',sans-serif" font-weight="600" fill="#0c8599" text-anchor="middle">latch</text>
 <text x="930" y="700" font-size="10.5" font-family="'IBM Plex Sans','Segoe UI',sans-serif" font-weight="600" fill="#c99700" text-anchor="middle">data</text>
-<text x="920" y="782" font-size="13" font-family="'IBM Plex Sans','Segoe UI',sans-serif" font-weight="600" fill="#1b2632" text-anchor="middle">Controle 1 · conector visto por trás</text>
+<text x="920" y="782" font-size="13" font-family="'IBM Plex Sans','Segoe UI',sans-serif" font-weight="600" fill="#1b2632" text-anchor="middle">Controle 2 · conector visto por trás</text>
 <text x="920" y="799" font-size="10.5" font-family="'IBM Plex Sans','Segoe UI',sans-serif" font-weight="400" fill="#4d5b69" text-anchor="middle">lado reto = pino 1 · lado arredondado = pino 7</text>
 <path d="M844,246 L844,360 L1000,360 L1000,632" fill="none" stroke="#ffffff" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M844,246 L844,360 L1000,360 L1000,632" fill="none" stroke="#1c7ed6" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/>

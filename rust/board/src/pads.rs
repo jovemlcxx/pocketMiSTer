@@ -1,5 +1,6 @@
-//! Dois controles de SNES por GPIO (pinos do pico-infonesPlus para esta placa): controle 1 com
-//! clock 5, data 6, latch 9; controle 2 com clock 10, data 12, latch 11. Leitura uma vez por
+//! Dois controles de SNES por GPIO: controle 1 com clock 11, latch 10, data 9 (pinos 19, 23 e 32
+//! do header); controle 2 com clock 15, latch 12, data 6 (pinos 29, 21 e 31). O header desta placa
+//! nao segue a numeracao do Raspberry Pi: vale o esquema da Waveshare. Leitura uma vez por
 //! quadro: pulso de latch de 12 us e 16 bits (dado ativo em 0) na borda do clock.
 
 use embedded_hal::delay::DelayNs;

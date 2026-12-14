@@ -4,10 +4,10 @@
 //! - pocketmister-wiring.svg: header de 40 pinos completo + dois conectores SNES (vistos por trás);
 //! - pocketmister-board.svg: foto da placa (anúncio Waveshare) com cada parte apontada.
 //!
-//! Pinos do pico-infonesPlus (pico_shared/BoardConfigs.cmake, HW_CONFIG 7): controle 1 = clock
-//! GPIO5, data GPIO6, latch GPIO9; controle 2 = clock GPIO10, latch GPIO11, data GPIO12. O header
-//! segue o padrão Raspberry Pi (cores conferidas na foto da placa: 5V nos pinos 2/4, 3V3 nos 1/17,
-//! ID nos 27/28).
+//! Controle 1 = clock GPIO11, latch GPIO10, data GPIO9 (pinos 19, 23, 32); controle 2 = clock
+//! GPIO15, latch GPIO12, data GPIO6 (pinos 29, 21, 31). O header nao segue a numeracao do
+//! Raspberry Pi em todos os pinos: a tabela vem do esquema da Waveshare (conector J5) e foi
+//! conferida na placa com um receptor de SNES.
 //!
 //! Os números saem como no Python (inteiro sem ".0", fração com o repr mais curto), então o SVG
 //! de ligação é byte a byte o mesmo de antes.
@@ -158,10 +158,10 @@ impl Svg {
 }
 
 const HEADER: [&str; 41] = [
-    "", "3V3", "5V", "GPIO2", "5V", "GPIO3", "GND", "GPIO4", "GPIO14", "GND", "GPIO15", "GPIO17",
-    "GPIO18", "GPIO27", "GND", "GPIO22", "GPIO23", "3V3", "GPIO24", "GPIO10", "GND", "GPIO9",
-    "GPIO25", "GPIO11", "GPIO8", "GND", "GPIO7", "GPIO0", "GPIO1", "GPIO5", "GND", "GPIO6",
-    "GPIO12", "GPIO13", "GND", "GPIO19", "GPIO16", "GPIO26", "GPIO20", "GND", "GPIO21",
+    "", "3V3", "5V", "GPIO2", "5V", "GPIO3", "GND", "GPIO14", "GPIO4", "GND", "GPIO5", "GPIO17",
+    "GPIO18", "GPIO27", "GND", "GPIO22", "GPIO23", "3V3", "GPIO24", "GPIO11", "GND", "GPIO12",
+    "GPIO25", "GPIO10", "GPIO8", "GND", "GPIO7", "GPIO0", "GPIO1", "GPIO15", "GND", "GPIO6",
+    "GPIO9", "GPIO13", "GND", "GPIO19", "GPIO16", "GPIO26", "GPIO20", "GND", "GPIO21",
 ];
 
 const X0: i32 = 200;
@@ -306,14 +306,14 @@ fn wiring(dir: &Path, fonts: &str) -> Result<(), String> {
         &mut s,
         230,
         600,
-        "Controle 2 · conector visto por trás",
+        "Controle 1 · conector visto por trás",
         "lado reto = pino 1 · lado arredondado = pino 7",
     );
     let c1 = connector(
         &mut s,
         760,
         600,
-        "Controle 1 · conector visto por trás",
+        "Controle 2 · conector visto por trás",
         "lado reto = pino 1 · lado arredondado = pino 7",
     );
 
