@@ -8,7 +8,11 @@ O que já está na placa em 14/12/2026:
 - o cartão: os jogos de NES da pasta `nes/` e da raiz (ADR-012), abertos na PSRAM (ADR-014). Sem cartão, vale o pacote
   gravado na flash (ADR-009);
 - o frontend: sistemas, lista em ordem alfabética, favoritos, recentes, ajustes e o menu dentro do jogo (ADR-016);
-- os ajustes de cores, fundo, idioma, monitor e overclock (ADR-022).
+- os ajustes de cores, fundo, idioma, monitor, pixel perfeito, scanlines e overclock (ADR-022);
+- o som pelo HDMI e os dois conectores de controle de Super Nintendo.
+
+Para usar e montar, veja o [guia de uso](user-guide.md) e o [guia de montagem](build-guide.md). Este texto é o
+projeto: a árvore do cartão da seção 1 é o plano completo, e a placa hoje usa só `nes/` e `PMISTER/`.
 
 Na pasta `PMISTER` do cartão ficam `CONFIG.INI` (ajustes, favoritos e recentes, um por linha, `chave = valor`) e um
 arquivo `.SAV` de 8 KB por jogo com bateria, com o nome tirado da soma da ROM. O save é gravado ao abrir o menu do jogo
@@ -156,7 +160,7 @@ Simulação de todas as telas, nos dois idiomas e em cada modo: `cargo xtask sim
 
 
 A direção é a já combinada (`rust/MAP.md`, itens 12 a 14): telas no estilo do menu do MiSTer FPGA, com visual
-próprio, menu dentro do jogo e os shaders OSSC e PVM do emulador do usuário. Aqui fica só o caminho que a lista de
+próprio, menu dentro do jogo e scanlines reguláveis. Aqui fica só o caminho que a lista de
 jogos faz até a tela.
 
 ### 3.1 Fluxo
@@ -215,13 +219,13 @@ rust/
 ## 5. Ordem de trabalho
 
 1. Primeiro teste do firmware atual na placa (vídeo, controles, pacote). Feito em 30/11/2026, com um controle USB;
-   os conectores de SNES ainda não estão na placa.
+   os conectores de SNES entraram em 14/12/2026 (pinos em `hardware/README.md`).
 2. Cartão SD: leitura, árvore criada no boot, catálogo, lista na tela no lugar do pacote. Feito: leitura e lista em
    ordem; faltam a árvore e o índice.
 3. PSRAM: abrir jogos grandes do cartão. Feito em 30/11/2026.
-4. Ajustes, favoritos, recentes e saves de bateria gravados no cartão.
+4. Ajustes, favoritos, recentes e saves de bateria gravados no cartão. Feito (pasta `PMISTER`).
 5. Crate `interface` e simulador; telas no estilo MiSTer (item 12) e menu do jogo (item 13). Feito em 03/12/2026.
-6. Som na placa.
-7. Shaders OSSC e PVM (item 14).
+6. Som na placa. Feito em 14/12/2026, pelo HDMI.
+7. Scanlines de 0% a 100% (item 14). Feito em 14/12/2026; as máscaras OSSC e PVM saíram.
 8. Estados (save states).
 9. Núcleos de SNES e PICO-8.
