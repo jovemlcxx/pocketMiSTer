@@ -1,21 +1,38 @@
 # pocketMiSTer
 
-Um videogame pequeno, barato e aberto, que cabe numa caixinha de fita cassete.
+Um videogame pequeno e aberto, feito com uma placa, um cartão de memória e controles de Super Nintendo.
 
-Por dentro tem uma placa com o microcontrolador RP2350, um cartão micro SD com os jogos e duas entradas para
-controle de Super Nintendo. O emulador foi escrito do zero, em Rust, pensado para essa placa.
+Muita gente entrou na tecnologia pelo videogame: teve um em casa, quis saber como funcionava e foi atrás. Só que
+console, computador e curso custam dinheiro, e muita gente com a mesma curiosidade ficou olhando de fora.
 
-A ideia é que qualquer pessoa consiga montar o seu, em casa, na escola ou num projeto do bairro. E que, montando,
-pegue noções de eletrônica e de informática, entendendo como um computador funciona por dentro, do processador até
-a imagem na tela.
+O pocketMiSTer é feito pensando nessa gente. Queremos que jogar, montar e programar caibam na vida de mais pessoas,
+e que quem nunca se viu nesse meio encontre aqui um lugar. Por isso ele usa poucas peças, liga em TV ou monitor com
+HDMI, tem o código e os esquemas abertos e a documentação toda em português. Dá para só jogar. Dá também para abrir o
+projeto, ver como cada parte funciona e mudar o que quiser.
 
-Toda a documentação é em português e vai passo a passo.
+Por dentro tem uma placa com o microcontrolador RP2350 e um emulador de NES escrito do zero, em Rust, para ela.
 
 > O projeto está em alfa. Na placa já funcionam a imagem e o som pelo HDMI, o menu no estilo do MiSTer, os jogos
 > do cartão SD, os saves, os controles de Super Nintendo e um controle USB. Os 215 jogos de NES da nossa coleção
 > de teste rodam a 60 quadros por segundo.
 
 ![Ligação dos controles na placa](hardware/pocketmister-wiring.png)
+
+## Antes de começar
+
+Ainda é um projeto em construção, e é justo saber disso antes de gastar dinheiro com peças:
+
+- **Ele foi testado em uma placa só.** A sua pode se comportar um pouco diferente.
+- **Tem solda.** O chip de memória é pequeno e pede calma. Se for a sua primeira solda, treine antes numa placa velha
+  ou peça ajuda a quem já fez.
+- **Precisa de um computador para gravar o programa na placa.** Pode ser emprestado: com a placa
+  gravada e os jogos no cartão, ela funciona sozinha.
+- **Ainda não temos uma estimativa de preço.** A placa e o chip costumam vir de fora do Brasil, então some o frete e o
+  imposto antes de comprar.
+- **Ainda não há uma caixa pronta para ele.**
+
+Montar em grupo ajuda: o ferro de solda e o computador podem ser divididos, e o mesmo arquivo de firmware serve para
+todas as placas.
 
 ## Por onde começar
 
@@ -182,9 +199,11 @@ biblioteca. As referências de comportamento são a NESdev Wiki e o Mesen, que t
 
 ## Quer ajudar?
 
-Testar, montar em outras placas, traduzir a documentação ou usar o projeto numa oficina, tudo ajuda.
+Não precisa saber programar. Se você tentou montar e travou em algum passo, conte onde foi: a explicação é que tem
+que melhorar. Também ajuda testar em outra placa, anotar quanto pagou nas peças, desenhar uma caixa, ou ensinar alguém
+a montar e contar como foi.
 
-No emulador, a regra é uma só: comportamento novo chega junto com um teste que compare com uma referência.
+Para quem vai mexer no emulador, a regra é uma só: comportamento novo chega junto com um teste que compare com uma referência.
 
 ## Licença
 

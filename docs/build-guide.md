@@ -1,9 +1,14 @@
 # Guia de montagem
 
-Este guia leva você de uma placa nova até o primeiro jogo na tela. Não precisa de experiência: cada passo diz o
-que fazer, por que fazer e como saber se deu certo.
+Este guia leva você de uma placa nova até o primeiro jogo na tela. Ele foi escrito também para quem nunca montou nada:
+os passos dizem o que fazer e como saber se deu certo.
 
-Tempo estimado: uma tarde. A única parte delicada é a solda do chip de memória (passo 2).
+Duas partes pedem mais paciência. A primeira é soldar o chip de memória (passo 2), que é pequeno. A segunda é preparar
+o computador para gerar o firmware (passo 3), que usa o terminal. Não tenha pressa, e se puder faça com mais alguém.
+
+Se faltar ferramenta ou computador, dá para pedir emprestado: o ferro de solda só é usado na montagem, e o computador
+só para gravar a placa e copiar os jogos. Num grupo, basta uma pessoa gerar o firmware, porque o mesmo arquivo serve
+para todas as placas.
 
 ## 1. O que você precisa
 
@@ -33,6 +38,9 @@ Opcional: um controle USB com adaptador OTG no lugar dos conectores (veja o [gui
 
 A placa tem um espaço vazio marcado **PSRAM**. É ali que vai o chip de 8 pinos.
 
+Nunca soldou? Treine antes em alguma placa velha que não sirva mais, ou peça ajuda a quem já tem prática. Errar aqui
+pode estragar o chip ou a placa.
+
 1. Com a placa **desligada**, ache o espaço marcado PSRAM.
 2. Ache o pino 1 do chip: é o canto com um pontinho ou chanfro. Ele vai no canto marcado do espaço na placa.
 3. Passe fluxo nas ilhas, alinhe o chip e solde um pino de um canto para prender.
@@ -44,7 +52,8 @@ mostra "Sem PSRAM: so jogos da flash" ao tentar abrir um jogo.
 
 ## 3. Gravar o firmware
 
-O firmware é o programa que roda na placa. Por enquanto ele é compilado no seu computador.
+O firmware é o programa que roda na placa. Por enquanto não existe um arquivo pronto para baixar: ele é gerado no
+computador, com os comandos abaixo. Se alguém já gerou o `firmware.uf2` para você, pule para o passo 3.3.
 
 ### 3.1 Preparar o computador (só na primeira vez)
 
