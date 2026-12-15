@@ -14,7 +14,7 @@ Copyright (C) 2026 os colaboradores do pocketMiSTer
 ## Em português simples
 
 **Pode:**
-- montar, usar, estudar e modificar, inclusive em escolas, ONGs, projetos de bairro e oficinas;
+- montar, usar, estudar e modificar, inclusive em aulas, oficinas e projetos comunitários;
 - compartilhar cópias e versões modificadas;
 - usar código de outros projetos GPL-3.0 (como o Mesen) dentro do firmware.
 

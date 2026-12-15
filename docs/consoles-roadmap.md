@@ -7,7 +7,7 @@ teste a 60 quadros por segundo. Os números de viabilidade estão em
 
 ## Base: Mesen2 para todos
 
-O núcleo de NES foi escrito seguindo o Mesen. O Mesen2 (o emulador de confiança do usuário, GPL-3, compatível com a
+O núcleo de NES foi escrito seguindo o Mesen. O Mesen2 (GPL-3, compatível com a
 nossa GPL-3.0-or-later) emula também SNES, Game Boy / Game Boy Color, GBA, PC Engine, Master System / Game Gear e
 WonderSwan. Decisão: todo console novo segue o Mesen2 como referência de comportamento (ADR-010 em
 `rust/DECISIONS.md`). Um só emulador de referência, cada console portado do mesmo jeito.
@@ -15,7 +15,7 @@ WonderSwan. Decisão: todo console novo segue o Mesen2 como referência de compo
 | Console (Mesen2) | Nesta placa | Prioridade |
 |---|---|---|
 | NES | feito | já feito |
-| SNES | experimental: pulo de quadros, sem SA-1 e SuperFX | 1 (pedido do usuário) |
+| SNES | experimental: pulo de quadros, sem SA-1 e SuperFX | 1 |
 | Game Boy / Game Boy Color | cabe (~2-3 M instruções por quadro) | 2 |
 | Master System / Game Gear | cabe (~2,2-3,3 M) | 2 |
 | WonderSwan / Color | cabe: V30MZ a 3,07 MHz, 224x144 a 75 Hz, estimativa ~2-3 M | 3 |
@@ -53,7 +53,7 @@ SuperFX um RISC de 10,7-21 MHz; não cabem no orçamento.
 
 Jogos de teste (cabeçalhos já lidos, ver `performance-and-snes.md`): Desolate, Tetris Attack, Gundam W - Endless
 Duel, A Link to the Past, Vampire's Kiss, Final Fight 3, Super Castlevania IV, Chrono Trigger. Super Mario World e
-Mega Man X servem nas versões originais (as do usuário estão convertidas para SA-1).
+Mega Man X servem nas versões originais (as da nossa coleção de teste estão convertidas para SA-1).
 
 ## Riscos
 

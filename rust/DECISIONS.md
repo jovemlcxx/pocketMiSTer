@@ -2,7 +2,7 @@
 
 ## ADR-001: Tudo em Rust
 Status: aceita (21/11/2026)
-Contexto: o usuário decidiu que o projeto inteiro passa a ser Rust.
+Contexto: o projeto inteiro passa a ser Rust.
 Decisão: núcleo NES, ferramentas do PC (`nes_run`, `nestest_check`), testes, ferramentas que hoje são Python
 (`make_clip.py`, `m33_bench.py`, `hardware/gerar_esquema.py`) e o firmware da RP2350 serão Rust. O C fica só como
 referência até a troca, em `firmware/`.
@@ -45,8 +45,8 @@ Resultado (21/11): Probotector II 3,95 M, Castlevania III 4,41 M; os dois abaixo
 
 ## ADR-006: Paradas
 Status: revista (21/11/2026)
-Decisão original: parar para o ok do usuário depois de cada unidade.
-Revisão: depois dos mappers o usuário pediu para seguir todas as unidades sem parar; só um bloqueio real
+Decisão original: parar para revisão depois de cada unidade.
+Revisão: depois dos mappers ficou decidido seguir todas as unidades sem parar; só um bloqueio real
 (decisão dele, hardware) interrompe.
 
 ## ADR-007: ROMs fora do repositório
@@ -57,7 +57,7 @@ Consequências: o replay só roda numa máquina com as mesmas ROMs nos mesmos ca
 
 ## ADR-008: Firmware com rp235x-hal, sem runtime assíncrono
 Status: aceita (21/11/2026)
-Contexto: a pergunta embassy-rp ou rp235x-hal ficou aberta; o usuário pediu para seguir sem parar.
+Contexto: a pergunta embassy-rp ou rp235x-hal ficou aberta.
 Decisão: rp235x-hal. O vídeo DVI precisa de PIO e DMA com tempo exato e do registrador GPIOBASE do PIO (a placa
 liga o HDMI nos GPIO 32-39, que só o PIO alcança); isso é programado direto nos registradores, e um executor
 assíncrono não ajudaria. Núcleo 1 só para o vídeo, núcleo 0 para menu e emulação.
@@ -75,8 +75,8 @@ Consequências: trocar a lista de jogos é gravar o pacote de novo pelo USB.
 
 ## ADR-010: Mesen2 como referência de todo console novo
 Status: aceita (22/11/2026)
-Contexto: o NES seguiu o Mesen. Os projetos de SNES que já existem na RP2350 usam o snes9x em C; o usuário confia
-no Mesen2, que emula SNES, Game Boy/Color, GBA, PC Engine, Master System/Game Gear e WonderSwan.
+Contexto: o NES seguiu o Mesen. Os projetos de SNES que já existem na RP2350 usam o snes9x em C. O
+Mesen2 emula também SNES, Game Boy/Color, GBA, PC Engine, Master System/Game Gear e WonderSwan.
 Decisão: cada console novo é escrito em Rust seguindo o Mesen2 (GPL-3, compatível com a licença do projeto), com o
 mesmo método do NES: referência fiel no PC, medição no M33, versão rápida comparada com a referência. Primeiro o
 SNES, quando a placa chegar. Plano em `docs/consoles-roadmap.md`.
@@ -98,7 +98,7 @@ recém-criado.
 
 ## ADR-012: Jogos do cartão SD na SRAM enquanto não há PSRAM
 Status: substituída pela ADR-014 no mesmo dia, quando a PSRAM foi soldada (30/11/2026); mudava a ADR-009
-Contexto: o usuário quer testar com os jogos do cartão antes de soldar a PSRAM.
+Contexto: é preciso testar com os jogos do cartão antes de soldar a PSRAM.
 Decisão: `embedded-sdmmc` sobre o SPI1 programado direto nos registradores (a rp235x-hal 0.3 não tem os GPIO
 30-47), a 400 kHz para iniciar e 21 MHz depois. O jogo escolhido é copiado para um buffer de 256 KB mais o
 cabeçalho, na SRAM. Cabe porque o menu passou a desenhar na imagem do próprio console, sem uma tela só dele. Jogo
@@ -109,7 +109,7 @@ depois. Com a PSRAM o buffer sai da SRAM.
 
 ## ADR-013: Controle USB pelo PIO, porte do Pico-PIO-USB
 Status: aceita (30/11/2026)
-Contexto: o usuário precisa de um controle ligado direto na placa para testar, e ela tem uma segunda USB-C nos GPIO
+Contexto: os testes pedem um controle ligado direto na placa, e ela tem uma segunda USB-C nos GPIO
 28 e 29. O controlador USB do chip fica com a porta serial (log e gravação).
 Decisão: host USB de baixa e plena velocidade no PIO1, portando os três programas e a sequência das transações do
 Pico-PIO-USB (licença MIT, registrada em `LICENSE.md`). O que não depende de hardware (CRC, codificação dos pacotes,
@@ -353,13 +353,13 @@ overclock) em vez de 640 (960), todos do jogo: cada coluna sai com 2 (3) pontos 
 para o monitor esticar a linha. Assim o pixel perfeito e o 4:3 valem juntos. A borda e o pulso horizontal ficam onde
 estavam, e o que sobra da linha vai para depois do pulso. A troca é feita com o vídeo ligado, no apagamento vertical
 (`build_lines`). O menu do jogo sai na largura do jogo.
-No mesmo dia a linha de 960 pontos do overclock saiu de uso: o monitor do usuário mostra a imagem conforme os pontos
+No mesmo dia a linha de 960 pontos do overclock saiu de uso: o monitor de teste mostra a imagem conforme os pontos
 que conta, e a proporção mudava de um relógio para o outro. Agora são 640 pontos (512 com pixel perfeito) nos dois, e
 no overclock o resto da linha de 1066 pontos é apagamento. Medido nos pinos com `cargo xtask signal`: 512x480 nos
 dois relógios, e as linhas de vídeo atrasadas num jogo no overclock foram de 20201 (com 768 pontos) para 0. O
 overclock passou a ser gravado no cartão: a placa liga no normal, lê os ajustes e reinicia nele (Select apertado ao
-ligar pula isso). O código da linha de 960 ainda está lá, sem uso, até o usuário confirmar no monitor.
-Ainda no mesmo dia a linha de 512 pontos saiu: o monitor do usuário ficou sem vídeo com ela. O sinal voltou a ser
+ligar pula isso). O código da linha de 960 ainda está lá, sem uso, até conferir no monitor.
+Ainda no mesmo dia a linha de 512 pontos saiu: o monitor de teste ficou sem vídeo com ela. O sinal voltou a ser
 sempre o 640x480 (VIC 1), com o pixel perfeito em 512 pontos dentro dele. A tentativa está no commit b238440.
-A linha de 960 pontos do overclock voltou logo depois: sem ela o pixel perfeito não cabe com o Monitor em 21:9, que é
-o do usuário. Ligar o pixel perfeito onde ele só cabe nessa linha liga o overclock junto.
+A linha de 960 pontos do overclock voltou logo depois: sem ela o pixel perfeito não cabe com o Monitor em
+21:9. Ligar o pixel perfeito onde ele só cabe nessa linha liga o overclock junto.

@@ -24,13 +24,13 @@ As linhas da tabela contam como cada unidade foi feita e provada na época. O es
 
 ## Pedidos para depois da migração (21/11)
 
-Anotados a pedido do usuário; entram depois do firmware da RP2350 (unidade 11).
+Pedidos anotados; entram depois do firmware da RP2350 (unidade 11).
 
 | # | Pedido | Notas |
 |---|---|---|
 | 12 | Frontend no estilo do menu do MiSTer FPGA | lista de jogos do cartão SD, navegação pelo controle; visual próprio inspirado no do MiSTer (sem copiar arte ou marca). Na placa desde 03/12 (ADR-016) |
 | 13 | Menu dentro do jogo | abrir com uma combinação de botões: voltar ao menu, reset, salvar/carregar estado, regular as scanlines. Na placa desde 03/12 com Select+Start: continuar, reset e voltar ao menu, e desde 14/12 as scanlines; faltam os estados |
-| 14 | Scanlines | de 0% a 100%. As máscaras OSSC e PVM saíram a pedido do usuário em 14/12 |
+| 14 | Scanlines | de 0% a 100%. As máscaras OSSC e PVM saíram em 14/12 |
 | 15 | Outros consoles seguindo o Mesen2 (ADR-010), começando pelo SNES quando a placa chegar | unidades S1-S7 e ordem dos consoles em [`docs/consoles-roadmap.md`](../docs/consoles-roadmap.md); viabilidade medida em `docs/performance-and-snes.md` |
 
 ## Estado em 14/12/2026
@@ -96,6 +96,6 @@ de modo (ADR-023); os outros modos só voltam à conta se alguém quiser colunas
 ## Perguntas em aberto
 
 - A placa pode ligar direto em 336 MHz? Depende de o monitor e o controle USB passarem nele (ADR-022).
-- Os comandos dentro dos jogos: em 30/11 o usuário relatou que não respondiam, e o log mostrava os botões chegando. Em
+- Os comandos dentro dos jogos: em 30/11 eles não respondiam, e o log mostrava os botões chegando. Em
   14/12 os botões mandados pela serial abriram, jogaram e pausaram o Castlevania e o Full Quiet na placa. Falta repetir
   com o controle USB.
