@@ -358,8 +358,8 @@ que conta, e a proporção mudava de um relógio para o outro. Agora são 640 po
 no overclock o resto da linha de 1066 pontos é apagamento. Medido nos pinos com `cargo xtask signal`: 512x480 nos
 dois relógios, e as linhas de vídeo atrasadas num jogo no overclock foram de 20201 (com 768 pontos) para 0. O
 overclock passou a ser gravado no cartão: a placa liga no normal, lê os ajustes e reinicia nele (Select apertado ao
-ligar pula isso). O código da linha de 960 ainda está lá, sem uso, até conferir no monitor.
+ligar pula isso).
 Ainda no mesmo dia a linha de 512 pontos saiu: o monitor de teste ficou sem vídeo com ela. O sinal voltou a ser
 sempre o 640x480 (VIC 1), com o pixel perfeito em 512 pontos dentro dele. A tentativa está no commit b238440.
-A linha de 960 pontos do overclock voltou logo depois: sem ela o pixel perfeito não cabe com o Monitor em
-21:9. Ligar o pixel perfeito onde ele só cabe nessa linha liga o overclock junto.
+A linha de 960 pontos do overclock voltou logo depois: sem ela o pixel perfeito não cabe com o Monitor em 21:9.
+Ligar o pixel perfeito onde ele só cabe nessa linha liga o overclock junto.
