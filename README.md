@@ -25,8 +25,8 @@ Ainda é um projeto em construção, e é justo saber disso antes de gastar dinh
 - **Ele foi testado em uma placa só.** A sua pode se comportar um pouco diferente.
 - **Tem solda.** O chip de memória é pequeno e pede calma. Se for a sua primeira solda, treine antes numa placa velha
   ou peça ajuda a quem já fez.
-- **Precisa de um computador para gravar o programa na placa.** Pode ser emprestado: com a placa
-  gravada e os jogos no cartão, ela funciona sozinha.
+- **Precisa de um computador para gravar o programa na placa.** Pode ser emprestado: com a placa gravada e os jogos no
+  cartão, ela funciona sozinha.
 - **Ainda não temos uma estimativa de preço.** A placa e o chip costumam vir de fora do Brasil, então some o frete e o
   imposto antes de comprar.
 - **Ainda não há uma caixa pronta para ele.**
