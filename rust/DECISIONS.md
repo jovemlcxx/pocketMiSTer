@@ -360,6 +360,6 @@ dois relógios, e as linhas de vídeo atrasadas num jogo no overclock foram de 2
 overclock passou a ser gravado no cartão: a placa liga no normal, lê os ajustes e reinicia nele (Select apertado ao
 ligar pula isso).
 Ainda no mesmo dia a linha de 512 pontos saiu: o monitor de teste ficou sem vídeo com ela. O sinal voltou a ser
-sempre o 640x480 (VIC 1), com o pixel perfeito em 512 pontos dentro dele. A tentativa está no commit b238440.
+sempre o 640x480 (VIC 1), com o pixel perfeito em 512 pontos dentro dele. A tentativa está no commit 1168633.
 A linha de 960 pontos do overclock voltou logo depois: sem ela o pixel perfeito não cabe com o Monitor em 21:9.
 Ligar o pixel perfeito onde ele só cabe nessa linha liga o overclock junto.

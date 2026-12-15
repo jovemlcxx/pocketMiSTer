@@ -125,7 +125,7 @@ Em milhões de instruções do Cortex-M33 por quadro, medidas na bancada. Um mil
 
 ## Frente 1: custo do núcleo
 
-Feito em 30/11 e 01/12 (commits `eddcea1`, `1cbdf01` e `e86a641`):
+Feito em 30/11 e 01/12 (commits `452ed82`, `de6be54` e `d1b4a6f`):
 
 - Emulação e vídeo rodando da RAM (a flash tem 16 KB de cache e o laço do console tinha 124 KB).
 - Barramento: o ciclo que lê ou escreve RAM ou ROM faz só o acesso enquanto nada pode acontecer.
@@ -134,7 +134,7 @@ Feito em 30/11 e 01/12 (commits `eddcea1`, `1cbdf01` e `e86a641`):
 - APU: os divisores dos canais andam de uma vez até cada instante de amostra.
 - Firmware: os dois controles lidos juntos e tolerância ao quadro que chega até 0,9 ms atrasado.
 
-Feito em 03/12 (commits `cacdb50` e `6ca11f9`):
+Feito em 03/12 (commits `e510834` e `0cce523`):
 
 - Cópia de sprites (DMA) em lote quando nada pode acontecer no meio, e em lotes parciais até o próximo evento.
 - Laços de espera na RAM contados de uma vez.

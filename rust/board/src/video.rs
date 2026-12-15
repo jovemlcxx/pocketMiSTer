@@ -963,7 +963,7 @@ pub fn run(sys_hz: u32) -> ! {
 /// Pode ser chamado a qualquer hora.
 pub fn set_picture(ui: &Menu) {
     // A linha de 512 pontos só do jogo (pixel perfeito esticado até o 4:3 pelo monitor) saiu: o
-    // monitor do usuário ficou sem vídeo com ela. Está no histórico (commit b238440).
+    // monitor do usuário ficou sem vídeo com ela. Está no histórico (commit 1168633).
     let h = 2 * active();
     IMAGE_W.store(ui.monitor.width(h) as u32, Ordering::Relaxed);
     let game = game_width(ui.monitor, ui.pixel_perfect, h);
