@@ -9,7 +9,7 @@ use crate::background::Style;
 use crate::canvas::Canvas;
 use crate::catalog::{Item, ListPos, System};
 use crate::lang::{Language, Texts};
-use crate::screens::{self, Folder, Home};
+use crate::screens::{self, Folder, Home, LegendItem};
 use core::fmt::{self, Write};
 
 use crate::canvas;
@@ -405,10 +405,22 @@ impl Menu {
         };
     }
 
+    /// Desenha uma mensagem nas cores, no fundo e no idioma escolhidos. As cores entram a cada vez:
+    /// um jogo, ou a tentativa de abrir um, pode ter trocado as da tela.
+    pub fn message(&self, t: &mut Canvas, title: &str, lines: &[&str], items: &[LegendItem]) {
+        self.colors(t);
+        let side = self.lang.texts().games;
+        screens::message(t, &self.style, title, side, lines, items);
+    }
+
+    fn colors(&self, t: &mut Canvas) {
+        theme::apply(&mut t.palette, &SCHEMES[self.scheme % SCHEMES.len()]);
+    }
+
     /// Desenha a tela de agora; `version` vai no canto da tela inicial.
     pub fn draw(&self, t: &mut Canvas, games: &[Item], version: &str) {
         let tx = self.lang.texts();
-        theme::apply(&mut t.palette, &SCHEMES[self.scheme % SCHEMES.len()]);
+        self.colors(t);
         match self.screen {
             Screen::Home => {
                 let system = |s: System| Home::System {
@@ -704,7 +716,7 @@ impl GameMenu {
     /// escurecido, nas cores e no idioma de `menu`.
     pub fn draw(&self, t: &mut Canvas, game: &str, menu: &Menu) {
         let tx = menu.lang.texts();
-        theme::apply(&mut t.palette, &SCHEMES[menu.scheme % SCHEMES.len()]);
+        menu.colors(t);
         let options = GAME_OPTIONS.map(|a| match a {
             GameAction::Scanlines => (label(a, tx), SCANLINES[menu.scanlines]),
             _ => (label(a, tx), ""),
@@ -772,6 +784,28 @@ mod tests {
         assert_eq!(m.screen, Screen::Home);
         tap(&mut m, &games, &[DOWN; HOME_ITEMS]);
         assert_eq!(m.home, 0);
+    }
+
+    #[test]
+    fn messages_use_the_chosen_colors() {
+        for (scheme, colors) in SCHEMES.iter().enumerate() {
+            let menu = Menu {
+                scheme,
+                ..Menu::default()
+            };
+            // a tela como um jogo recusado a deixa: com as cores padrão
+            let mut t = Canvas::default();
+            menu.message(&mut t, "Jogo", &["Chip SA-1"], &[]);
+            let mut wanted = theme::default_palette();
+            theme::apply(&mut wanted, colors);
+            // o papel de parede põe as dele
+            let of_scheme = |k: &usize| wanted[*k] != [0; 3];
+            assert!(
+                (0..256)
+                    .filter(of_scheme)
+                    .all(|k| t.palette[k] == wanted[k])
+            );
+        }
     }
 
     #[test]

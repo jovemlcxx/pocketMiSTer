@@ -491,7 +491,7 @@ fn main() -> ! {
                     }
                     continue;
                 }
-                screens::message(canvas(), &ui.style, title, tx.games, &[tx.opening], &[]);
+                ui.message(canvas(), title, &[tx.opening], &[]);
                 show(canvas());
                 // SAFETY: só há lista do cartão com PSRAM, e o console soltou o jogo anterior
                 // (`Console::leave`) antes de voltar ao menu: nada mais aponta para ela.
@@ -648,14 +648,7 @@ fn take_card(ui: &Menu) -> disk::Taken {
             return taken;
         }
         let tx = ui.lang.texts();
-        screens::message(
-            canvas(),
-            &ui.style,
-            "pocketMiSTer",
-            tx.games,
-            &tx.pc_writing,
-            &[],
-        );
+        ui.message(canvas(), "pocketMiSTer", &tx.pc_writing, &[]);
         show(canvas());
     }
 }
@@ -757,14 +750,7 @@ fn notice(
     timer: &mut Delay,
 ) {
     let tx = ui.lang.texts();
-    screens::message(
-        canvas(),
-        &ui.style,
-        title,
-        tx.games,
-        lines,
-        &[(&[Button::A], tx.ok)],
-    );
+    ui.message(canvas(), title, lines, &[(&[Button::A], tx.ok)]);
     let mut prev = u16::MAX;
     for _ in 0..240 {
         show(canvas());
