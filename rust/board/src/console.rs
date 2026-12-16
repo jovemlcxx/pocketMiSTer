@@ -20,6 +20,9 @@ use snes_core::queue::Painter;
 use snes_core::sa1::IRAM;
 use snes_core::{Memory, Parts, Snes, spc};
 
+/// a cor que o menu do jogo não usa: onde ela fica aparece o jogo
+const NOT_MENU: u8 = 255;
+
 /// O que o laço do jogo, o menu dentro dele e o autoteste pedem a um console ligado.
 pub trait Console {
     /// Os dois controles, no formato do SNES.
@@ -40,8 +43,11 @@ pub trait Console {
 
     /// O menu do jogo vai abrir: o quadro de agora fica guardado.
     fn open_menu(&mut self);
-    /// Põe o quadro guardado em `t`, atrás do menu.
-    fn draw_behind(&mut self, t: &mut Canvas);
+    /// Mostra o menu do jogo por cima do quadro parado. Regra para todo console, os novos também:
+    /// o quadro sai como o jogo o fez, com as mesmas cores e os mesmos pontos, pelo caminho de
+    /// vídeo dele, e o menu vai por cima ([`Canvas::overlay`]). Nada de cópia reduzida ou efeito
+    /// próprio: só as scanlines escolhidas, que valem para a tela toda.
+    fn show_menu(&mut self, game_menu: &GameMenu, title: &str, menu: &Menu);
     /// Mostra o quadro guardado pelo caminho do jogo, com a faixa do ajuste de imagem.
     fn preview(&mut self, game_menu: &GameMenu, menu: &Menu);
     /// O menu fechou, e o jogo continua.
@@ -165,8 +171,12 @@ impl Console for NesGame {
 
     fn open_menu(&mut self) {}
 
-    fn draw_behind(&mut self, t: &mut Canvas) {
-        t.nes_image(&self.nes.bus.ppu.fb);
+    fn show_menu(&mut self, game_menu: &GameMenu, title: &str, menu: &Menu) {
+        // SAFETY: com um jogo de NES o rascunho do frontend está livre.
+        let t = unsafe { &mut *video::canvas() };
+        t.clear(NOT_MENU);
+        game_menu.draw(t, title, menu);
+        video::show_nes_menu(&self.nes.bus.ppu.fb, t, NOT_MENU);
     }
 
     fn preview(&mut self, game_menu: &GameMenu, menu: &Menu) {
@@ -216,11 +226,11 @@ pub struct SnesGame {
     battery: &'static mut [u8],
     /// o quadro guardado enquanto o menu do jogo está aberto
     kept: *mut Screen,
+    /// onde o menu do jogo é desenhado
+    overlay: *mut Canvas,
     pace: video::Pace,
     draw: bool,
     rows: u32,
-    /// a imagem na tela é a do jogo, e não a do menu dele
-    shown: bool,
     sound: Resampler,
 }
 
@@ -274,10 +284,10 @@ impl SnesGame {
             snes,
             battery,
             kept: tail.kept(),
+            overlay: tail.menu(),
             pace: video::Pace::new(),
             draw: true,
             rows: 224,
-            shown: true,
             sound: Resampler::default(),
         })
     }
@@ -289,14 +299,6 @@ impl SnesGame {
         self.sound.send(&spc.dsp.out[..spc.dsp.n]);
         spc.dsp.n = 0;
         self.snes.bus.ppu.settle();
-    }
-
-    /// Deixa a tela preta, se a memória dela vai trocar de dono.
-    fn turn(&mut self, shown: bool) {
-        if self.shown != shown {
-            self.shown = shown;
-            video::black();
-        }
     }
 
     /// Devolve o quadro guardado à memória da imagem.
@@ -379,15 +381,23 @@ impl Console for SnesGame {
         unsafe { core::ptr::copy_nonoverlapping(video::snes_screen(), self.kept, 1) };
     }
 
-    fn draw_behind(&mut self, t: &mut Canvas) {
-        self.turn(false);
-        // SAFETY: o quadro guardado só muda em `open_menu`.
-        let kept = unsafe { &*self.kept };
-        t.snes_image(&kept.px[..self.rows as usize]);
+    fn show_menu(&mut self, game_menu: &GameMenu, title: &str, menu: &Menu) {
+        let rows = self.rows as usize;
+        // SAFETY: a área do menu é só daqui; o quadro guardado só muda em `open_menu`; o jogo está
+        // parado, e a imagem da tela é a dele.
+        let (t, kept, screen) =
+            unsafe { (&mut *self.overlay, &*self.kept, &mut *video::snes_screen()) };
+        // a PSRAM não nasce com paleta
+        t.palette = interface::theme::default_palette();
+        t.clear(NOT_MENU);
+        game_menu.draw(t, title, menu);
+        let lines = screen.px[..rows].iter_mut().map(|l| &mut l[..]);
+        t.overlay(NOT_MENU, &kept.px[..rows], lines, |c| t.bgr555(c));
+        video::show_snes(self.rows);
+        video::wait_screen_line(0);
     }
 
     fn preview(&mut self, game_menu: &GameMenu, menu: &Menu) {
-        self.turn(true);
         self.restore();
         // SAFETY: como em `restore`.
         let screen = unsafe { &mut *video::snes_screen() };
@@ -398,9 +408,6 @@ impl Console for SnesGame {
     }
 
     fn close_menu(&mut self) {
-        // o menu pode ter saído da frente sem nunca ter aparecido
-        self.shown = false;
-        self.turn(true);
         self.restore();
         // SAFETY: o núcleo 1 está parado desde `open_menu`, e o menu acabou.
         unsafe { load_text2() };

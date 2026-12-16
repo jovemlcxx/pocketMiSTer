@@ -712,7 +712,8 @@ impl GameMenu {
         }
     }
 
-    /// O menu por cima do quadro do jogo, que quem chama já pôs em `t` ([`Canvas::nes_image`]),
+    /// O menu por cima do quadro do jogo que quem chama já pôs em `t` ([`Canvas::nes_image`]), ou de
+    /// uma cor que marca o que é jogo ([`Canvas::overlay`]),
     /// nas cores e no idioma de `menu`. O quadro em volta não ganha efeito nenhum: as scanlines
     /// escolhidas valem para a tela toda.
     pub fn draw(&self, t: &mut Canvas, game: &str, menu: &Menu) {
@@ -737,6 +738,7 @@ fn label(a: GameAction, tx: &Texts) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use super::*;
     use crate::catalog::Kind;
 
@@ -778,6 +780,44 @@ mod tests {
         GameMenu::default().draw(&mut t, "Jogo", &Menu::default());
         for (x, y) in [(0, 0), (1, 0), (319, 0), (0, 239), (319, 239)] {
             assert_eq!(t.px[y][x], 0x21, "({x},{y})");
+        }
+    }
+
+    /// no SNES o jogo em volta do menu sai com as cores dele, todas, e o menu não perde nada no
+    /// corte para 256 colunas
+    #[test]
+    fn game_menu_over_the_snes_frame_keeps_its_colors() {
+        const KEY: u8 = 255;
+        let mut t = Canvas::default();
+        t.clear(KEY);
+        GameMenu::default().draw(
+            &mut t,
+            "Super Mario RPG - Legend of the Seven",
+            &Menu::default(),
+        );
+        for rows in [224, 239] {
+            let game: std::vec::Vec<[u16; 256]> = (0..rows)
+                .map(|y| core::array::from_fn(|x| ((y * 256 + x) & 0x7FFF) as u16))
+                .collect();
+            let mut out = std::vec![[0u16; 256]; rows];
+            t.overlay(KEY, &game, out.iter_mut().map(|l| &mut l[..]), |c| {
+                t.bgr555(c)
+            });
+            let top = (240 - rows) / 2;
+            let mut menu = 0;
+            for (y, line) in t.px.iter().enumerate() {
+                for (x, &c) in line.iter().enumerate() {
+                    let seen = (32..288).contains(&x) && (top..top + rows).contains(&y);
+                    assert!(c == KEY || seen, "o menu passa do quadro em ({x},{y})");
+                    if seen && c == KEY {
+                        assert_eq!(out[y - top][x - 32], game[y - top][x - 32]);
+                    }
+                    menu += usize::from(c != KEY);
+                }
+            }
+            assert!(menu > 1000);
+            // o jogo aparece dos dois lados do painel
+            assert_eq!((out[100][0], out[100][255]), (game[100][0], game[100][255]));
         }
     }
 
@@ -1105,7 +1145,8 @@ mod tests {
         }
         let mut t = Canvas::default();
         GameMenu::default().draw(&mut t, "Kirby", &Menu::default());
-        assert_eq!(t.px[34][28], theme::BAR);
+        // o painel do menu do jogo é mais estreito que o das outras telas
+        assert_eq!(t.px[34][40], theme::BAR);
         let mut fb = [[0x21u8; 256]; 240];
         GameMenu::default().draw_preview(&mut fb, 0x0F, 0x28, &Menu::default());
         assert_eq!((fb[207][8], fb[208][8], fb[224][8]), (0x21, 0x0F, 0x21));

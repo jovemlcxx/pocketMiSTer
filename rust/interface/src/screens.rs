@@ -24,6 +24,10 @@ const BODY_H: usize = ROWS * ROW_H;
 const LIST_X: usize = X + COLUMN_W;
 const LIST_W: usize = PANEL_W - COLUMN_W;
 const LEGEND_Y: usize = 212;
+/// onde a moldura começa e que largura ela tem: a das telas do frontend e a do menu do jogo, que
+/// cabe nos 256 pontos do SNES com o jogo aparecendo dos lados
+const FULL: (usize, usize) = (X, PANEL_W);
+const GAME: (usize, usize) = (40, 240);
 /// caracteres que cabem numa linha do painel (margem de 4 pixels de cada lado) e no nome de um
 /// item da lista, que deixa 6 colunas à direita
 const LINE_MAX: usize = (LIST_W - 8) / 8;
@@ -72,32 +76,48 @@ fn frame(
     side: &str,
     info: &str,
 ) {
+    frame_in(t, FULL, background, title, right, side, info);
+}
+
+fn frame_in(
+    t: &mut Canvas,
+    (x, w): (usize, usize),
+    background: Option<&dyn Wallpaper>,
+    title: &str,
+    right: &str,
+    side: &str,
+    info: &str,
+) {
     if let Some(f) = background {
         f.draw(t);
     }
     // direto no papel de parede: o contorno deixa ler também nos esquemas de barra escura
     for (dx, y) in [(0, 14), (1, 13), (1, 15), (2, 14)] {
-        t.text_right(X + PANEL_W - 1 + dx, y, info, PANEL);
+        t.text_right(x + w - 1 + dx, y, info, PANEL);
     }
-    t.text_right(X + PANEL_W, 14, info, BAR);
-    t.rect(X, HEADER_Y, PANEL_W, HEADER_H, BAR);
+    t.text_right(x + w, 14, info, BAR);
+    t.rect(x, HEADER_Y, w, HEADER_H, BAR);
     let mut b = [0u8; 64];
-    let max = (PANEL_W - 8) / 8 - right.chars().count() - 1;
-    t.text_clipped(X + 4, HEADER_Y + 6, uppercase(title, &mut b), max, BAR_TEXT);
-    t.text_right(X + PANEL_W - 4, HEADER_Y + 6, right, BAR_TEXT_DIM);
-    t.rect(X, BODY_Y, COLUMN_W, BODY_H, BAR);
+    let max = (w - 8) / 8 - right.chars().count() - 1;
+    t.text_clipped(x + 4, HEADER_Y + 6, uppercase(title, &mut b), max, BAR_TEXT);
+    t.text_right(x + w - 4, HEADER_Y + 6, right, BAR_TEXT_DIM);
+    t.rect(x, BODY_Y, COLUMN_W, BODY_H, BAR);
     let mut b = [0u8; 64];
     let lat = uppercase(side, &mut b);
     let base = BODY_Y + BODY_H / 2 + lat.chars().count() * 4;
-    t.text_vertical(X + 6, base, lat, BAR_TEXT);
-    t.rect(LIST_X, BODY_Y, LIST_W, BODY_H, PANEL);
+    t.text_vertical(x + 6, base, lat, BAR_TEXT);
+    t.rect(x + COLUMN_W, BODY_Y, w - COLUMN_W, BODY_H, PANEL);
 }
 
 /// Legenda com os botões desenhados (rosa com a letra em vinho) seguidos da ação.
 fn legend(t: &mut Canvas, items: &[LegendItem]) {
-    legend_strip(t);
+    legend_in(t, FULL, items);
+}
+
+fn legend_in(t: &mut Canvas, (left, w): (usize, usize), items: &[LegendItem]) {
+    legend_strip(t, (left, w));
     // centrada na largura do painel
-    let mut x = X + PANEL_W.saturating_sub(legend_width(items)) / 2;
+    let mut x = left + w.saturating_sub(legend_width(items)) / 2;
     let by = LEGEND_Y + 4 - BUTTON_SIZE / 2;
     for (k, (buttons, txt)) in items.iter().enumerate() {
         if k > 0 {
@@ -115,13 +135,13 @@ fn legend(t: &mut Canvas, items: &[LegendItem]) {
 }
 
 fn warning(t: &mut Canvas, text: &str) {
-    legend_strip(t);
+    legend_strip(t, FULL);
     t.text(X, LEGEND_Y, text, WARN);
 }
 
 /// Faixa vinho atrás da legenda: lê bem sobre qualquer papel de parede, claro ou escuro.
-fn legend_strip(t: &mut Canvas) {
-    t.rect(X, LEGEND_Y - 5, PANEL_W, 18, PANEL);
+fn legend_strip(t: &mut Canvas, (x, w): (usize, usize)) {
+    t.rect(x, LEGEND_Y - 5, w, 18, PANEL);
 }
 
 /// Uma linha da lista: barra rosa e texto vinho se marcada; texto nas cores dadas senão.
@@ -134,9 +154,28 @@ fn row(
     right: &str,
     right_color: u8,
 ) {
+    row_in(
+        t,
+        FULL,
+        i,
+        selected,
+        (name, name_color),
+        (right, right_color),
+    );
+}
+
+fn row_in(
+    t: &mut Canvas,
+    (x, w): (usize, usize),
+    i: usize,
+    selected: bool,
+    (name, name_color): (&str, u8),
+    (right, right_color): (&str, u8),
+) {
+    let (list, width) = (x + COLUMN_W, w - COLUMN_W);
     let y = BODY_Y + i * ROW_H;
     if selected {
-        t.rect(LIST_X, y, LIST_W, ROW_H, BAR);
+        t.rect(list, y, width, ROW_H, BAR);
     }
     let cn = if selected { BAR_TEXT } else { name_color };
     let cd = match (selected, right_color) {
@@ -144,8 +183,8 @@ fn row(
         (true, _) => BAR_TEXT_DIM,
         (false, c) => c,
     };
-    t.text_clipped(LIST_X + 4, y + 2, name, NAME_MAX, cn);
-    t.text_right(LIST_X + LIST_W - 4, y + 2, right, cd);
+    t.text_clipped(list + 4, y + 2, name, NAME_MAX, cn);
+    t.text_right(list + width - 4, y + 2, right, cd);
 }
 
 /// Item da tela inicial: um sistema (com a contagem) ou uma entrada fixa.
@@ -401,11 +440,12 @@ pub fn warning_text<'b>(system: System, a: Warning, tx: &Texts, buf: &'b mut [u8
 /// Menu dentro do jogo, na mesma moldura, por cima da imagem do jogo (que o chamador já pôs na
 /// tela). `opcoes` são (rótulo, valor); valor vazio = só ação.
 pub fn game_menu(t: &mut Canvas, game: &str, options: &[(&str, &str)], sel: usize, tx: &Texts) {
-    frame(t, None, game, "", tx.menu, "");
+    frame_in(t, GAME, None, game, "", tx.menu, "");
     for (i, (label, value)) in options.iter().enumerate().take(ROWS) {
-        row(t, i, i == sel, label, TEXT, value, TEXT_DIM);
+        row_in(t, GAME, i, i == sel, (label, TEXT), (value, TEXT_DIM));
     }
-    legend(t, &[(&[Button::A], tx.ok), (&[Button::B], tx.back_to_game)]);
+    let items: [LegendItem; 2] = [(&[Button::A], tx.ok), (&[Button::B], tx.back_to_game)];
+    legend_in(t, GAME, &items);
 }
 
 /// Aviso na moldura das telas: o título no cabeçalho e as linhas no painel (lendo o cartão,
@@ -491,6 +531,8 @@ mod tests {
             for l in todas {
                 assert!(legend_width(l) <= PANEL_W, "{} px", X + legend_width(l));
             }
+            let game: [LegendItem; 2] = [(&[Button::A], tx.ok), (&[Button::B], tx.back_to_game)];
+            assert!(legend_width(&game) <= GAME.1);
             for l in tx.restarting {
                 assert!(l.len() <= LINE_MAX, "{l}");
             }

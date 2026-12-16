@@ -426,7 +426,8 @@ impl Tail {
     const TEXT: usize = Self::CATALOG + 64 * Self::KB;
     const TEXT_LEN: usize = 32 * Self::KB;
     const CHIP_MAP: usize = Self::TEXT + Self::TEXT_LEN;
-    pub const SIZE: usize = Self::CHIP_MAP + 8 * Self::KB;
+    const MENU: usize = Self::CHIP_MAP + 8 * Self::KB;
+    pub const SIZE: usize = Self::MENU + 80 * Self::KB;
 
     /// `len` é o que [`init`] devolveu; `None` se não há PSRAM.
     pub fn new(len: usize) -> Option<Self> {
@@ -445,7 +446,7 @@ impl Tail {
 
     /// o mapa do SA-1, que não cabe na SRAM; o cache segura as páginas que o chip usa
     pub fn chip_map(self) -> *mut [usize; snes_core::bus::PAGES] {
-        const { assert!(size_of::<[usize; snes_core::bus::PAGES]>() <= Self::SIZE - Self::CHIP_MAP) };
+        const { assert!(size_of::<[usize; snes_core::bus::PAGES]>() <= Self::MENU - Self::CHIP_MAP) };
         (self.0 + Self::CHIP_MAP) as *mut _
     }
 
@@ -453,6 +454,13 @@ impl Tail {
     pub fn kept(self) -> *mut snes_core::line::Screen {
         const { assert!(size_of::<snes_core::line::Screen>() <= Self::CATALOG - Self::KEPT) };
         (self.0 + Self::KEPT) as *mut _
+    }
+
+    /// onde o menu do jogo de SNES é desenhado antes de ir para cima do quadro: a memória das
+    /// telas do frontend está com o jogo
+    pub fn menu(self) -> *mut interface::canvas::Canvas {
+        const { assert!(size_of::<interface::canvas::Canvas>() <= Self::SIZE - Self::MENU) };
+        (self.0 + Self::MENU) as *mut _
     }
 
     /// rascunho do texto dos ajustes, que vai para o cartão

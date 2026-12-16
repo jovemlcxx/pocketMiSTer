@@ -251,46 +251,31 @@ impl Canvas {
         }
     }
 
-    /// O quadro do SNES (15 bits por ponto) na tela 4:3 toda: é o fundo do menu do jogo. Ele sai
-    /// em 120 cores (5 níveis de vermelho, 5 de verde e 4 de azul, mais 20 cinzas, para o que é
-    /// cinza no jogo não sair tingido), nas posições da paleta abaixo de 128 que o tema não usa;
-    /// acima disso as linhas escurecidas das scanlines não têm cor.
-    pub fn snes_image(&mut self, px: &[[u16; 256]]) {
-        // as cores do tema ficam no meio
-        let index = |n: usize| {
-            if n < usize::from(theme::BASE) {
-                n
-            } else {
-                n + theme::COLORS
-            }
-        };
-        for n in 0..100 {
-            self.palette[index(n)] = [
-                (n / 20 * 255 / 4) as u8,
-                (n / 4 % 5 * 255 / 4) as u8,
-                (n % 4 * 85) as u8,
-            ];
-        }
-        for k in 0..20 {
-            self.palette[index(100 + k)] = [(k * 255 / 19) as u8; 3];
-        }
-        let top = (HEIGHT - px.len().min(HEIGHT)) / 2;
-        self.px[..top].fill([0; WIDTH]);
-        self.px[top + px.len()..].fill([0; WIDTH]);
-        for (l, src) in self.px[top..].iter_mut().zip(px) {
-            for (x, d) in l.iter_mut().enumerate() {
-                let c = usize::from(src[x * 256 / WIDTH]);
-                let [r, g, b] = [0, 5, 10].map(|shift| c >> shift & 31);
-                // o nível mais próximo de cada componente
-                let level = |v: usize, levels: usize| (v * levels + 15) / 31;
-                let n = if r.max(g).max(b) - r.min(g).min(b) <= 2 {
-                    100 + level(g, 19)
-                } else {
-                    (level(r, 4) * 5 + level(g, 4)) * 4 + level(b, 3)
-                };
-                *d = index(n) as u8;
+    /// Copia o quadro do jogo `game` para as linhas `out` com o que foi desenhado nesta tela por
+    /// cima, ponto a ponto: onde ela está com a cor `key` sai o quadro, como o console o fez, e no
+    /// resto `color` da cor desenhada. Das 320 colunas vão as 256 do meio, e das linhas as que o
+    /// quadro ocupa no centro das 240. É o menu do jogo de todo console: o quadro não é convertido.
+    pub fn overlay<'a, P: Copy + 'a>(
+        &self,
+        key: u8,
+        game: &[[P; 256]],
+        out: impl IntoIterator<Item = &'a mut [P]>,
+        color: impl Fn(u8) -> P,
+    ) {
+        let top = (HEIGHT - game.len().min(HEIGHT)) / 2;
+        let left = (WIDTH - 256) / 2;
+        for ((out, game), menu) in out.into_iter().zip(game).zip(&self.px[top..]) {
+            for ((d, &g), &c) in out.iter_mut().zip(game).zip(&menu[left..]) {
+                // cada ponto é escrito uma vez só, com o valor final: nada pisca na tela
+                *d = if c == key { g } else { color(c) };
             }
         }
+    }
+
+    /// A cor `c` da paleta nos 15 bits da imagem do SNES.
+    pub fn bgr555(&self, c: u8) -> u16 {
+        let [r, g, b] = self.palette[usize::from(c)].map(|v| u16::from(v >> 3));
+        r | g << 5 | b << 10
     }
 
     /// A imagem do NES (256x240, índices 0-63) na tela inteira, que é 4:3.
@@ -306,34 +291,6 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn snes_image_fills_the_4x3_screen() {
-        let mut t = Canvas::default();
-        let mut px = [[0u16; 256]; 224];
-        px[0][0] = 31;
-        px[223][255] = 31 << 10;
-        t.snes_image(&px);
-        let color = |y: usize, x: usize| t.palette[usize::from(t.px[y][x])];
-        assert_eq!(color(8, 0), [255, 0, 0]);
-        assert_eq!(color(231, 319), [0, 0, 255]);
-        assert_eq!((color(0, 0), color(239, 319)), ([0; 3], [0; 3]));
-        // todas as cores do SNES de uma vez: nenhuma cai numa cor do tema ou fora das linhas
-        // escurecidas, e cinza continua cinza
-        for (i, p) in px.as_flattened_mut().iter_mut().enumerate() {
-            *p = (i & 0x7FFF) as u16;
-        }
-        t.snes_image(&px);
-        let theme = usize::from(theme::BASE)..usize::from(theme::BASE) + theme::COLORS;
-        for (y, x) in (8..232).flat_map(|y| (0..WIDTH).map(move |x| (y, x))) {
-            let (c, i) = (px[y - 8][x * 256 / WIDTH], usize::from(t.px[y][x]));
-            assert!(i < 128 && !theme.contains(&i), "{c:04x} -> {i}");
-            if c == (c & 31) * 0x421 {
-                let [r, g, b] = t.palette[i];
-                assert!(r == g && g == b, "{c:04x} -> {r} {g} {b}");
-            }
-        }
-    }
 
     #[test]
     fn nes_image_fills_the_4x3_screen() {

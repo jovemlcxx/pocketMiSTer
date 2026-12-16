@@ -694,16 +694,8 @@ fn set_layouts(layouts: &mut [Layout; 2], [menu, game]: [u32; 2]) {
 
 /// As larguras pedidas por [`set_picture`].
 fn widths() -> [u32; 2] {
-    // o menu do jogo sai na largura do jogo: o quadro parado atrás dele não muda de tamanho
-    let menu = if OVER_GAME.load(Ordering::Relaxed) {
-        &GAME_W
-    } else {
-        &IMAGE_W
-    };
-    [menu, &GAME_W].map(|w| w.load(Ordering::Relaxed))
+    [&IMAGE_W, &GAME_W].map(|w| w.load(Ordering::Relaxed))
 }
-/// a tela do frontend que está saindo é o menu do jogo ([`show_over_game`])
-static OVER_GAME: AtomicBool = AtomicBool::new(false);
 
 /// Pinta de preto, nos dois buffers de linha, o que fica fora da imagem.
 ///
@@ -1296,18 +1288,6 @@ pub fn open(row: usize) -> bool {
 /// Mostra a tela do frontend inteira, com a paleta dela. Espera o apagamento sem atraso nenhum:
 /// a cópia (77 KB) leva umas 12 linhas.
 pub fn show_canvas(t: &Canvas) {
-    OVER_GAME.store(false, Ordering::Relaxed);
-    put_canvas(t);
-}
-
-/// [`show_canvas`] para o menu do jogo: a tela sai na largura do jogo (com pixel perfeito ela não
-/// é a dos menus).
-pub fn show_over_game(t: &Canvas) {
-    OVER_GAME.store(true, Ordering::Relaxed);
-    put_canvas(t);
-}
-
-fn put_canvas(t: &Canvas) {
     wait_blank(0);
     // SAFETY: entre as linhas 480 e 519 o núcleo 1 não lê a tela nem COLOR (ver `Encoder`).
     unsafe {
@@ -1315,4 +1295,17 @@ fn put_canvas(t: &Canvas) {
         *display() = t.px;
     }
     set_show(Show::Menu);
+}
+
+/// [`show_nes`] com o menu do jogo desenhado em `t` por cima ([`Canvas::overlay`]): a imagem sai na
+/// largura e nas cores do jogo. As cores do tema já estão na paleta, da tela que abriu o jogo.
+pub fn show_nes_menu(fb: &[[u8; W]; H], t: &Canvas, key: u8) {
+    wait_blank(COPY_LATE);
+    // SAFETY: como em [`copy_nes`]; cada byte é escrito uma vez, com o valor final.
+    let display = unsafe { &mut *display() };
+    // SAFETY: no apagamento, como em `show_canvas`; o tema pode ter mudado desde a última tela.
+    unsafe { set_palette(&t.palette) };
+    let lines = display.iter_mut().map(|l| &mut l[NES_X..NES_X + W]);
+    t.overlay(key, fb, lines, |c| c);
+    set_show(Show::Nes);
 }

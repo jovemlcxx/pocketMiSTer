@@ -28,8 +28,6 @@ pub const BAR_TEXT_DIM: u8 = BASE + 5;
 /// aviso (jogo que não abre)
 pub const WARN: u8 = BASE + 6;
 pub const BLACK: u8 = BASE + 7;
-/// quantas posições da paleta o tema usa, a partir de [`BASE`]
-pub const COLORS: usize = 8;
 
 /// Um esquema de cores: quatro cores de base e a do aviso; as suaves saem da mistura delas.
 #[derive(Clone, Copy, Debug)]

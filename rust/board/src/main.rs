@@ -1010,10 +1010,7 @@ where
             if m.preview() {
                 game.preview(&m, self.ui);
             } else {
-                let t = canvas();
-                game.draw_behind(t);
-                m.draw(t, self.title, self.ui);
-                video::show_over_game(t);
+                game.show_menu(&m, self.title, self.ui);
             }
             alive();
         }
