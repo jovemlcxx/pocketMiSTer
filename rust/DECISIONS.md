@@ -434,3 +434,12 @@ contador linear do chip.
 Conferência: sem apertar nada, Mega Man X e Super Mario Kart saem iguais ao Mesen em 1.800 quadros. As cenas de abertura
 do Super Mario RPG, depois de criar o jogo, saem sem o lixo que o Mesen também não mostra. Na placa, a imagem dos
 cinco jogos é igual à do computador (tempos em [`docs/performance-and-snes.md`](../docs/performance-and-snes.md)).
+
+## ADR-029: O menu do jogo é desenhado sobre o próprio quadro do console
+Status: aceita (16/12/2026)
+Contexto: o menu dentro do jogo mostrava uma cópia do quadro reduzida à paleta das telas do frontend, e o SNES perdia cores.
+Decisão:
+- O quadro parado sai como o jogo o fez, com as mesmas cores e os mesmos pontos, pelo caminho de vídeo do console. O menu
+  vai por cima (`Canvas::overlay`). No SNES ele é desenhado na PSRAM, porque a memória das telas está com o jogo.
+- Vale para todo console, também os que vierem. Só as scanlines escolhidas mudam a imagem, na tela toda.
+Consequências: o painel do menu do jogo cabe nas 256 colunas, mais estreito que o das outras telas.
