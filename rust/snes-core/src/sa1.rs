@@ -22,8 +22,10 @@ const TIMER: u8 = 0x40;
 const DMA: u8 = 0x20;
 const NMI: u8 = 0x10;
 
-/// quanto o chip pode estar atrás do SNES num acesso à IRAM, em pulsos
+/// quanto o chip pode estar atrás do SNES numa escrita na IRAM, em pulsos
 const LAG: u32 = 100;
+/// e numa leitura: quem só pergunta se o chip acabou pode saber meia linha depois
+const READ_LAG: u32 = 600;
 
 pub struct Sa1 {
     /// o cartucho tem o chip
@@ -36,6 +38,8 @@ pub struct Sa1 {
     cpu: Cpu,
     /// até que pulso ele já rodou
     at: u32,
+    /// o SNES escreveu na IRAM depois disso
+    told: bool,
     /// os endereços da IRAM que o laço de espera lê, do primeiro ao último
     watch: (usize, usize),
     /// o laço de espera só depende da IRAM
@@ -91,6 +95,7 @@ impl Sa1 {
             halted: true,
             cpu: Cpu::new(),
             at: 0,
+            told: false,
             watch: (0, 0),
             deep: false,
             control: 0x20,
@@ -163,9 +168,20 @@ impl Bus<'_> {
         }
     }
 
+    /// Antes de o SNES ler a IRAM. Os jogos mandam um pedido e leem em seguida se o chip está
+    /// ocupado: depois de uma escrita ele tem que já ter visto o pedido.
+    #[inline(always)]
+    pub(crate) fn meet_to_read(&mut self) {
+        let s = &self.sa1;
+        if s.awake && !s.running && (s.told || self.now().wrapping_sub(s.at) > READ_LAG) {
+            self.run_chip();
+        }
+    }
+
     /// O SNES escreveu na IRAM: acorda o chip se ele esperava por isso.
     #[inline(always)]
     pub(crate) fn touched(&mut self, i: usize) {
+        self.sa1.told |= !self.sa1.running;
         if !self.sa1.awake && !self.sa1.running && (self.sa1.watch.0..self.sa1.watch.1).contains(&i)
         {
             self.wake();
@@ -216,6 +232,7 @@ impl Bus<'_> {
         if left as i32 <= 0 {
             return;
         }
+        self.sa1.told = false;
         let (clk, stop) = (self.clk, self.stop);
         self.turn();
         self.clk = 0;

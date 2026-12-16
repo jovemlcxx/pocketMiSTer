@@ -380,8 +380,8 @@ Decisão:
 - Quando o jogo se atrasa, um quadro roda sem ser desenhado, e nunca dois seguidos.
 - O SNES só abre em 336 MHz. Em 252 MHz a placa oferece ligar o overclock.
 - A ROM e os dados que não cabem no chip ficam na PSRAM. Sem ela o SNES não abre.
-Consequências: cartuchos com chip extra (menos o SA-1) ficam de fora, com um aviso que diz o nome do chip. Uma função nova que um console
-chame por engano no código do outro trava a placa, então o endereço de cada chamada é conferido no binário.
+Consequências: cartuchos com chip extra (menos o SA-1, ADR-028) ficam de fora, com um aviso que diz o nome do chip. Uma
+função nova que um console chame por engano no código do outro trava a placa, então o endereço de cada chamada é conferido no binário.
 Conferência: a imagem dos quadros contra o Mesen2 no computador, e a da placa contra a do computador (`cargo xtask board`).
 
 ## ADR-026: O cartão da placa aparece como disco no computador
@@ -407,4 +407,30 @@ Decisão:
   da ROM na mesma pasta.
 - O save antigo muda de lugar quando o jogo abre, sem copiar os dados: só a entrada dele troca de pasta.
 - Gravar por cima não muda o tamanho do arquivo, e desligar no meio não o deixa vazio.
+- A RAM do cartucho é conferida em pedaços de 4 KB, um por quadro (`interface/src/battery.rs`). Sozinha, a placa só grava o
+  pedaço que mudou e está parado há 3 segundos, porque os jogos com SA-1 usam o resto dessa RAM como memória de trabalho.
+  Num pedaço que não para de mudar a espera dobra a cada gravação, até 24 segundos: gravar no meio do jogo atrasa linhas
+  de vídeo. Abrir o menu do jogo grava tudo o que mudou. Um save novo com mais de 32 KB é criado inteiro ao abrir o jogo.
 - Um save que não dá para ler, ou de outro tamanho, nunca é sobrescrito.
+
+## ADR-028: O SA-1 usa a mesma CPU do SNES e dorme enquanto espera
+Status: aceita (16/12/2026)
+Contexto: o SA-1 é um segundo 65816, a 10,7 MHz, dentro do cartucho. Emular cada instrução dele não cabe no quadro: o Super
+Mario Kart levava 29 ms. Medido no Mesen em cinco jogos, quase tudo o que ele executa é um laço à espera de uma mensagem do
+SNES.
+Decisão:
+- O chip roda com o mesmo código da CPU do SNES, trocando o mapa de memória e o relógio (`snes-core/src/sa1.rs`). Uma
+  segunda cópia desse código não caberia na RAM da placa.
+- O SNES roda na frente, e o chip o alcança uma vez por linha e quando os dois se falam. Depois de escrever na RAM rápida
+  do chip, a próxima leitura do SNES espera o chip chegar até ali: o Super Mario RPG manda um pedido e lê em seguida se o
+  chip está ocupado, e sem isso copiava um mapa antes de ele ficar pronto (lixo no topo da tela). Fora desse caso, uma
+  leitura aceita o chip até 600 pulsos atrás, o que corta dois terços das trocas entre os dois nas cenas pesadas.
+- Num laço que só lê a RAM rápida do chip (2 KB), ele dorme até alguém escrever ali.
+- O mapa do chip (8 KB) e a RAM do cartucho ficam na PSRAM, e a RAM rápida fica no chip da placa. Do código, só o laço
+  principal do SA-1 roda da RAM; os registradores dele rodam da flash.
+Consequências: a área dos consoles cresceu 4 KB, tirados da pilha do núcleo 0. A disputa de memória entre os dois
+processadores não é imitada, então alguns trechos andam uns quadros à frente do Mesen. Faltam as proteções de escrita e o
+contador linear do chip.
+Conferência: sem apertar nada, Mega Man X e Super Mario Kart saem iguais ao Mesen em 1.800 quadros. As cenas de abertura
+do Super Mario RPG, depois de criar o jogo, saem sem o lixo que o Mesen também não mostra. Na placa, a imagem dos
+cinco jogos é igual à do computador (tempos em [`docs/performance-and-snes.md`](../docs/performance-and-snes.md)).

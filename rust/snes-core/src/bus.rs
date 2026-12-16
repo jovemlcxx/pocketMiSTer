@@ -311,7 +311,7 @@ impl<'a> Bus<'a> {
     #[inline(never)]
     fn read16_split(&mut self, at: u32, wrap: u32) -> u32 {
         if let Some(i) = self.iram_index(at).filter(|&i| i < IRAM - 1) {
-            self.meet();
+            self.meet_to_read();
             self.clk += 2 * (self.entry(at) & SPEED) as u32;
             return u32::from(u16::from_le_bytes([self.iram[i], self.iram[i + 1]]));
         }
@@ -457,7 +457,8 @@ impl<'a> Bus<'a> {
     /// Faz tudo o que já venceu até `clk`.
     #[inline(never)]
     pub fn events(&mut self) {
-        if self.sa1.awake {
+        // o chip acompanha uma vez por linha, e quando o SNES fala com ele
+        if self.sa1.awake && self.clk >= LINE {
             self.run_chip();
         }
         loop {
@@ -778,7 +779,7 @@ impl<'a> Bus<'a> {
         let open = (at >> 8) as u8;
         if self.sa1.on {
             if let Some(i) = self.iram_index(at) {
-                self.meet();
+                self.meet_to_read();
                 return self.iram[i];
             }
             if (self.sa1.running || at & 0x40_FE00 == 0x2200)

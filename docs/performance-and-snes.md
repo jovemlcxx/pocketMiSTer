@@ -24,7 +24,8 @@ comparam um a um com os de cima, que são a média de 30 segundos de cada jogo.
 ## Super Nintendo na placa (16/12/2026)
 
 Medido em 336 MHz, com 37 jogos. Trinta e dois abrem, cinco deles com o chip SA-1. Os outros cinco usam chips que ainda
-não emulamos (SuperFX, S-DD1, DSP e o RP2040 do Xeno Crisis). Esta tabela é dos 27 sem chip extra. Neles a imagem da placa é igual à do mesmo núcleo no computador, em 1.800 quadros com botões apertados.
+não emulamos (SuperFX, S-DD1, DSP e o RP2040 do Xeno Crisis). Nos 32 a imagem da placa é igual à do mesmo núcleo no
+computador, em 1.800 quadros com botões apertados. Esta tabela é de alguns dos 27 sem chip extra.
 
 | Jogo | Média (ms) | Pior quadro (ms) | Quadros acima de 16,67 ms |
 |---|---|---|---|
@@ -33,7 +34,7 @@ não emulamos (SuperFX, S-DD1, DSP e o RP2040 do Xeno Crisis). Esta tabela é do
 | Super Bomberman | 13,17 | 39,60 | 17 |
 | Ultimate Mortal Kombat 3 | 11,07 | 21,74 | 14 |
 | Chrono Trigger | 11,29 | 34,49 | 2 |
-| Super Mario World | 10,03 | 14,87 | 0 |
+| Super Mario World (sem SA-1) | 10,03 | 14,87 | 0 |
 | A Link to the Past | 9,90 | 14,72 | 0 |
 | Super Castlevania IV | 8,82 | 13,65 | 0 |
 
@@ -45,6 +46,19 @@ Mario World, Super Bomberman 2, Killer Instinct, A Link to the Past e Chrono Tri
 por segundo, com no máximo um quadro pulado por trecho. O som falha por um instante ao abrir o jogo e, em alguns, numa
 troca de tela pesada. O Tetris & Dr. Mario, o mais pesado da tabela, não foi medido assim, mas foi jogado na placa e rodou
 bem. Os quadros acima do prazo da tabela são da medida sem espera e não querem dizer que o jogo trava.
+
+Os cinco com SA-1, com a mesma medida:
+
+| Jogo | Média (ms) | Pior quadro (ms) | Quadros acima de 16,67 ms |
+|---|---|---|---|
+| Kirby Super Star | 11,37 | 16,51 | 0 |
+| Super Mario RPG | 10,39 | 42,35 | 4 |
+| Super Mario World (versão SA-1) | 9,46 | 21,42 | 2 |
+| Super Mario Kart (versão SA-1) | 9,32 | 26,39 | 2 |
+| Mega Man X (versão SA-1) | 8,84 | 25,30 | 3 |
+
+São 30 segundos de cada jogo, desde a abertura. Fases longas e batalhas ainda não foram medidas. Como o chip cabe no quadro
+está na ADR-028 de [`rust/DECISIONS.md`](../rust/DECISIONS.md).
 
 ## Núcleo em Rust (21/11/2026)
 

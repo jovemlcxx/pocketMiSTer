@@ -53,7 +53,7 @@ favoritos, recentes e saves de bateria no cartão, e os conectores de controle d
 testado com um receptor 8BitDo SN30 2.4G; os pinos estão em [`hardware/README.md`](../hardware/README.md), tirados do
 esquema da Waveshare (o header não segue a numeração do Raspberry Pi em todos os pinos).
 
-Feito em 16/12/2026: o Super Nintendo, o cartão como disco no computador (ADR-026) e os saves ao lado das ROMs (ADR-027).
+Feito em 16/12/2026: o Super Nintendo, o cartão como disco no computador (ADR-026), os saves ao lado das ROMs (ADR-027) e o chip SA-1 (ADR-028).
 
 Falta na placa: os outros chips extras do SNES (SuperFX, DSP, S-DD1), subpastas, estados (save states), testar o controle 2 com um
 controle de verdade e o controle USB em 336 MHz.
