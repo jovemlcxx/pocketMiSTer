@@ -15,8 +15,8 @@ use embedded_hal::delay::DelayNs;
 use embedded_hal::spi::{ErrorType, Operation, SpiDevice};
 use embedded_sdmmc::sdcard::spi::AcquireOpts;
 use embedded_sdmmc::{
-    BlockDevice, Directory, LfnBuffer, Mode, SdCard, ShortFileName, TimeSource, Timestamp,
-    VolumeIdx, VolumeManager,
+    Block, BlockDevice, BlockIdx, Directory, LfnBuffer, Mode, SdCard, ShortFileName, TimeSource,
+    Timestamp, VolumeIdx, VolumeManager,
 };
 use interface::catalog::{self, System};
 use rp235x_hal::pac;
@@ -227,6 +227,7 @@ type Sd<D> = SdCard<Spi<D>, D>;
 
 pub struct Card<D: DelayNs> {
     volumes: VolumeManager<Sd<D>, Clock>,
+    sectors: u32,
 }
 
 impl<D: DelayNs + Copy> Card<D> {
@@ -240,13 +241,16 @@ impl<D: DelayNs + Copy> Card<D> {
             ..AcquireOpts::default()
         };
         let sd = SdCard::new_with_options(Spi::new(peri_hz, delay), delay, options);
-        match sd.num_bytes() {
-            Ok(n) => log!("sd: cartao de {} MB", n >> 20),
+        let sectors = match sd.num_bytes() {
+            Ok(n) => {
+                log!("sd: cartao de {} MB", n >> 20);
+                (n / 512) as u32
+            }
             Err(e) => {
                 log!("sd: sem cartao ({:?})", e);
                 return None;
             }
-        }
+        };
         // iniciado a 400 kHz; daqui em diante a 24 MHz (metade do clk_peri, que vem do PLL da USB)
         sd.spi(|spi| spi.set_baud(25_000_000));
         let volumes = VolumeManager::new(sd, Clock);
@@ -254,7 +258,22 @@ impl<D: DelayNs + Copy> Card<D> {
             log!("sd: a primeira particao nao e FAT16/FAT32 ({:?})", e);
             return None;
         }
-        Some(Card { volumes })
+        Some(Card { volumes, sectors })
+    }
+
+    pub fn sectors(&self) -> u32 {
+        self.sectors
+    }
+
+    /// Setores do cartão inteiro, para o PC (`disk.rs`). O `device` também esquece o setor que a
+    /// `embedded-sdmmc` tinha guardado, que o PC pode ter mudado.
+    pub fn read_sectors(&self, at: u32, to: &mut [Block]) -> bool {
+        self.volumes.device(|sd| sd.read(to, BlockIdx(at)).is_ok())
+    }
+
+    pub fn write_sectors(&self, at: u32, from: &[Block]) -> bool {
+        self.volumes
+            .device(|sd| sd.write(from, BlockIdx(at)).is_ok())
     }
 
     /// Enche `games` com os jogos da pasta de cada sistema e da raiz; devolve quantos achou.

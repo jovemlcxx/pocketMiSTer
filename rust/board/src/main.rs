@@ -25,6 +25,7 @@
 mod clock;
 mod console;
 mod crash;
+mod disk;
 mod pads;
 mod probe;
 mod psram;
@@ -187,9 +188,10 @@ fn xip_misses() -> (u32, u32) {
     (acc, acc.saturating_sub(hit))
 }
 
-/// Mostra a tela do frontend (espera o apagamento vertical) e avisa que o laço principal está
+/// Mostra a tela do frontend (espera o apagamento vertical), atende o PC que usa o cartão e avisa que o laço principal está
 /// vivo.
 fn show(t: &Canvas) {
+    disk::serve();
     video::show_canvas(t);
     alive();
 }
@@ -362,19 +364,12 @@ fn main() -> ! {
     let tail = psram::Tail::new(psram_len);
     let (mut games, mut list): (&[sd::Game], &[Item]) = (&[], &[]);
     if let (Some(card), Some(tail)) = (&card, tail) {
-        let catalog = tail.catalog();
-        // SAFETY: esta parte da PSRAM é só da lista, usada só por aqui.
-        unsafe {
-            for k in 0..sd::MAX_GAMES {
-                (&raw mut (*catalog).games[k]).write(sd::Game::EMPTY);
-                (&raw mut (*catalog).list[k]).write(NO_ITEM);
-            }
-            (games, list) = fill(card, &mut *catalog);
-        }
+        // SAFETY: esta parte da PSRAM é só da lista, e ainda não há outra.
+        (games, list) = unsafe { fill(card, tail.catalog()) };
     }
     log!("sd: {} jogos", games.len());
     let mut few = [NO_ITEM; PACK_GAMES];
-    if list.is_empty() {
+    let few = {
         let n = nes_core::pack::count(pack).unwrap_or(0).min(few.len());
         for (k, item) in few.iter_mut().enumerate().take(n) {
             if let Some((name, rom)) = nes_core::pack::entry(pack, k) {
@@ -382,7 +377,10 @@ fn main() -> ! {
             }
         }
         catalog::sort_items(&mut few[..n]);
-        list = &few[..n];
+        &few[..n]
+    };
+    if list.is_empty() {
+        list = few;
     }
 
     // o que passou por um reinício vale só sem o cartão: o que está nele é mais novo
@@ -421,11 +419,36 @@ fn main() -> ! {
     }
     ui.overclock = boot.overclock;
     video::set_picture(&ui);
+    if let (Some(card), Some(tail)) = (&card, tail) {
+        // SAFETY: `main` não termina, então o cartão vale para sempre. O anel é o lugar do quadro
+        // guardado, que só os jogos de SNES usam, e com um jogo aberto o cartão é da placa.
+        unsafe { disk::offer(card, tail.kept().cast()) };
+    }
 
     loop {
-        let k = match choose(&mut ui, list, &store, boot.overclock, &mut pad1, &mut timer) {
+        let choice = choose(&mut ui, list, &store, boot.overclock, &mut pad1, &mut timer);
+        let k = match choice {
             Choice::Game(k) => k,
+            // Só lê, e quem atende o PC é este mesmo laço: o cartão continua com ele. Tirá-lo agora
+            // faria o PC perder o que ainda não gravou.
+            Choice::CardChanged => {
+                if let (Some(card), Some(tail)) = (&card, tail) {
+                    let mut text = store_text(tail);
+                    let kept = ui.save(list, &mut text).is_ok();
+                    // SAFETY: a lista de antes sai de uso aqui, e nada mais aponta para ela.
+                    (games, list) = unsafe { fill(card, tail.catalog()) };
+                    if list.is_empty() {
+                        list = few;
+                    }
+                    if kept {
+                        ui.reload(text.as_str(), list);
+                    }
+                    log!("sd: o PC mudou o cartao, {} jogos", games.len());
+                }
+                continue;
+            }
             Choice::SelfTest(range, minutes) => {
+                let _taken = take_card(&ui);
                 match (&card, tail) {
                     (Some(card), Some(tail)) => selftest::run(
                         card,
@@ -443,6 +466,8 @@ fn main() -> ! {
                 continue;
             }
         };
+        // daqui até voltar à lista o cartão é da placa
+        let _taken = take_card(&ui);
         let item = list[k];
         let title = catalog::display_name(item.system, item.name, true);
         let tx = ui.lang.texts();
@@ -545,10 +570,21 @@ fn nes_item(name: &str, size: usize) -> Item<'_> {
 }
 
 /// Lê os jogos do cartão para `catalog` e monta a lista do frontend, que guarda os mesmos `&str`.
-fn fill(
+///
+/// # Safety
+/// `catalog` é memória que vale para sempre, e a lista que estava nela não é mais usada.
+unsafe fn fill(
     card: &sd::Card<Delay>,
-    catalog: &'static mut Catalog,
+    catalog: *mut Catalog,
 ) -> (&'static [sd::Game], &'static [Item<'static>]) {
+    // SAFETY: garantido por quem chama.
+    let catalog = unsafe {
+        for k in 0..sd::MAX_GAMES {
+            (&raw mut (*catalog).games[k]).write(sd::Game::EMPTY);
+            (&raw mut (*catalog).list[k]).write(NO_ITEM);
+        }
+        &mut *catalog
+    };
     let n = card.list(&mut catalog.games);
     let games = &catalog.games[..n];
     let list = &mut catalog.list[..n];
@@ -572,17 +608,20 @@ struct Store<'a> {
 }
 
 impl Store<'_> {
-    /// Grava os ajustes, favoritos e recentes, se algum mudou.
+    /// Grava os ajustes, favoritos e recentes, se algum mudou. Se o PC está usando o cartão, fica
+    /// para a próxima chamada.
     fn settings(&self, ui: &mut Menu, list: &[Item]) {
-        let changed = ui.take_dirty();
-        let (Some(card), Some(tail)) = (self.card.filter(|_| changed), self.tail) else {
+        if !ui.is_dirty() {
+            return;
+        }
+        let Some(_taken) = disk::take() else {
             return;
         };
-        let mut text = Text {
-            // SAFETY: esta parte da PSRAM é só daqui, e só o núcleo 0 grava.
-            buf: unsafe { &mut *tail.text() },
-            len: 0,
+        ui.take_dirty();
+        let (Some(card), Some(tail)) = (self.card, self.tail) else {
+            return;
         };
+        let mut text = store_text(tail);
         let ok =
             ui.save(list, &mut text).is_ok() && card.write(CONFIG, &text.buf[..text.len], false);
         log!(
@@ -593,10 +632,44 @@ impl Store<'_> {
     }
 }
 
+/// O rascunho do texto dos ajustes.
+fn store_text(tail: psram::Tail) -> Text<'static> {
+    Text {
+        // SAFETY: esta parte da PSRAM é só deste texto, e só um existe de cada vez.
+        buf: unsafe { &mut *tail.text() },
+        len: 0,
+    }
+}
+
+/// Pega o cartão de volta do PC, com um aviso na tela enquanto ele termina de gravar.
+fn take_card(ui: &Menu) -> disk::Taken {
+    loop {
+        if let Some(taken) = disk::take() {
+            return taken;
+        }
+        let tx = ui.lang.texts();
+        screens::message(
+            canvas(),
+            &ui.style,
+            "pocketMiSTer",
+            tx.games,
+            &tx.pc_writing,
+            &[],
+        );
+        show(canvas());
+    }
+}
+
 /// Texto formatado num buffer emprestado.
 struct Text<'a> {
     buf: &'a mut [u8],
     len: usize,
+}
+
+impl Text<'_> {
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
 }
 
 impl core::fmt::Write for Text<'_> {
@@ -734,6 +807,9 @@ fn confirm_restart(
     }
 }
 
+/// quadros sem botão nenhum até os ajustes irem para o cartão com a placa ligada ao PC (3 s)
+const SETTLED: u32 = 180;
+
 /// botões que abrem o menu dentro do jogo
 const QUIT: u16 = pads::snes::SELECT | pads::snes::START;
 
@@ -743,6 +819,8 @@ enum Choice {
     Game(usize),
     /// o PC pediu o autoteste, com estes jogos do cartão e tantos minutos a mais de cada um
     SelfTest(Range<usize>, u32),
+    /// o PC mudou o que há no cartão
+    CardChanged,
 }
 
 /// O frontend até escolherem um jogo ou o PC pedir o autoteste. `overclock` diz em que relógio a
@@ -756,8 +834,12 @@ fn choose(
     timer: &mut Delay,
 ) -> Choice {
     ui.ignore_held();
+    // quadros desde o último botão
+    let mut still = 0u32;
     loop {
-        let chosen = ui.input(read_pad1(pad, timer), list);
+        let held = read_pad1(pad, timer);
+        still = if held == 0 { still + 1 } else { 0 };
+        let chosen = ui.input(held, list);
         play_cue(ui.take_cue());
         if let Some(k) = chosen {
             return Choice::Game(k);
@@ -765,6 +847,7 @@ fn choose(
         // antes de gravar: o overclock só vai para o cartão se confirmarem o reinício
         if ui.overclock != overclock {
             if confirm_restart(ui, pad, timer) {
+                let _taken = take_card(ui);
                 store.settings(ui, list);
                 let index = if ui.overclock { clock::OVERCLOCK } else { 0 };
                 clock::restart_in(index, 0, ui.pack());
@@ -772,7 +855,13 @@ fn choose(
             ui.overclock = overclock;
             ui.ignore_held();
         }
-        store.settings(ui, list);
+        // No PC cada gravação é o cartão saindo e voltando: ali elas esperam os botões sossegarem.
+        if still > SETTLED || !serial::on_pc() {
+            store.settings(ui, list);
+        }
+        if disk::changed() {
+            return Choice::CardChanged;
+        }
         if let Some((range, minutes)) = serial::take_self_test() {
             return Choice::SelfTest(range, minutes);
         }

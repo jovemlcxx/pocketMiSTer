@@ -4,8 +4,10 @@
 //! de um quadro de tela.
 
 use crate::roms;
+use crate::snes::with_console;
 use nes_core::{Nes, trial};
 use serialport::{SerialPort, SerialPortType};
+use snes_core::cart::copier_header;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::ops::Range;
@@ -22,7 +24,18 @@ const FRAME_US: u32 = 16_667;
 const SILENCE: Duration = Duration::from_secs(90);
 
 /// O jogo no PC: a soma da imagem de `frames` quadros (`None` se o núcleo não abre).
-fn on_pc(rom: &[u8], frames: u32) -> Option<u32> {
+fn on_pc(rom: &[u8], snes: bool, frames: u32) -> Option<u32> {
+    if snes {
+        return with_console(rom, |snes| {
+            (0..frames).fold(trial::DIGEST, |h, f| {
+                snes.bus.pads = [trial::snes_buttons(f), 0];
+                snes.run_frame();
+                snes.bus.spc.dsp.n = 0;
+                snes_core::line::digest(h, snes.bus.ppu.screen)
+            })
+        })
+        .ok();
+    }
     let mut nes = Box::new(Nes::<false>::new(rom).ok()?);
     Some((0..frames).fold(trial::DIGEST, |h, f| {
         nes.bus.pad = [trial::buttons(f), 0];
@@ -32,8 +45,11 @@ fn on_pc(rom: &[u8], frames: u32) -> Option<u32> {
 }
 
 /// A soma da imagem de cada jogo de `roms/` que a placa jogou, pela soma do arquivo.
-fn expected(played: &HashSet<u32>, frames: u32) -> HashMap<u32, Option<u32>> {
-    let games = roms::games();
+fn expected(played: &HashSet<u32>, frames: u32, folder: Option<&str>) -> HashMap<u32, Option<u32>> {
+    let mut games = roms::games();
+    if let Some(Ok(more)) = folder.map(std::fs::read_dir) {
+        games.extend(more.flatten().map(|e| e.path()));
+    }
     let (next, out) = (AtomicUsize::new(0), Mutex::new(HashMap::new()));
     let threads = std::thread::available_parallelism().map_or(4, usize::from);
     std::thread::scope(|s| {
@@ -41,11 +57,14 @@ fn expected(played: &HashSet<u32>, frames: u32) -> HashMap<u32, Option<u32>> {
             s.spawn(|| {
                 while let Some(p) = games.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let Ok(rom) = std::fs::read(p) else { continue };
-                    let id = trial::digest(trial::DIGEST, &rom);
+                    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+                    let snes = ["sfc", "smc"].iter().any(|e| ext.eq_ignore_ascii_case(e));
+                    let header = if snes { copier_header(rom.len()) } else { 0 };
+                    let id = trial::digest(trial::DIGEST, &rom[header..]);
                     if !played.contains(&id) {
                         continue;
                     }
-                    let image = on_pc(&rom, frames);
+                    let image = on_pc(&rom, snes, frames);
                     if let Ok(mut out) = out.lock() {
                         out.insert(id, image);
                     }
@@ -207,8 +226,9 @@ fn restart_in(asked: Option<&str>, step: u8, millivolts: u16) -> Result<(), Stri
 }
 
 /// `cargo xtask board [--port COM5] [--clock 1 [--millivolts 1250]] [--games 3,17-20]
-/// [--minutes 2]`: sem `--games`, a coleção inteira; com `--clock`, num outro degrau de relógio;
+/// [--minutes 2] [--roms pasta]`: sem `--games`, a coleção inteira; com `--clock`, num outro degrau de relógio;
 /// com `--minutes`, cada jogo segue por tantos minutos depois do roteiro, com botões sorteados.
+/// Os jogos do PC são os de `roms/` e os da pasta de `--roms`.
 pub fn board(args: &[String]) -> Result<bool, String> {
     let option = |name: &str| {
         let at = args.iter().position(|a| a == name)?;
@@ -269,8 +289,12 @@ pub fn board(args: &[String]) -> Result<bool, String> {
 
     eprintln!("jogando os mesmos jogos no PC...");
     let frames = trial::FRAMES + u32::from(minutes) * trial::MINUTE;
-    let pc = expected(&rows.iter().map(|r| r.rom).collect(), frames);
-    // `None`: o arquivo do cartão não está em `roms/`
+    let pc = expected(
+        &rows.iter().map(|r| r.rom).collect(),
+        frames,
+        option("--roms"),
+    );
+    // `None`: o arquivo do cartão não está em `roms/` nem na pasta pedida
     let same = |r: &Row| pc.get(&r.rom).map(|image| *image == Some(r.image));
     rows.sort_by_key(|r| std::cmp::Reverse(r.worst));
     println!(

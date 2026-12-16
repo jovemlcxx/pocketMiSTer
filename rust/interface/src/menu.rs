@@ -486,6 +486,11 @@ impl Menu {
         }
     }
 
+    /// Algo mudou desde o último [`Menu::take_dirty`].
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
     /// `true` uma vez depois de cada mudança de ajuste, favorito ou recente.
     pub fn take_dirty(&mut self) -> bool {
         core::mem::take(&mut self.dirty)
@@ -576,6 +581,16 @@ impl Menu {
             }
         }
         self.dirty = false;
+    }
+
+    /// A lista de jogos é outra: `text` é o [`Menu::save`] com a de antes. O que ainda ia para o
+    /// cartão continua a ir.
+    pub fn reload(&mut self, text: &str, games: &[Item]) {
+        let dirty = self.dirty;
+        self.favorite = [false; MAX_GAMES];
+        self.recent_len = 0;
+        self.load(text, games);
+        self.dirty = dirty;
     }
 
     /// Os botões seguros agora só contam depois de soltos (voltando de um jogo, por exemplo).

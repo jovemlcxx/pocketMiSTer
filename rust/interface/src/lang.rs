@@ -101,6 +101,7 @@ pub struct Texts {
     pub card_error: &'static str,
     pub no_psram: &'static str,
     pub empty_file: &'static str,
+    pub pc_writing: [&'static str; 2],
 }
 
 pub const PT_BR: Texts = Texts {
@@ -161,6 +162,7 @@ pub const PT_BR: Texts = Texts {
     card_error: "Erro de leitura no cartao",
     no_psram: "Sem PSRAM: so jogos da flash",
     empty_file: "Arquivo vazio: copie de novo",
+    pc_writing: ["O computador está gravando", "no cartão. Aguarde..."],
 };
 
 pub const EN: Texts = Texts {
@@ -221,6 +223,7 @@ pub const EN: Texts = Texts {
     card_error: "SD card read error",
     no_psram: "No PSRAM: flash games only",
     empty_file: "Empty file: copy it again",
+    pc_writing: ["The computer is writing", "to the card. Please wait..."],
 };
 
 #[cfg(test)]

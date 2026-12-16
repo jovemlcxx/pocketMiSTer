@@ -18,6 +18,7 @@
 //! Tudo roda na interrupção da USB, no núcleo 0. O resto do firmware só escreve no log e lê os
 //! botões, e o núcleo 1 (vídeo) não pode usar nada daqui.
 
+use crate::disk;
 use core::cell::RefCell;
 use core::fmt;
 use core::ops::Range;
@@ -90,6 +91,7 @@ const _: () = {
 struct Usb {
     dev: UsbDevice<'static, hal::usb::UsbBus>,
     port: SerialPort<'static, hal::usb::UsbBus>,
+    disk: disk::Class,
     rx: Rx,
     /// o PC estava com a porta aberta (DTR) da última vez
     open: bool,
@@ -138,10 +140,13 @@ pub fn init(
     };
     let bus: &'static UsbBusAllocator<hal::usb::UsbBus> = bus;
     let port = SerialPort::new(bus);
+    let disk = disk::Class::new(bus);
     let strings = StringDescriptors::default()
         .manufacturer("pocketMiSTer")
         .product("pocketMiSTer")
-        .serial_number("1");
+        // o Windows guarda o driver pelo número: com o "1", de quando só havia a porta serial, ele
+        // não veria o disco
+        .serial_number("2");
     // 16c0:27dd é o par de uso livre para portas seriais CDC (o mesmo dos exemplos da rp-hal)
     let Ok(builder) = UsbDeviceBuilder::new(bus, UsbVidPid(0x16c0, 0x27dd)).strings(&[strings])
     else {
@@ -150,17 +155,43 @@ pub fn init(
     let Ok(builder) = builder.max_packet_size_0(64) else {
         return;
     };
-    let dev = builder.device_class(usbd_serial::USB_CLASS_CDC).build();
+    let dev = builder.composite_with_iads().device_release(0x0200).build();
     cortex_m::interrupt::free(|cs| {
         *USB.borrow(cs).borrow_mut() = Some(Usb {
             dev,
             port,
+            disk,
             rx: Rx::default(),
             open: false,
         });
     });
     // SAFETY: o tratador só usa USB e LOG, que já estão prontos.
     unsafe { cortex_m::peripheral::NVIC::unmask(pac::Interrupt::USBCTRL_IRQ) };
+}
+
+/// A placa está ligada a um computador, e não só a uma fonte.
+pub fn on_pc() -> bool {
+    cortex_m::interrupt::free(|cs| {
+        let usb = USB.borrow(cs).borrow();
+        usb.as_ref()
+            .is_some_and(|u| u.dev.state() == UsbDeviceState::Configured)
+    })
+}
+
+/// Usa a parte do disco, e acorda o tratador para ele seguir dali.
+pub fn with_disk<T>(f: impl FnOnce(&mut disk::Class) -> T) -> Option<T> {
+    let out = cortex_m::interrupt::free(|cs| {
+        USB.borrow(cs)
+            .borrow_mut()
+            .as_mut()
+            .map(|usb| f(&mut usb.disk))
+    });
+    if out.is_some() {
+        // SAFETY: como em `init`. O tratador pode ter se desligado à espera do cartão.
+        unsafe { cortex_m::peripheral::NVIC::unmask(pac::Interrupt::USBCTRL_IRQ) };
+        cortex_m::peripheral::NVIC::pend(pac::Interrupt::USBCTRL_IRQ);
+    }
+    out
 }
 
 /// Botões de teste que o PC mandou por último (0 = nenhum).
@@ -255,13 +286,14 @@ fn USBCTRL_IRQ() {
         let Some(Usb {
             dev,
             port,
+            disk,
             rx: frame,
             open,
         }) = usb.as_mut()
         else {
             return;
         };
-        if dev.poll(&mut [port]) {
+        if dev.poll(&mut [port, disk]) {
             let mut buf = [0u8; 16];
             while let Ok(n @ 1..) = port.read(&mut buf) {
                 for &b in &buf[..n] {
@@ -269,6 +301,7 @@ fn USBCTRL_IRQ() {
                 }
             }
         }
+        disk.pump();
         if port.line_coding().data_rate() == 1200 {
             hal::reboot::reboot(
                 hal::reboot::RebootKind::BootSel {
