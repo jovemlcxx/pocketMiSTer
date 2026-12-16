@@ -225,11 +225,7 @@ pub fn simulate(args: &[String]) -> Result<bool, String> {
                 games: count_games(s, &sd.join(s.folder())),
             })
             .collect();
-        home.extend([
-            Home::Fixed(tx.favorites),
-            Home::Fixed(tx.recent),
-            Home::Fixed(tx.settings),
-        ]);
+        home.extend([Home::Fixed(tx.favorites), Home::Fixed(tx.recent)]);
         let mut t = Box::<Canvas>::default();
         screens::home(&mut t, &*background, &home, 0, "alfa 0.1", tx);
         rendered.push(("1-home", t));
@@ -413,11 +409,7 @@ fn options(out_dir: &Path, sd: &Path, list: &[Item]) -> Result<(), String> {
             games: count_games(s, &sd.join(s.folder())),
         })
         .collect();
-    home.extend([
-        Home::Fixed(tx.favorites),
-        Home::Fixed(tx.recent),
-        Home::Fixed(tx.settings),
-    ]);
+    home.extend([Home::Fixed(tx.favorites), Home::Fixed(tx.recent)]);
     // os fundos que estão no cartão, pelo nome do arquivo
     let mut files: Vec<PathBuf> = std::fs::read_dir(sd.join("pocketmister/backgrounds"))
         .map_err(|e| e.to_string())?

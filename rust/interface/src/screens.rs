@@ -157,8 +157,8 @@ pub enum Home<'a> {
     Fixed(&'a str),
 }
 
-/// Tela inicial: sistemas e entradas fixas (Favoritos, Recentes, Ajustes); a seleção anda pela
-/// lista, como no menu do MiSTer.
+/// Tela inicial: sistemas e entradas fixas (Favoritos e Recentes); a seleção anda pela lista,
+/// como no menu do MiSTer. Os ajustes abrem pelo Select, como a legenda diz.
 pub fn home(
     t: &mut Canvas,
     background: &dyn Wallpaper,
@@ -188,11 +188,10 @@ pub fn home(
         let mut nb = [0u8; 64];
         match item {
             Home::System { system, games } => {
-                let active = system.has_core() && games.is_some_and(|n| n > 0);
-                let dir = match (system.has_core(), games) {
-                    (false, _) => tx.coming_soon,
-                    (true, None) => tx.no_folder,
-                    (true, Some(n)) => count_text(*n, tx, &mut b),
+                let active = games.is_some_and(|n| n > 0);
+                let dir = match games {
+                    None => tx.no_folder,
+                    Some(n) => count_text(*n, tx, &mut b),
                 };
                 let name = uppercase(system.name(), &mut nb);
                 row(

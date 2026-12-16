@@ -175,12 +175,12 @@ liga ─► abertura (logo, versão, cartão encontrado ou não)
           │            └─ A abre o jogo ─► jogo ─► menu do jogo (combinação) ─► volta / reset / estados / ajustes / sair
           │
           ├─ Favoritos
-          ├─ Recentes
-          └─ Ajustes
+          └─ Recentes
+
+     Select ─► Ajustes (de qualquer tela do menu; o B volta)
 ```
 
-- **Sistemas**: só aparecem as pastas que existem no cartão, com a quantidade de jogos. Sistema sem núcleo ainda
-  aparece apagado ("Em breve").
+- **Sistemas**: só aparecem os que já têm núcleo, com a quantidade de jogos.
 - **Lista**: o que o catálogo entrega, com uma linha de informação embaixo do item marcado (tamanho e se é
   suportado). Jogo não suportado aparece, marcado, e explica o motivo ao tentar abrir.
 - **Sem cartão**: a lista vem do pacote da flash, como hoje.

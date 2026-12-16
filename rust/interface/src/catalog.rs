@@ -10,7 +10,8 @@ pub enum System {
 }
 
 impl System {
-    pub const ALL: [System; 3] = [System::Nes, System::Snes, System::Pico8];
+    /// os que já têm núcleo para jogar: só eles aparecem no menu
+    pub const ALL: [System; 1] = [System::Nes];
 
     /// pasta na raiz do cartão
     pub fn folder(self) -> &'static str {
@@ -35,11 +36,6 @@ impl System {
             System::Snes => &[".sfc", ".smc"],
             System::Pico8 => &[".p8.png", ".p8"],
         }
-    }
-
-    /// já existe núcleo para jogar (os outros aparecem como "em breve")
-    pub fn has_core(self) -> bool {
-        self == System::Nes
     }
 }
 

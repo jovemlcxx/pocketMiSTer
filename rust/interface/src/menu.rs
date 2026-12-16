@@ -41,8 +41,8 @@ pub const MAX_GAMES: usize = 256;
 const RECENT: usize = 10;
 /// itens visíveis numa lista: o passo do esquerda/direita
 const PAGE: usize = 11;
-/// os sistemas, depois Favoritos, Recentes e Ajustes
-const HOME_ITEMS: usize = System::ALL.len() + 3;
+/// os sistemas, depois Favoritos e Recentes
+const HOME_ITEMS: usize = System::ALL.len() + 2;
 /// cores, fundo, idioma, monitor, pixel perfeito, scanlines e overclock
 const SETTINGS_ITEMS: usize = 7;
 
@@ -236,14 +236,9 @@ impl Menu {
                     self.open_settings();
                 } else if p & (A | START) != 0 {
                     match self.home.checked_sub(System::ALL.len()) {
-                        // sistema sem núcleo: fica no "em breve"
-                        None if System::ALL[self.home].has_core() => {
-                            self.screen = Screen::List(View::All)
-                        }
-                        None => {}
+                        None => self.screen = Screen::List(View::All),
                         Some(0) => self.screen = Screen::List(View::Favorites),
-                        Some(1) => self.screen = Screen::List(View::Recent),
-                        Some(_) => self.open_settings(),
+                        Some(_) => self.screen = Screen::List(View::Recent),
                     }
                 }
             }
@@ -404,17 +399,10 @@ impl Menu {
             Screen::Home => {
                 let system = |s: System| Home::System {
                     system: s,
-                    games: s.has_core().then_some(games.len()),
+                    games: Some(games.len()),
                 };
-                let [a, b, c] = System::ALL.map(system);
-                let items = [
-                    a,
-                    b,
-                    c,
-                    Home::Fixed(tx.favorites),
-                    Home::Fixed(tx.recent),
-                    Home::Fixed(tx.settings),
-                ];
+                let [nes] = System::ALL.map(system);
+                let items = [nes, Home::Fixed(tx.favorites), Home::Fixed(tx.recent)];
                 screens::home(t, &self.style, &items, self.home, version, tx);
             }
             Screen::List(v) => {
@@ -735,9 +723,11 @@ mod tests {
         assert_eq!(tap(&mut m, &games, &[A]), None);
         assert_eq!(m.screen, Screen::List(View::All));
         assert_eq!(tap(&mut m, &games, &[DOWN, A]), Some(1));
-        // de volta, e os sistemas sem núcleo não abrem
-        assert_eq!(tap(&mut m, &games, &[B, DOWN, A]), None);
+        // o B volta, e a lista inicial só tem o que abre: passar do último dá a volta
+        tap(&mut m, &games, &[B]);
         assert_eq!(m.screen, Screen::Home);
+        tap(&mut m, &games, &[DOWN; HOME_ITEMS]);
+        assert_eq!(m.home, 0);
     }
 
     #[test]
@@ -750,7 +740,7 @@ mod tests {
             &games,
             &[A, DOWN, DOWN, DOWN, DOWN, Y, UP, UP, UP, Y, B],
         );
-        tap(&mut m, &games, &[DOWN, DOWN, DOWN, A]);
+        tap(&mut m, &games, &[DOWN, A]);
         assert_eq!(m.screen, Screen::List(View::Favorites));
         assert_eq!(tap(&mut m, &games, &[A]), Some(1));
         assert_eq!(tap(&mut m, &games, &[DOWN, A]), Some(4));
@@ -975,13 +965,7 @@ mod tests {
     fn draws_every_screen() {
         let games = NAMES.map(game);
         let none: [Item; 0] = [];
-        let steps: [&[u16]; 5] = [
-            &[],
-            &[A],
-            &[Y, B, DOWN, DOWN, DOWN, A],
-            &[B, DOWN, A],
-            &[SELECT],
-        ];
+        let steps: [&[u16]; 5] = [&[], &[A], &[Y, B, DOWN, A], &[B, DOWN, A], &[SELECT]];
         for list in [&games[..], &none[..]] {
             let mut m = Menu::default();
             let mut t = Canvas::default();

@@ -44,7 +44,6 @@ pub struct Texts {
     pub favorites: &'static str,
     pub recent: &'static str,
     pub settings: &'static str,
-    pub coming_soon: &'static str,
     pub no_folder: &'static str,
     /// "1 jogo"
     pub game_one: &'static str,
@@ -110,7 +109,6 @@ pub const PT_BR: Texts = Texts {
     favorites: "Favoritos",
     recent: "Recentes",
     settings: "Ajustes",
-    coming_soon: "Em breve",
     no_folder: "Sem pasta",
     game_one: "jogo",
     games_n: "jogos",
@@ -170,7 +168,6 @@ pub const EN: Texts = Texts {
     favorites: "Favorites",
     recent: "Recent",
     settings: "Settings",
-    coming_soon: "Coming soon",
     no_folder: "No folder",
     game_one: "game",
     games_n: "games",

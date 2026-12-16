@@ -19,10 +19,11 @@ Segurar uma seta repete o movimento. Cada ação toca um som curto: um para move
 
 ## Tela inicial
 
-- **Sistemas:** hoje só o NES abre. Os outros aparecem como "Em breve".
+- **Sistemas:** os que já rodam. Hoje, o NES.
 - **Favoritos:** os jogos que você marcou com Y.
 - **Recentes:** os últimos 10 jogos abertos, o mais novo primeiro.
-- **Ajustes.**
+
+Os ajustes abrem com o Select, em qualquer tela.
 
 ## Botões no jogo
 
