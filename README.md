@@ -74,6 +74,17 @@ São 9 esquemas de cores, trocados na hora pelo controle:
 
 <img src="docs/images/menu-colors.png" width="760" alt="A mesma lista de jogos nos nove esquemas de cores">
 
+## Caixa e capas
+
+A caixa ainda está no desenho. É um estudo em 3D feito no SolidCraft, com a placa e os dois conectores de controle do
+Super Nintendo.
+
+<img src="docs/images/case-retro.jpg" width="760" alt="Desenho 3D da caixa transparente, com a placa e dois conectores de controle de Super Nintendo">
+
+A placa no mesmo desenho, vista de cima:
+
+<img src="docs/images/case-board.jpg" width="760" alt="Modelo 3D da placa visto de cima, com o header colorido por função, o RP2350, o leitor de cartão, o mini HDMI, as duas portas USB e o header de 40 pinos">
+
 ## Do que você precisa
 
 - Uma Waveshare RP2350-PiZero, que já vem com 16 MB de flash, entrada de micro SD e saída mini HDMI.
