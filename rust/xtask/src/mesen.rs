@@ -10,7 +10,7 @@
 //!
 //! Quadros com até [`NEAR`] linhas diferentes contam como "quase iguais", e o quadro que bate com
 //! o vizinho do Mesen conta à parte. Os dois são diferenças de verdade, só que pequenas: quase
-//! sempre um detalhe de tempo que falta na nossa PPU. Foi assim com o "chão uma linha fora" do
+//! sempre um detalhe de tempo que falta na PPU deste projeto. Foi assim com o "chão uma linha fora" do
 //! Super Mario Bros. 3, que parecia alinhamento de CPU e PPU ao ligar e era o atraso do $2006.
 
 use crate::roms;

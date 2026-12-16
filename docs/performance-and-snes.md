@@ -24,7 +24,7 @@ comparam um a um com os de cima, que são a média de 30 segundos de cada jogo.
 ## Super Nintendo na placa (16/12/2026)
 
 Medido em 336 MHz, com 37 jogos. Trinta e dois abrem, cinco deles com o chip SA-1. Os outros cinco usam chips que ainda
-não emulamos (SuperFX, S-DD1, DSP e o RP2040 do Xeno Crisis). Nos 32 a imagem da placa é igual à do mesmo núcleo no
+não são emulados (SuperFX, S-DD1, DSP e o RP2040 do Xeno Crisis). Nos 32 a imagem da placa é igual à do mesmo núcleo no
 computador, em 1.800 quadros com botões apertados. Esta tabela é de alguns dos 27 sem chip extra.
 
 | Jogo | Média (ms) | Pior quadro (ms) | Quadros acima de 16,67 ms |
@@ -41,11 +41,11 @@ computador, em 1.800 quadros com botões apertados. Esta tabela é de alguns dos
 Oito dos 27 passam com todo quadro no prazo, e mais quinze ficam com no máximo cinco acima. Na maioria deles o quadro
 demorado é um só, numa troca de tela. Essa medida roda sem esperar a tela.
 
-Jogando de verdade, com a imagem, o som e a espera da tela, cinco jogos foram medidos em trechos de 5 segundos (Super
+Em uso normal, com imagem, som e sincronismo de tela, cinco jogos foram medidos em trechos de 5 segundos (Super
 Mario World, Super Bomberman 2, Killer Instinct, A Link to the Past e Chrono Trigger): todos ficaram em 59 ou 60 quadros
 por segundo, com no máximo um quadro pulado por trecho. O som falha por um instante ao abrir o jogo e, em alguns, numa
-troca de tela pesada. O Tetris & Dr. Mario, o mais pesado da tabela, não foi medido assim, mas foi jogado na placa e rodou
-bem. Os quadros acima do prazo da tabela são da medida sem espera e não querem dizer que o jogo trava.
+troca de tela pesada. O Tetris & Dr. Mario, o mais pesado da tabela, não foi medido assim, mas funcionou bem em uso na
+placa. Os quadros acima do prazo da tabela são da medida sem espera e não querem dizer que o jogo trava.
 
 Os cinco com SA-1, com a mesma medida:
 
@@ -159,7 +159,7 @@ janelas: 0 erros.
 Esta seção é a estimativa feita antes de o SNES existir. Ele acabou cabendo, com o overclock, os dois núcleos e o desenho por
 linha; o que foi medido está no começo do documento. Para os outros consoles a estimativa continua valendo.
 
-### O que foi medido: o custo do nosso NES por parte
+### O que foi medido: o custo do núcleo de NES por parte
 
 `m33-bench` com a divisão por função, três jogos, três quadros cada (Kirby's Adventure: 4,74 M instruções por
 quadro). A divisão é quase igual nos três:
@@ -170,7 +170,7 @@ quadro). A divisão é quase igual nos três:
 | CPU 6502 com barramento e DMA | 39,1% | 39,5% | 40,9% | 1,79 M | **60 instruções por ciclo de CPU** |
 | APU (5 canais) | 4,9% | 5,3% | 3,4% | 0,20 M | 0,2 M por quadro |
 
-Esses números são a régua: um núcleo nosso, escrito do mesmo jeito (ciclo a ciclo na CPU, PPU por trechos),
+Esses números são a régua: um núcleo deste projeto, escrito do mesmo jeito (ciclo a ciclo na CPU, PPU por trechos),
 custa isso por pixel e por ciclo no M33. Um núcleo que emula por instrução, e não por ciclo, gasta menos na CPU;
 um vídeo com várias camadas e mistura de cores gasta mais por pixel.
 
@@ -182,7 +182,7 @@ um vídeo com várias camadas e mistura de cores gasta mais por pixel.
 | 336 MHz (o overclock do menu, a 1,30 V) | 3,7-5,6 M |
 | 366 MHz (o máximo que passou na placa medida) | 4,1-6,1 M |
 
-O nosso núcleo fica do lado menor da faixa: de 1,3 a 1,5 ciclo por instrução (medido em 14/12). E desde 13/12 o segundo
+O núcleo de NES fica do lado menor da faixa: de 1,3 a 1,5 ciclo por instrução (medido em 14/12). E desde 13/12 o segundo
 núcleo também desenha, o que tira do primeiro mais de um quinto do trabalho no NES. Para os consoles abaixo, isso ainda
 não entrou na conta.
 
@@ -340,7 +340,7 @@ O total cabe no papel, mas três coisas tornam o SNES muito mais arriscado que o
   de 16 KB, e esse atraso não aparece na contagem de instruções.
 - **Precisão.** Nesse orçamento a PPU do SNES tem que ser por linha, não por ponto. Isso já é o que
   fazem os emuladores de SNES em hardware pequeno, com efeitos de raster aproximados.
-- **Evidência de quem já tentou.** O [frank-snes](https://github.com/rh1tech/frank-snes) (snes9x2010 no
+- **Projetos existentes.** O [frank-snes](https://github.com/rh1tech/frank-snes) (snes9x2010 no
   RP2350 com 8 MB de PSRAM) usa pulo de quadros configurável e, na placa topo de linha, um segundo RP2350
   só para o som.
 
@@ -348,5 +348,5 @@ O total cabe no papel, mas três coisas tornam o SNES muito mais arriscado que o
 compatibilidade parcial, e só depois que o NES otimizado estiver medido na placa. NES, Game Boy, Game Boy
 Color e Master System cabem e são o alvo de qualidade total (revisto em 22/11/2026, ver "Quais consoles cabem").
 
-O que aconteceu: o SNES roda na placa desde 16/12/2026, com a imagem desenhada por linha e os quadros por segundo do começo
+Situação atual: o SNES roda na placa desde 16/12/2026, com a imagem desenhada por linha e os quadros por segundo do começo
 deste documento.

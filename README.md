@@ -1,44 +1,30 @@
 # pocketMiSTer
 
-Um videogame pequeno e aberto, feito com uma placa, um cartão de memória e controles de Super Nintendo.
+Console de baixo custo e código aberto para jogos de NES e Super Nintendo, feito com uma placa RP2350, cartão micro SD e controles de Super Nintendo.
 
-Muita gente entrou na tecnologia pelo videogame: teve um em casa, quis saber como funcionava e foi atrás. Só que
-console, computador e curso custam dinheiro, e muita gente com a mesma curiosidade ficou olhando de fora.
+O pocketMiSTer usa poucas peças, liga em TV ou monitor com HDMI e tem o código, os esquemas e a documentação abertos,
+em português. A ideia é que mais gente possa ter um videogame e, se quiser, aprender como ele funciona.
 
-O pocketMiSTer é feito pensando nessa gente. Queremos que jogar, montar e programar caibam na vida de mais pessoas,
-e que quem nunca se viu nesse meio encontre aqui um lugar. Por isso ele usa poucas peças, liga em TV ou monitor com
-HDMI, tem o código e os esquemas abertos e a documentação toda em português. Dá para só jogar. Dá também para abrir o
-projeto, ver como cada parte funciona e mudar o que quiser.
-
-Por dentro tem uma placa com o microcontrolador RP2350 e dois emuladores escritos do zero, em Rust, para ela: um de NES
-e um de Super Nintendo.
+Os dois emuladores, de NES e de Super Nintendo, foram escritos em Rust para este projeto.
 
 > O projeto está em alfa. Na placa já funcionam a imagem e o som pelo HDMI, o menu no estilo do MiSTer, os jogos
-> do cartão SD, os saves, os controles de Super Nintendo e um controle USB. Os 215 jogos de NES da nossa coleção
-> de teste rodam a 60 quadros por segundo. Os de Super Nintendo acabaram de chegar: 32 dos 37 que testamos abrem, e os
-> outros 5 usam um chip extra no cartucho que ainda não emulamos. Todo jogo de Super Nintendo pede o overclock.
+> do cartão SD, os saves, os controles de Super Nintendo e um controle USB. Os 215 jogos de NES da coleção de teste
+> rodam a 60 quadros por segundo. No Super Nintendo, adicionado recentemente, 32 dos 37 jogos testados abrem; os outros 5
+> usam um chip extra no cartucho que ainda não é emulado. Todo jogo de Super Nintendo exige o overclock.
 
 | Montado, com um controle sem fio | O menu na tela |
 |:---:|:---:|
-| <img src="docs/images/console.jpg" width="380" alt="A placa numa caixinha transparente, ligada por cinco fios coloridos a um conector de controle de Super Nintendo, com um receptor sem fio encaixado e um controle verde na frente"> | <img src="docs/images/menu-games.png" width="440" alt="Lista de jogos de NES no menu do pocketMiSTer, com um jogo marcado como favorito"> |
+| <img src="docs/images/console.jpg" width="380" alt="A placa numa caixinha transparente, ligada por cinco fios coloridos a um conector de controle de Super Nintendo, com um receptor sem fio encaixado e um controle verde na frente"> | <img src="docs/images/menu-games.png" width="440" alt="Lista de jogos recentes no menu do pocketMiSTer, com os favoritos marcados"> |
 
-Os nomes de jogos nas telas desta página são inventados, só para o exemplo.
+## Estado do projeto
 
-## Antes de começar
+O projeto ainda está em desenvolvimento. Antes de comprar as peças:
 
-Ainda é um projeto em construção, e é justo saber disso antes de gastar dinheiro com peças:
-
-- **Ele foi testado em uma placa só.** A sua pode se comportar um pouco diferente.
-- **Tem solda.** O chip de memória é pequeno e pede calma. Se for a sua primeira solda, treine antes numa placa velha
-  ou peça ajuda a quem já fez.
-- **Precisa de um computador para gravar o programa na placa.** Pode ser emprestado: com a placa gravada e os jogos no
-  cartão, ela funciona sozinha.
-- **Ainda não temos uma estimativa de preço.** A placa e o chip costumam vir de fora do Brasil, então some o frete e o
-  imposto antes de comprar.
-- **Ainda não há uma caixa pronta para ele.** A da foto é uma caixinha de fita cassete adaptada.
-
-Montar em grupo ajuda: o ferro de solda e o computador podem ser divididos, e o mesmo arquivo de firmware serve para
-todas as placas.
+- Ele foi testado em uma placa só.
+- A montagem pede solda, inclusive de um chip pequeno.
+- Para gravar o programa na placa é preciso um computador. Depois disso ela funciona sozinha.
+- Ainda não há estimativa de preço. A placa e o chip costumam ser importados, então considere frete e imposto.
+- Ainda não há uma caixa própria. A da foto é uma caixinha de fita cassete adaptada.
 
 ## Por onde começar
 
@@ -90,7 +76,7 @@ ilustrações pertencem aos seus donos, e não fazem parte da licença do projet
 
 <img src="docs/images/covers.jpg" width="760" alt="Quatro capas, de Metroid, Kirby's Adventure, Probotector e Castlevania, cada uma com a descrição do jogo na aba">
 
-## Do que você precisa
+## Requisitos
 
 - Uma Waveshare RP2350-PiZero, que já vem com 16 MB de flash, entrada de micro SD e saída mini HDMI.
 - Um chip de memória PSRAM APS6404L-3SQR-SN, de 8 MB, soldado no espaço que a placa reserva para ele.
@@ -99,7 +85,7 @@ ilustrações pertencem aos seus donos, e não fazem parte da licença do projet
 
 A lista completa, com ferramentas e o passo a passo, está no [guia de montagem](docs/build-guide.md).
 
-### Ligação dos controles, em resumo
+### Ligação dos controles
 
 | Sinal | Pino do conector SNES | Controle 1 (pino do header) | Controle 2 (pino do header) |
 |---|---|---|---|
@@ -114,7 +100,7 @@ A lista completa, com ferramentas e o passo a passo, está no [guia de montagem]
 O header desta placa **não** segue a numeração de GPIO do Raspberry Pi em todos os pinos. A pinagem dos 40 pinos e
 dos pinos internos (HDMI, cartão, PSRAM, USB) está em [`hardware/README.md`](hardware/README.md).
 
-## Como funciona por dentro
+## Arquitetura
 
 ```mermaid
 flowchart LR
@@ -138,7 +124,7 @@ flowchart LR
 Ao abrir um jogo, a placa copia a ROM do cartão para a PSRAM. O chip tem dois processadores: um roda o emulador, e o outro
 ajuda a desenhar a imagem e a manda para o HDMI, 60 vezes por segundo.
 
-## Como o projeto está organizado
+## Organização do código
 
 Todo o código fica em [`rust/`](rust/), a parte elétrica em [`hardware/`](hardware/) e os textos sobre desempenho,
 frontend e próximos consoles em [`docs/`](docs/).
@@ -176,7 +162,7 @@ O emulador de Super Nintendo desenha linha por linha, e a imagem dele também é
 Na placa, os 215 jogos de NES rodam com todo quadro dentro do prazo, sem overclock. O quadro tem 16,7 ms, e o jogo mediano
 gasta 5,81 ms. As medidas estão em [`docs/optimization-plan.md`](docs/optimization-plan.md).
 
-## Rodando no computador
+## Execução no computador
 
 Você precisa do Rust instalado (pelo `rustup`). Os comandos rodam de dentro da pasta `rust/`:
 
@@ -191,7 +177,7 @@ cargo run --release -p nes_run -- jogo.nes 600 tela.ppm --wav som.wav
 cargo xtask simulate                     # telas do menu em PNG
 ```
 
-## Gravando na placa
+## Gravação na placa
 
 O passo a passo para quem está montando está no [guia de montagem](docs/build-guide.md). Aqui ficam os comandos
 de quem desenvolve.
@@ -258,21 +244,19 @@ Nenhum jogo vem junto com o projeto. Use só os que você tem direito de usar.
 
 ## Por que um emulador próprio
 
-Os emuladores que já rodam nesse tipo de placa abrem mão de precisão para ganhar velocidade.
+Os emuladores existentes para esse tipo de placa costumam trocar precisão por velocidade.
 
-No NES a gente quis o contrário: começar exato e só depois ficar rápido, provando a cada passo que nada mudou. O Super
-Nintendo é mais pesado, então já nasceu por linha, com a imagem conferida contra uma referência.
+O núcleo de NES começou exato e foi otimizado depois, com testes que comparam cada etapa com a versão de referência. O
+de Super Nintendo, mais pesado, desenha linha por linha desde o início, com a imagem conferida contra uma referência.
 
 Os dois núcleos são escritos em Rust para este projeto e não usam nenhuma biblioteca. O mesmo código roda no computador,
 onde é testado, e na placa. As referências de comportamento são a NESdev Wiki e o Mesen.
 
-## Quer ajudar?
+## Contribuições
 
-Não precisa saber programar. Se você tentou montar e travou em algum passo, conte onde foi: a explicação é que tem
-que melhorar. Também ajuda testar em outra placa, anotar quanto pagou nas peças, desenhar uma caixa, ou ensinar alguém
-a montar e contar como foi.
+São úteis relatos de montagem, testes em outras placas, preços de peças e projetos de caixa.
 
-Para quem vai mexer no emulador, a regra é uma só: comportamento novo chega junto com um teste que compare com uma referência.
+Mudanças de comportamento no emulador precisam vir com um teste que compare o resultado com uma referência.
 
 ## Licença
 

@@ -21,7 +21,7 @@ WonderSwan. Decisão: todo console novo segue o Mesen2 como referência de compo
 | PC Engine | no limite (~5 M): overclock ou os dois núcleos | 3 |
 | GBA | não cabe: memória (EWRAM + VRAM) e ROMs de 16-32 MB | fora |
 
-Fora do Mesen2: Atari 2600 (cabe, sem pressa), Mega Drive (pesado) e PICO-8 (precisa de um interpretador Lua
+Fora do Mesen2: Atari 2600 (cabe, baixa prioridade), Mega Drive (pesado) e PICO-8 (precisa de um interpretador Lua
 `no_std` em Rust).
 
 ## Método do NES
@@ -60,7 +60,7 @@ Jogos de teste (cabeçalhos já lidos, ver `performance-and-snes.md`): Desolate,
 Duel, A Link to the Past, Vampire's Kiss, Final Fight 3, Super Castlevania IV, Chrono Trigger. Para o
 SA-1: Super Mario RPG, Kirby Super Star e as versões convertidas de Super Mario World, Mega Man X e Super Mario Kart.
 
-## O que aprendemos com os riscos do plano
+## Riscos previstos no plano
 
 - **PSRAM.** Os projetos que já rodam SNES na RP2350 (pico-snesPlus, frank-snes) dizem que a PSRAM, não o relógio, é o
   gargalo. Aqui a ROM fica nela, e o código do núcleo roda da RAM do chip. Assim coube, com o overclock.

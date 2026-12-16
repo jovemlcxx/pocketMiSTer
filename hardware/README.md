@@ -4,7 +4,7 @@ Tudo o que é preciso para ligar o pocketMiSTer está nesta página: o esquema d
 header e os pinos que a placa usa por dentro.
 
 A placa é a Waveshare RP2350-PiZero (chip RP2350B). As tabelas daqui vêm do esquema elétrico da Waveshare (conector
-J5 para o header) e do código do firmware, e a ligação dos controles foi conferida numa placa de verdade.
+J5 para o header) e do código do firmware, e a ligação dos controles foi conferida na placa.
 
 > **Atenção:** o header tem o formato do Raspberry Pi, mas os números de GPIO **não** são os mesmos em todos os
 > pinos. Não use uma tabela de Raspberry Pi para esta placa: use a desta página.
@@ -15,7 +15,7 @@ J5 para o header) e do código do firmware, e a ligação dos controles foi conf
 
 O desenho também existe em vetor: [`pocketmister-wiring.svg`](pocketmister-wiring.svg).
 
-A mesma ligação numa montagem de verdade, com o controle 1 (o GND está no pino 39, que também serve):
+A mesma ligação montada, com o controle 1 (o GND está no pino 39, que também serve):
 
 | No conector, pelo lado da solda | No header da placa |
 |:---:|:---:|
@@ -64,7 +64,7 @@ Notas:
   leitura dá "nenhum botão".
 - Solde e mexa nos fios com a placa desligada.
 - Testado com um receptor 8BitDo SN30 2.4G (versão para Super Nintendo original) no controle 1. O controle 2 usa a
-  mesma leitura, mas ainda não foi testado com um controle de verdade.
+  mesma leitura, mas ainda não foi testado com um controle físico.
 
 ## Pinagem completa do header de 40 pinos
 
@@ -94,11 +94,11 @@ dele, na borda. Os ímpares ficam na fileira de dentro e os pares na fileira da 
 | | GPIO26 | 37 | 38 | GPIO20 | |
 | | GND | 39 | 40 | GPIO21 | |
 
-Os pinos sem uso estão livres para projetos seus.
+Os demais pinos estão livres.
 
 ## Pinos que a placa usa por dentro
 
-As partes numeradas estão na [foto do guia de montagem](../docs/build-guide.md#conheça-a-placa).
+As partes numeradas estão na [foto do guia de montagem](../docs/build-guide.md#a-placa).
 
 Estes não passam pelo header: já vêm ligados na própria placa.
 
@@ -148,5 +148,5 @@ cargo xtask schematic
 ```
 
 O gerador também desenha `pocketmister-board.svg` (a placa com cada parte apontada, inclusive o lugar da PSRAM) e
-há um manual de montagem em `pocketmister-manual.html`. Os dois usam uma foto da placa que não é nossa e por isso
+há um manual de montagem em `pocketmister-manual.html`. Os dois usam uma foto da placa que é de terceiros e por isso
 ficam fora do repositório (`.gitignore`) até existir uma foto própria em `../referencias/fotos/rp2350-pizero-frente.jpg`.

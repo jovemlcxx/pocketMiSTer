@@ -61,7 +61,7 @@ pub const fn setup(request_type: u8, request: u8, value: u16, index: u16, length
 /// houver. Teclado e mouse (HID de boot) ficam de fora.
 pub fn find_pad(config: &[u8]) -> Option<PadEndpoint> {
     let configuration = *config.get(5)?;
-    // (interface, tipo) da interface em que estamos, se ela serve
+    // (interface, tipo) da interface que está sendo lida, se ela serve
     let mut current: Option<(u8, PadKind)> = None;
     let mut found: Option<PadEndpoint> = None;
     let mut out_endpoint = 0;

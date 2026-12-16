@@ -8,7 +8,7 @@ em 14/12/2026, quando a coleção inteira passou a caber no prazo. As medidas do
 [`performance-and-snes.md`](performance-and-snes.md). O que é medida está marcado como medida. O resto é
 estimativa, e só vira número depois de passar pela placa.
 
-## Onde estamos (14/12/2026)
+## Situação em 14/12/2026
 
 Os 215 jogos da coleção de teste abrem, e todos rodam na placa com todo quadro dentro do prazo, sem overclock. De cada
 jogo são 1.800 quadros (30 segundos) com botões apertados, e a imagem tem que sair igual à do mesmo jogo no computador.
@@ -29,7 +29,7 @@ O tempo é o quadro inteiro do firmware: controles, emulação e cópia da tela.
 206 jogos, antes desta rodada.
 
 O roteiro de 30 segundos vê quase só o começo de cada jogo. Uma cena mais pesada lá na frente pode passar do prazo, e é
-para isso que serve a folga da tabela. Quem achar uma mede do mesmo jeito.
+para isso que serve a folga da tabela. Nesse caso, a medição é feita da mesma forma.
 
 ### No overclock de 336 MHz
 
@@ -51,7 +51,7 @@ A tabela do começo, com os 215 jogos, é de antes dessas duas mudanças, da cor
 A coleção inteira passou por 336 MHz em 13/12, antes dos últimos cortes no núcleo e só com os 30 segundos do
 roteiro: 215 de 215 jogos no prazo, 4,33 ms no jogo mediano e 16,24 ms no pior quadro de todos.
 
-### Os jogos que mais pesavam
+### Jogos mais pesados
 
 Em ms, a 252 MHz. Os dez primeiros eram os de maior média, e os outros seis, os de pior quadro isolado:
 
@@ -90,7 +90,7 @@ Nove jogos da coleção não abriam em 13/12, então não têm um antes:
 
 Os piores quadros de agora são os de Toki (15,34), Shadow of the Ninja (13,22), Mach Rider (12,87), Dragon Ball Z - Kyoushuu! Saiya Jin (12,76) e Super Mario Kart Rider (11,86).
 
-### De onde veio a diferença
+### Origem do ganho
 
 Em milhões de instruções do Cortex-M33 por quadro, medidas na bancada. Um milhão delas dá de 5,3 a 5,9 ms na placa a
 252 MHz.
@@ -142,7 +142,7 @@ Feito em 03/12 (commits `e510834` e `0cce523`):
 
 Feito em 13 e 14/12: a tabela acima. A linha de pré-render também passou para o caminho rápido.
 
-Nenhum jogo da coleção pede mais. Se um pedir, sobraram estas ideias, todas pequenas:
+Nenhum jogo da coleção precisa de mais desempenho. Caso algum precise, restam estas otimizações menores:
 
 | O quê | Quanto custa hoje |
 |---|---|

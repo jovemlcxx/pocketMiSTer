@@ -141,7 +141,7 @@ Visual: o "MiSTer Menu" do ES-DE (anthonycaccese/mister-menu-es-de), nas medidas
 jovemlcxx/es-theme-misterfpga-fcamod: cabeçalho rosa `FFDFDF` com o título em vinho `1E0000`, coluna lateral rosa
 com o nome da tela na vertical, painel vinho com a lista (seleção em barra rosa, centrada na 6ª de 11 linhas),
 legenda com os botões do controle desenhados, tudo sobre um papel de parede escurecido a 60%. Só o layout e as
-cores seguem os temas (que são CC BY-NC-SA); as imagens são nossas, e as letras vêm da `font8x8` (MIT). O aplicativo é 4:3 (320x240, 2x) e
+cores seguem os temas (que são CC BY-NC-SA); as imagens são do projeto, e as letras vêm da `font8x8` (MIT). O aplicativo é 4:3 (320x240, 2x) e
 nunca estica: em qualquer modo de vídeo fica no centro, com o resto preto (`interface::video`). O jogo enche esse 4:3;
 com pixel perfeito, toda coluna sai com a mesma largura: 512x480 no relógio normal (ADR-024). Enquanto o jogo esconde a
 coluna da esquerda, 8 pontos de cada lado saem pretos, como o overscan da TV de tubo escondia.

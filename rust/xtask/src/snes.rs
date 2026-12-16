@@ -263,7 +263,7 @@ fn compare(a: &Run, b: &Run) -> String {
     )
 }
 
-/// As imagens guardadas, as nossas em cima das do Mesen.
+/// As imagens guardadas, as do núcleo em cima das do Mesen.
 fn sheet(a: &Run, b: &Run, path: &Path) -> Result<(), String> {
     let columns = 6;
     let n = a.shots.len();

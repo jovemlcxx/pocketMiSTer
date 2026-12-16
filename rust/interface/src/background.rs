@@ -1,6 +1,6 @@
 //! Fundo atrás do menu (background), já escurecido como no tema (60%). De onde vêm:
 //! - os fundos gerados aqui ([`Style`]: paisagem, noite estrelada, synthwave, xadrez, barras de
-//!   teste, liso), todos nossos. Podem ser pintados direto na tela a cada desenho, sem guardar
+//!   teste, liso), todos originais. Podem ser pintados direto na tela a cada desenho, sem guardar
 //!   cópia: é assim na placa, que não tem RAM para um fundo inteiro além da tela;
 //! - arquivos `.fnd` do cartão (`pocketmister/backgrounds/*.fnd`), feitos pelo `cargo xtask background` a partir de
 //!   qualquer imagem: `PNFUNDO1`, 160 cores RGB e 320x240 índices (0-159). Sem decodificar PNG na

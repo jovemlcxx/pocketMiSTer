@@ -11,7 +11,7 @@ obrigado a entregar também o código-fonte e os arquivos, sob a mesma licença.
 
 Copyright (C) 2026 os colaboradores do pocketMiSTer
 
-## Em português simples
+## Resumo
 
 **Pode:**
 - montar, usar, estudar e modificar, inclusive em aulas, oficinas e projetos comunitários;
@@ -30,9 +30,9 @@ Este resumo não substitui os textos completos, que são os que valem.
 ## Por que esta licença
 
 Os emuladores são escritos em Rust para este projeto. O [Mesen](https://github.com/SourMesen/Mesen2) serve de
-referência: é nele que conferimos como cada console se comporta e se a imagem sai igual. Ele também é GPL-3.0-or-later.
+referência: é nele que se conferem o comportamento de cada console e a imagem gerada. Ele também é GPL-3.0-or-later.
 
-A GPL garante o que importa para um projeto comunitário: ele nunca deixa de ser livre e aberto.
+A GPL garante que o projeto e suas versões modificadas continuem livres.
 
 ## Material de terceiros incluído
 

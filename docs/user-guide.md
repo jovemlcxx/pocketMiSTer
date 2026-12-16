@@ -29,7 +29,7 @@ Os ajustes abrem com o Select, em qualquer tela.
 
 ## Botões no jogo
 
-Nos jogos de Super Nintendo cada botão é ele mesmo. Nos de NES, que tinha menos botões, a correspondência é:
+Nos jogos de Super Nintendo os botões têm a função original. Nos de NES a correspondência é:
 
 | Controle SNES | Botão do NES |
 |---|---|
@@ -73,7 +73,7 @@ Os 9 esquemas de cores:
 ### Sobre o overclock
 
 Os 252 MHz bastam para os jogos de NES testados. Os de Super Nintendo só abrem com o overclock. Ele dá mais folga e uma
-linha de imagem com mais pontos (960x480), mas passa bastante do que o fabricante do chip garante, e cada placa aguenta um pouco diferente. Com o Monitor em 21:9 o
+linha de imagem com mais pontos (960x480), mas passa bastante do que o fabricante do chip garante, e o limite varia de placa para placa. Com o Monitor em 21:9 o
 Pixel perfeito só cabe nessa linha larga: ligá-lo ali já liga o overclock e mostra o aviso de reinício.
 
 O ajuste fica gravado no cartão: com ele ligado, a placa liga em 252 MHz, lê o cartão e reinicia sozinha em 336 MHz.
@@ -95,8 +95,7 @@ O cartão precisa estar em FAT32. Separe os jogos por console:
 | `snes/` | Os jogos de Super Nintendo (`.sfc` e `.smc`) e os saves deles |
 | `PMISTER/CONFIG.INI` | Ajustes, favoritos e recentes, em texto simples |
 
-Cabem até 256 jogos de cada console na lista. Jogos soltos na raiz do cartão também aparecem, mas em pastas fica mais
-fácil de achar. A placa cria a pasta `PMISTER` sozinha.
+Cabem até 256 jogos de cada console na lista. Jogos soltos na raiz do cartão também aparecem, mas a organização em pastas é a recomendada. A placa cria a pasta `PMISTER` sozinha.
 
 ### Saves
 
@@ -117,7 +116,7 @@ A placa não tem relógio com bateria, então não guarda data nem hora.
 
 Ligue a placa na USB do computador e o cartão aparece como um pendrive: dá para copiar jogos e saves sem tirar o cartão
 da placa. A lista de jogos se atualiza sozinha depois da cópia. É mais lento que um leitor de cartão (cerca de 600 KB por
-segundo), então para copiar a coleção inteira vale usar um leitor.
+segundo), então, para copiar a coleção inteira, um leitor é mais indicado.
 
 - Espere a cópia terminar, ou ejete o disco no computador, antes de desligar a placa.
 - Enquanto a placa lê ou grava no cartão, e durante um jogo de Super Nintendo, o disco sai do computador. Ele volta

@@ -1,14 +1,9 @@
 # Guia de montagem
 
-Este guia leva você de uma placa nova até o primeiro jogo na tela. Ele foi escrito também para quem nunca montou nada:
-os passos dizem o que fazer e como saber se deu certo.
+Este guia vai de uma placa nova até o primeiro jogo na tela e não supõe experiência anterior.
 
-Duas partes pedem mais paciência. A primeira é soldar o chip de memória (passo 2), que é pequeno. A segunda é preparar
-o computador para gerar o firmware (passo 3), que usa o terminal. Não tenha pressa, e se puder faça com mais alguém.
-
-Se faltar ferramenta ou computador, dá para pedir emprestado: o ferro de solda só é usado na montagem, e o computador
-só para gravar a placa e copiar os jogos. Num grupo, basta uma pessoa gerar o firmware, porque o mesmo arquivo serve
-para todas as placas.
+Os passos mais delicados são a solda do chip de memória (passo 2) e a geração do firmware (passo 3), feita pelo
+terminal. O computador só é necessário para gravar a placa e copiar os jogos.
 
 ## 1. O que você precisa
 
@@ -27,7 +22,7 @@ para todas as placas.
 
 Opcional: um controle USB com adaptador OTG no lugar dos conectores (veja o [guia de uso](user-guide.md)).
 
-### Conheça a placa
+### A placa
 
 ![A placa RP2350-PiZero com as partes numeradas](images/board.jpg)
 
@@ -56,8 +51,7 @@ Opcional: um controle USB com adaptador OTG no lugar dos conectores (veja o [gui
 
 A placa tem um espaço vazio para a **PSRAM**: é o número 5 da foto acima. É ali que vai o chip de 8 pinos.
 
-Nunca soldou? Treine antes em alguma placa velha que não sirva mais, ou peça ajuda a quem já tem prática. Errar aqui
-pode estragar o chip ou a placa.
+Uma solda malfeita pode danificar o chip ou a placa. Sem experiência, pratique antes numa placa descartada.
 
 1. Com a placa **desligada**, ache o espaço da PSRAM: são 8 ilhas de solda sem nome, ao lado do conector BAT.
 2. Ache o pino 1 do chip: é o canto com um pontinho ou chanfro. Ele vai no canto marcado do espaço na placa.
@@ -65,7 +59,7 @@ pode estragar o chip ou a placa.
 4. Confira o alinhamento e solde os outros sete pinos.
 5. Olhe com uma lupa ou a câmera do celular: não pode haver solda unindo dois pinos vizinhos.
 
-Como saber se deu certo: depois de gravar o firmware (passo 3), jogos do cartão abrem. Se a solda falhou, a tela
+Verificação: depois de gravar o firmware (passo 3), jogos do cartão abrem. Se a solda falhou, a tela
 mostra "Sem PSRAM: so jogos da flash" ao tentar abrir um jogo.
 
 ## 3. Gravar o firmware
@@ -157,7 +151,7 @@ Cuidados que evitam os erros mais comuns:
 Em poucos segundos aparece "Lendo o cartao SD..." e depois o menu com a lista de sistemas. Escolha o console, escolha um
 jogo e aperte A. Os de Super Nintendo pedem o overclock: na primeira vez a placa oferece ligar e reinicia.
 
-## 7. Se algo der errado
+## 7. Solução de problemas
 
 | O que acontece | Causa mais provável | O que fazer |
 |---|---|---|

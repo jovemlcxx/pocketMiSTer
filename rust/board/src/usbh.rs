@@ -71,12 +71,12 @@ const IRQ_RX_EOP: u32 = 1 << 2;
 const IRQ_RX_START: u32 = 1 << 3;
 const IRQ_RX_ALL: u32 = 0b1_1110;
 
-/// A instrução 0 do transmissor como ela é (`irq 0`: avisa o fim do nosso pacote) e trocada por
-/// `irq clear 2`: o fim do nosso pacote solta o detector na hora certa de ouvir a resposta.
+/// A instrução 0 do transmissor como ela é (`irq 0`: avisa o fim do pacote enviado) e trocada por
+/// `irq clear 2`: o fim do pacote enviado solta o detector na hora certa de ouvir a resposta.
 const SLOT0: u32 = 0xC700;
 const SLOT0_ARM: u32 = 0xC742;
 /// A instrução 0 do detector com 7 ciclos de espera depois de solta: a primeira leitura já pega
-/// o nosso SE0, e não o último bit do nosso pacote.
+/// o SE0 enviado, e não o último bit do pacote.
 const DETECTOR_PARK: u16 = 0xC722;
 /// `set x, 0` e `mov osr, ~null`, executadas direto no decodificador
 const SET_X_0: u16 = 0xE020;
@@ -491,7 +491,7 @@ fn transfer(port: &Port, data: *const u8, len: usize, arm: bool) {
     while ch.ch_ctrl_trig().read().busy().bit_is_set() && !late() {}
     tx_stall_clear();
     if arm {
-        // o fim do nosso pacote limpa a flag do detector (ou ele já achou o começo da resposta)
+        // o fim do pacote enviado limpa a flag do detector (ou ele já achou o começo da resposta)
         while irq_flags() & (IRQ_RX_EOP | IRQ_RX_START) == IRQ_RX_EOP && !late() {}
         set_slot(0, SLOT0);
     } else {
@@ -555,7 +555,7 @@ fn note(port: &mut Port, n: usize) {
     };
 }
 
-/// Lê a resposta curta (ACK, NAK ou STALL) a um pacote nosso; 0 se não veio nenhuma.
+/// Lê a resposta curta (ACK, NAK ou STALL) a um pacote enviado; 0 se não veio nenhuma.
 #[inline(always)]
 fn wait_handshake(port: &mut Port) -> u8 {
     if !wait_rx_start(port) {
@@ -589,7 +589,7 @@ fn wait_handshake(port: &mut Port) -> u8 {
 #[inline(always)]
 fn prepare_fs_ack(port: &Port) -> bool {
     let start = now();
-    // o enchimento do nosso token tem que ter acabado
+    // o enchimento do token enviado tem que ter acabado
     while !tx_stalled() {
         if now().wrapping_sub(start) > 1 {
             return false;
@@ -690,7 +690,7 @@ enum In {
     /// o aparelho ainda não tem o que mandar
     Nak,
     Stall,
-    /// pacote repetido (o nosso ACK anterior se perdeu): confirmado e descartado
+    /// pacote repetido (o ACK anterior se perdeu): confirmado e descartado
     Repeat,
     /// sem resposta, ou resposta com erro
     Error,
@@ -961,7 +961,7 @@ fn frame(port: &mut Port, control: &mut Control, poll: &mut Poll) {
                     }
                 }
             } else if poll.active {
-                // o endpoint do controle; um comando nosso para ele tem a vez sobre a consulta
+                // o endpoint do controle; um comando do host para ele tem a vez sobre a consulta
                 if poll.out_tries > 0 {
                     let (data, len) = (poll.out.as_ptr(), usize::from(poll.out_len));
                     let answer =
