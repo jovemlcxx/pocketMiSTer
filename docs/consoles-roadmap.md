@@ -1,9 +1,8 @@
-# Outros consoles: plano (22/11/2026)
+# Outros consoles: plano e estado (16/12/2026)
 
-Estado: **planejado, não começado.** A condição para começar o SNES já foi cumprida em 14/12/2026: a placa (Waveshare
-RP2350-PiZero com a PSRAM APS6404L-3SQR-SN de 8 MB) chegou, e o NES está medido nela, com os 215 jogos da coleção de
-teste a 60 quadros por segundo. Os números de viabilidade estão em
-[`performance-and-snes.md`](performance-and-snes.md), seção "Quais consoles cabem".
+O NES e o Super Nintendo rodam na placa. O SNES abre os jogos sem chip extra no cartucho e pede o overclock. As medidas
+estão em [`performance-and-snes.md`](performance-and-snes.md), e o que foi decidido, na ADR-025 de
+[`rust/DECISIONS.md`](../rust/DECISIONS.md).
 
 ## Base: Mesen2 para todos
 
@@ -15,7 +14,7 @@ WonderSwan. Decisão: todo console novo segue o Mesen2 como referência de compo
 | Console (Mesen2) | Nesta placa | Prioridade |
 |---|---|---|
 | NES | feito | já feito |
-| SNES | experimental: pulo de quadros, sem SA-1 e SuperFX | 1 |
+| SNES | feito, sem os jogos de chip extra; pula um quadro quando se atrasa | já feito |
 | Game Boy / Game Boy Color | cabe (~2-3 M instruções por quadro) | 2 |
 | Master System / Game Gear | cabe (~2,2-3,3 M) | 2 |
 | WonderSwan / Color | cabe: V30MZ a 3,07 MHz, 224x144 a 75 Hz, estimativa ~2-3 M | 3 |
@@ -35,8 +34,9 @@ Fora do Mesen2: Atari 2600 (cabe, sem pressa), Mega Drive (pesado) e PICO-8 (pre
 
 ## SNES: unidades
 
-Crate novo `rust/snes-core` (`no_std`, sem `unsafe`), ao lado do `nes-core`. Os nomes de arquivo do Mesen2 abaixo
-são de memória: conferir no repositório ao começar cada unidade.
+O crate é o `rust/snes-core` (`no_std`), ao lado do `nes-core`. Na execução o caminho encurtou: em vez de uma referência
+ponto a ponto e depois uma versão rápida, o núcleo já nasceu por linha, e a referência é o próprio Mesen2, com a imagem
+comparada no computador. A tabela é o plano original.
 
 | # | Unidade | Base no Mesen2 | Prova |
 |---|---|---|---|
@@ -47,6 +47,8 @@ são de memória: conferir no repositório ao começar cada unidade.
 | S5 | Medição no M33 | nenhuma | `m33-bench` com o núcleo SNES: confirma ou corrige a estimativa de 8-11 M instruções por quadro |
 | S6 | PPU rápida por linha e pulo de quadros | nenhuma | comparação com a S3, lista do que difere |
 | S7 | Na placa | nenhuma | ROM na PSRAM (cache de 16 KB do XIP), som, menu do frontend lendo `snes/` |
+
+Todas as unidades foram feitas até 16/12/2026, com a S3 e a S6 numa só.
 
 Fora do escopo: chips extras (SA-1, SuperFX, DSP-1, Cx4, S-DD1, SPC7110). O SA-1 é um segundo 65816 a 10,7 MHz e o
 SuperFX um RISC de 10,7-21 MHz; não cabem no orçamento.

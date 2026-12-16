@@ -90,11 +90,13 @@ A placa reinicia sozinha quando a cópia termina. Para atualizar o firmware depo
 ## 4. Preparar o cartão micro SD
 
 1. Formate o cartão em **FAT32**. Cartões acima de 32 GB costumam vir em exFAT, que a placa não lê.
-2. Crie uma pasta chamada `nes` e copie para ela os seus jogos (arquivos `.nes`). Jogos soltos na raiz do cartão
-   também aparecem.
+2. Crie duas pastas: `nes`, para os jogos de NES (arquivos `.nes`), e `snes`, para os de Super Nintendo (`.sfc` e
+   `.smc`). Copie os seus jogos para elas.
 3. Coloque o cartão na placa.
 
-A placa lista os primeiros 256 jogos, em ordem alfabética. Nenhum jogo vem com o projeto: use só os que você tem
+Depois de montada, a placa também mostra o cartão no computador, como um pendrive, quando está ligada na USB.
+
+A placa lista até 256 jogos de cada console, em ordem alfabética. Nenhum jogo vem com o projeto: use só os que você tem
 direito de usar.
 
 ## 5. Ligar os conectores de controle
@@ -124,7 +126,7 @@ Cuidados que evitam os erros mais comuns:
 2. Encaixe o controle.
 3. Ligue o cabo USB na porta **USB** da placa (pode ser num carregador de celular).
 
-Em poucos segundos aparece "Lendo o cartao SD..." e depois o menu com a lista de sistemas. Escolha NES, escolha um
+Em poucos segundos aparece "Lendo o cartao SD..." e depois o menu com a lista de sistemas. Escolha o console, escolha um
 jogo e aperte A.
 
 ## 7. Se algo der errado
@@ -132,7 +134,7 @@ jogo e aperte A.
 | O que acontece | Causa mais provável | O que fazer |
 |---|---|---|
 | Tela preta, sem sinal | Cabo ou adaptador HDMI, ou firmware não gravado | Confira o cabo e regrave o firmware (passo 3) |
-| O menu aparece, mas sem jogos | Cartão em exFAT ou jogos na pasta errada | Formate em FAT32 e ponha os jogos em `nes/` |
+| O menu aparece, mas sem jogos | Cartão em exFAT ou jogos na pasta errada | Formate em FAT32 e ponha os jogos em `nes/` e `snes/` |
 | "Sem PSRAM: so jogos da flash" | Chip de memória ausente ou mal soldado | Revise a solda do passo 2 |
 | "Arquivo vazio: copie de novo" | A cópia do jogo para o cartão falhou | Copie o arquivo outra vez |
 | O controle não responde | Fio no pino errado | Confira pino por pino com a tabela de [`hardware/`](../hardware/README.md) |

@@ -31,9 +31,9 @@ Pedidos anotados; entram depois do firmware da RP2350 (unidade 11).
 | 12 | Frontend no estilo do menu do MiSTer FPGA | lista de jogos do cartão SD, navegação pelo controle; visual próprio inspirado no do MiSTer (sem copiar arte ou marca). Na placa desde 03/12 (ADR-016) |
 | 13 | Menu dentro do jogo | abrir com uma combinação de botões: voltar ao menu, reset, salvar/carregar estado, regular as scanlines. Na placa desde 03/12 com Select+Start: continuar, reset e voltar ao menu, e desde 14/12 as scanlines; faltam os estados |
 | 14 | Scanlines | de 0% a 100%. As máscaras OSSC e PVM saíram em 14/12 |
-| 15 | Outros consoles seguindo o Mesen2 (ADR-010), começando pelo SNES quando a placa chegar | unidades S1-S7 e ordem dos consoles em [`docs/consoles-roadmap.md`](../docs/consoles-roadmap.md); viabilidade medida em `docs/performance-and-snes.md` |
+| 15 | Outros consoles seguindo o Mesen2 (ADR-010), começando pelo SNES quando a placa chegar | o SNES roda na placa desde 16/12 (ADR-025); unidades e ordem dos consoles em [`docs/consoles-roadmap.md`](../docs/consoles-roadmap.md); viabilidade medida em `docs/performance-and-snes.md` |
 
-## Estado em 14/12/2026
+## Estado em 16/12/2026
 
 | Parte | Como está | Como se confere |
 |---|---|---|
@@ -43,20 +43,23 @@ Pedidos anotados; entram depois do firmware da RP2350 (unidade 11).
 | Contra o Mesen | em 90 segundos de jogo, 130 iguais em todos os quadros, 77 quase iguais, 8 com a causa da diferença declarada (ADR-018) | `cargo xtask mesen Mesen.exe --frames 5400` |
 | Cartuchos | mappers 0 a 5, 7, 9 a 11, 16, 19, 23 a 26, 33, 34, 64, 69, 91, 111, 118 e 159; trainer, quatro telas e cabeçalho antigo com lixo | os limites de cada um estão nos comentários `shortcut:` de `mapper.rs` |
 | Velocidade na placa | 215 de 215 jogos com todo quadro dentro de 16,67 ms a 252 MHz; mediana de 5,81 ms por quadro, pior quadro da coleção 15,34 ms | `cargo xtask board` |
+| Super Nintendo | 27 de 37 jogos abrem (os outros usam chip extra); na placa, imagem igual à do computador e 8 com todo quadro no prazo (ADR-025) | `cargo xtask board --games 216-252 --roms pasta` |
 | Vídeo | 640x480 a 60 Hz em 252 MHz e 960x480 em 336 MHz (ADR-023), com o jogo em 4:3 ou com pixel perfeito e scanlines (ADR-024); o segundo núcleo desenha as linhas do NES (ADR-020) | `cargo xtask signal`, no menu ou no meio de um jogo |
 | Relógio | liga em 252 MHz; 336 MHz por escolha no menu (ADR-022), com três jogos pesados no prazo por 2 min 30 s cada | `cargo xtask board --clock 1 --minutes 2` |
-| Firmware | `clock.rs` (relógio e tensão), `video.rs` (DVI e o desenho das linhas no segundo núcleo), `sd.rs`, `psram.rs`, `usbh.rs`, `pads.rs`, `serial.rs`, `selftest.rs` (autoteste), `probe.rs` (lê os pinos do HDMI) e `crash.rs` (onde parou). Se o laço principal fica 8 s sem responder, o watchdog reinicia a placa | o log do boot, pela porta serial |
+| Firmware | `console.rs` (o console que está na memória), `disk.rs` (o cartão como disco no computador), `clock.rs` (relógio e tensão), `video.rs` (DVI e o desenho das linhas no segundo núcleo), `sd.rs`, `psram.rs`, `usbh.rs`, `pads.rs`, `serial.rs`, `selftest.rs` (autoteste), `probe.rs` (lê os pinos do HDMI) e `crash.rs` (onde parou). Se o laço principal fica 8 s sem responder, o watchdog reinicia a placa | o log do boot, pela porta serial |
 
 Feito em 14/12/2026: som pelo HDMI nos dois relógios (ilhas de dados, 44,1 kHz), sons de navegação no menu, ajustes,
 favoritos, recentes e saves de bateria no cartão, e os conectores de controle de Super Nintendo. O controle 1 foi
 testado com um receptor 8BitDo SN30 2.4G; os pinos estão em [`hardware/README.md`](../hardware/README.md), tirados do
 esquema da Waveshare (o header não segue a numeração do Raspberry Pi em todos os pinos).
 
-Falta na placa: subpastas, estados (save states), testar o controle 2 com um controle de verdade, e conferir com gente
+Feito em 16/12/2026: o Super Nintendo, o cartão como disco no computador (ADR-026) e os saves ao lado das ROMs (ADR-027).
+
+Falta na placa: os chips extras do SNES, subpastas, estados (save states), testar o controle 2 com um controle de verdade, e conferir com gente
 o monitor e o controle USB em 336 MHz.
 
 Escopo do cartão SD, do backend e do caminho até a tela: [`docs/frontend-and-sd.md`](../docs/frontend-and-sd.md)
-(pastas `nes/`, `snes/`, `pico8/` na raiz, cada uma com `bios/`, `saves/` e `estados/`).
+(pastas `nes/`, `snes/`, `pico8/` na raiz, com o save ao lado de cada ROM).
 
 Opções do frontend (22/11): 9 esquemas de cores (`interface::theme::SCHEMES`: mister, light, famicom, super, gameboy,
 amber, phosphor, ocean, mono), todos com contraste de 4,5:1 ou mais conferido em teste; fundos como arquivos `.fnd`

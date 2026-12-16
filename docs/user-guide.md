@@ -19,7 +19,7 @@ Segurar uma seta repete o movimento. Cada ação toca um som curto: um para move
 
 ## Tela inicial
 
-- **Sistemas:** os que já rodam. Hoje, o NES.
+- **Sistemas:** os que já rodam. Hoje, NES e Super Nintendo.
 - **Favoritos:** os jogos que você marcou com Y.
 - **Recentes:** os últimos 10 jogos abertos, o mais novo primeiro.
 
@@ -27,7 +27,7 @@ Os ajustes abrem com o Select, em qualquer tela.
 
 ## Botões no jogo
 
-O controle de Super Nintendo tem mais botões que o do NES. A correspondência é:
+Nos jogos de Super Nintendo cada botão é ele mesmo. Nos de NES, que tinha menos botões, a correspondência é:
 
 | Controle SNES | Botão do NES |
 |---|---|
@@ -79,20 +79,41 @@ cartão): ela fica em 252 MHz, e aí dá para desligar o ajuste.
 
 ## O cartão micro SD
 
-O cartão precisa estar em FAT32.
+O cartão precisa estar em FAT32. Separe os jogos por console:
 
 | Onde | O que fica |
 |---|---|
-| `nes/` (ou a raiz) | Os seus jogos `.nes`. A placa lista os primeiros 256, em ordem alfabética |
+| `nes/` | Os jogos de NES (`.nes`) e os saves deles |
+| `snes/` | Os jogos de Super Nintendo (`.sfc` e `.smc`) e os saves deles |
 | `PMISTER/CONFIG.INI` | Ajustes, favoritos e recentes, em texto simples |
-| `PMISTER/*.SAV` | O save de cada jogo que tinha bateria no cartucho |
 
-A placa cria a pasta `PMISTER` sozinha. Para fazer backup dos seus saves e ajustes, copie essa pasta.
+Cabem até 256 jogos de cada console na lista. Jogos soltos na raiz do cartão também aparecem, mas em pastas fica mais
+fácil de achar. A placa cria a pasta `PMISTER` sozinha.
+
+### Saves
+
+Os jogos que tinham bateria no cartucho gravam o save ao lado da ROM, com o mesmo nome: `Jogo (USA).nes` grava em
+`Jogo (USA).sav`. Para levar um save de outro emulador, ponha o arquivo ali com esse nome. Se você mudar a ROM de pasta,
+leve o save junto.
+
+Nas versões antigas os saves ficavam na pasta `PMISTER`. Na primeira vez que o jogo abre, a placa leva o save dele para o
+lado da ROM.
 
 O save é gravado quando você abre o menu do jogo e também sozinho, um instante depois que o jogo salva. Por
 segurança, abra o menu do jogo (Select + Start) antes de desligar a placa.
 
 A placa não tem relógio com bateria, então não guarda data nem hora.
+
+### O cartão no computador
+
+Ligue a placa na USB do computador e o cartão aparece como um pendrive: dá para copiar jogos e saves sem tirar o cartão
+da placa. A lista de jogos se atualiza sozinha depois da cópia. É mais lento que um leitor de cartão (cerca de 600 KB por
+segundo), então para copiar a coleção inteira vale usar um leitor.
+
+- Espere a cópia terminar, ou ejete o disco no computador, antes de desligar a placa.
+- Enquanto a placa lê ou grava no cartão, e durante um jogo de Super Nintendo, o disco sai do computador. Ele volta
+  depois.
+- Se o computador está gravando e você abre um jogo, a placa avisa e espera.
 
 ## Controle USB (opcional)
 
@@ -113,4 +134,16 @@ estreito.
 Funcionam os cartuchos mais comuns do NES: NROM, MMC1 a MMC5, UxROM, CNROM, AxROM, VRC2, VRC4, VRC6, Namco 163,
 FME-7 e alguns outros. Quando um jogo usa um cartucho ainda não suportado, a lista avisa em vez de abrir.
 
-Os 215 jogos da coleção de teste do projeto abrem e rodam a 60 quadros por segundo.
+Os 215 jogos de NES da coleção de teste do projeto abrem e rodam a 60 quadros por segundo.
+
+### Super Nintendo
+
+Os jogos de Super Nintendo precisam do overclock. Se ele está desligado, ao abrir um jogo a placa oferece ligar e
+reinicia.
+
+Rodam os jogos sem chip extra no cartucho, como Super Mario World, A Link to the Past, Chrono Trigger e Super Castlevania
+IV. Alguns cartuchos traziam um segundo processador (SA-1, SuperFX, DSP, Cx4, S-DD1), e esses ainda não abrem: a lista
+diz qual é o chip. Entram aí Super Mario RPG, Yoshi's Island, Kirby Super Star, Super Mario Kart e também as versões de
+outros jogos convertidas por fãs para SA-1.
+
+Jogos pesados podem perder um quadro de vez em quando, quase sempre ao trocar de tela.

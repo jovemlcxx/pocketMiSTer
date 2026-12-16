@@ -21,6 +21,30 @@ instruções leva de 5,3 a 5,9 ms a 252 MHz, ou seja, de 1,3 a 1,5 ciclo por ins
 As seções seguintes contam como foi antes. Os números da placa nelas vêm do log, em cenas escolhidas na hora, e não se
 comparam um a um com os de cima, que são a média de 30 segundos de cada jogo.
 
+## Super Nintendo na placa (16/12/2026)
+
+Medido em 336 MHz, com 37 jogos. Vinte e sete abrem, e os outros dez usam um chip extra (SA-1, SuperFX, S-DD1, Cx4 ou
+DSP). Nos 27 a imagem da placa é igual à do mesmo núcleo no computador, em 1.800 quadros com botões apertados.
+
+| Jogo | Média (ms) | Pior quadro (ms) | Quadros acima de 16,67 ms |
+|---|---|---|---|
+| Tetris & Dr. Mario | 14,08 | 37,27 | 206 |
+| Super Bomberman 2 | 12,04 | 40,25 | 156 |
+| Super Bomberman | 13,17 | 39,60 | 17 |
+| Ultimate Mortal Kombat 3 | 11,07 | 21,74 | 14 |
+| Chrono Trigger | 11,29 | 34,49 | 2 |
+| Super Mario World | 10,03 | 14,87 | 0 |
+| A Link to the Past | 9,90 | 14,72 | 0 |
+| Super Castlevania IV | 8,82 | 13,65 | 0 |
+
+Oito dos 27 passam com todo quadro no prazo, e mais quinze ficam com no máximo cinco acima. Na maioria deles o quadro
+demorado é um só, numa troca de tela. Essa medida roda sem esperar a tela.
+
+Jogando de verdade, com a imagem, o som e a espera da tela, cinco jogos foram medidos em trechos de 5 segundos (Super
+Mario World, Super Bomberman 2, Killer Instinct, A Link to the Past e Chrono Trigger): todos ficaram em 59 ou 60 quadros
+por segundo, com no máximo um quadro pulado por trecho. O som falha por um instante ao abrir o jogo e, em alguns, numa
+troca de tela pesada. O Tetris & Dr. Mario, o mais pesado da tabela, ainda não foi medido assim.
+
 ## Núcleo em Rust (21/11/2026)
 
 Medido com `rust/m33-bench` (o núcleo compilado de verdade para Cortex-M33 num emulador de CPU ARM que conta cada

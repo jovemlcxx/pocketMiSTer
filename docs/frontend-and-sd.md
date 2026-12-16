@@ -3,21 +3,23 @@
 Escopo traçado em 22/11/2026, para guiar o trabalho daqui em diante. Onde há uma decisão, ela vem com o porquê; dá para
 mudar depois sem refazer o resto.
 
-O que já está na placa em 14/12/2026:
+O que já está na placa em 16/12/2026:
 
-- o cartão: os jogos de NES da pasta `nes/` e da raiz (ADR-012), abertos na PSRAM (ADR-014). Sem cartão, vale o pacote
+- o cartão: os jogos das pastas `nes/` e `snes/` e da raiz (ADR-012), abertos na PSRAM (ADR-014). Sem cartão, vale o pacote
   gravado na flash (ADR-009);
 - o frontend: sistemas, lista em ordem alfabética, favoritos, recentes, ajustes e o menu dentro do jogo (ADR-016);
 - os ajustes de cores, fundo, idioma, monitor, pixel perfeito, scanlines e overclock (ADR-022);
+- o cartão como disco no computador, pela USB (ADR-026);
 - o som pelo HDMI e os dois conectores de controle de Super Nintendo.
 
 Para usar e montar, veja o [guia de uso](user-guide.md) e o [guia de montagem](build-guide.md). Este texto é o
-projeto: a árvore do cartão da seção 1 é o plano completo, e a placa hoje usa só `nes/` e `PMISTER/`.
+projeto: a árvore do cartão da seção 1 é o plano completo, e a placa hoje usa só `nes/`, `snes/` e `PMISTER/`.
 
-Na pasta `PMISTER` do cartão ficam `CONFIG.INI` (ajustes, favoritos e recentes, um por linha, `chave = valor`) e um
-arquivo `.SAV` de 8 KB por jogo com bateria, com o nome tirado da soma da ROM. O save é gravado ao abrir o menu do jogo
-e, enquanto se joga, quando a RAM do cartucho muda e fica um segundo parada. O overclock também é gravado: a placa liga
-em 252 MHz, lê o arquivo e, se ele pedir, reinicia sozinha em 336 MHz (Select apertado ao ligar pula isso). Faltam os saves por EEPROM (Bandai), as subpastas e o índice em cache.
+Na pasta `PMISTER` do cartão fica o `CONFIG.INI` (ajustes, favoritos e recentes, um por linha, `chave = valor`). O save de
+um jogo com bateria fica ao lado da ROM, com o nome dela (ADR-027). Ele é gravado ao abrir o menu do jogo e, enquanto se
+joga, quando a RAM do cartucho muda e fica um segundo parada. O overclock também é gravado: a placa liga em 252 MHz, lê o
+arquivo e, se ele pedir, reinicia sozinha em 336 MHz (Select apertado ao ligar pula isso). Faltam os saves por EEPROM
+(Bandai), as subpastas e o índice em cache.
 
 ## 1. Árvore do cartão SD
 
@@ -28,14 +30,13 @@ de fábrica e precisam ser formatados).
 /
 ├── nes/
 │   ├── bios/            disksys.rom (só para jogos .fds)
-│   ├── saves/           <jogo>.sav  (RAM com bateria)
 │   ├── states/         <jogo>.e1 ... <jogo>.e4  (save states)
 │   ├── Plataforma/      subpastas livres, do jeito que a pessoa quiser organizar
 │   │   └── jogo.nes
-│   └── jogo.nes
+│   ├── jogo.nes
+│   └── jogo.sav         RAM com bateria, ao lado da ROM
 ├── snes/
 │   ├── bios/            dsp1.rom, dsp2.rom, dsp3.rom, dsp4.rom, st010.rom, st011.rom
-│   ├── saves/
 │   ├── states/
 │   └── jogo.sfc
 ├── pico8/
@@ -55,12 +56,10 @@ Regras:
 
 - **Uma pasta por sistema na raiz**, com nome em minúsculas: `nes`, `snes`, `pico8`. Sistemas novos (Game Boy
   Color, por exemplo) ganham a pasta deles quando o núcleo existir.
-- **Cada sistema tem `bios/`, `saves/` e `states/`.** Essas três pastas são do firmware e não aparecem na lista
+- **Cada sistema tem `bios/` e `states/`.** Essas duas pastas são do firmware e não aparecem na lista
   de jogos; qualquer outra subpasta é da pessoa e aparece como pasta navegável.
-- **Saves separados das ROMs**: a pasta de jogos pode ser copiada, trocada ou ficar só de leitura sem perder
-  nada, e fazer backup dos saves é copiar `saves/`.
-- **O save tem o nome da ROM** (sem a extensão): `Kirby's Adventure (USA).nes` salva em
-  `nes/saves/Kirby's Adventure (USA).sav`. Renomear a ROM perde o vínculo; está escrito no LEIA-ME.
+- **O save fica ao lado da ROM, com o nome dela**: `Kirby's Adventure (USA).nes` salva em `Kirby's Adventure (USA).sav`, na
+  mesma pasta, como nos outros emuladores. Quem muda a ROM de pasta leva o save junto (ADR-027).
 - **`pocketmister/` guarda o que é do console**, não de um sistema.
 - **O firmware cria o que faltar** a cada boot (as pastas acima e um `LEIA-ME.txt` em cada `bios/` dizendo
   quais arquivos entram ali). Nunca apaga nem move nada da pessoa.

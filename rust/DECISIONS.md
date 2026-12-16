@@ -363,3 +363,43 @@ Ainda no mesmo dia a linha de 512 pontos saiu: o monitor de teste ficou sem víd
 sempre o 640x480 (VIC 1), com o pixel perfeito em 512 pontos dentro dele. A tentativa está no commit 1168633.
 A linha de 960 pontos do overclock voltou logo depois: sem ela o pixel perfeito não cabe com o Monitor em 21:9.
 Ligar o pixel perfeito onde ele só cabe nessa linha liga o overclock junto.
+
+## ADR-025: O Super Nintendo divide a memória do chip com o NES, e só roda no overclock
+Status: aceita (16/12/2026)
+Contexto: o chip tem 520 KB de RAM. O núcleo de SNES precisa de uns 224 KB de dados e de 70 KB de código na RAM, porque
+da flash ele não chega aos 60 quadros; o do NES usa 237 KB. Os dois juntos não cabem.
+Decisão:
+- Os dois núcleos usam a mesma área da RAM, um de cada vez. O código de cada um fica na flash e é copiado para lá quando um
+  jogo do console abre (`board/memory.x`, `board/src/console.rs`). O que os dois chamam fora da área fica na flash.
+- O SNES desenha por linha, com o segundo núcleo do chip ajudando, e o som é gerado em blocos.
+- Quando o jogo se atrasa, um quadro roda sem ser desenhado, e nunca dois seguidos.
+- O SNES só abre em 336 MHz. Em 252 MHz a placa oferece ligar o overclock.
+- A ROM e os dados que não cabem no chip ficam na PSRAM. Sem ela o SNES não abre.
+Consequências: cartuchos com chip extra ficam de fora, com um aviso que diz o nome do chip. Uma função nova que um console
+chame por engano no código do outro trava a placa, então o endereço de cada chamada é conferido no binário.
+Conferência: a imagem dos quadros contra o Mesen2 no computador, e a da placa contra a do computador (`cargo xtask board`).
+
+## ADR-026: O cartão da placa aparece como disco no computador
+Status: aceita (16/12/2026)
+Contexto: tirar o cartão da placa para cada jogo novo cansa, e a placa já está ligada na USB para gravar o firmware.
+Decisão:
+- A mesma USB leva a porta serial e um disco (`usb-core/src/disk.rs`, `board/src/disk.rs`).
+- O cartão tem um dono por vez. A placa o toma para abrir um jogo, gravar um save ou os ajustes, e o disco some do
+  computador até ela devolver. Ela não o toma no meio de uma gravação nem nos 2 segundos depois dela.
+- Depois que o computador grava, a placa só relê a lista. Ejetar e voltar, como foi feito no começo, perdia o que o
+  Windows ainda tinha para gravar.
+- A memória do disco é a da PSRAM que os jogos de SNES usam, então durante um deles o disco fica fora.
+Consequências: uns 600 KB por segundo, do SPI do cartão e da USB de 12 Mbit/s.
+
+## ADR-027: O save fica ao lado da ROM, com o nome dela
+Status: aceita (16/12/2026); substitui a pasta `saves/` do plano do cartão e os `.SAV` da pasta `PMISTER`
+Contexto: os saves tinham o nome da soma da ROM, numa pasta à parte. Ninguém sabia qual era de qual jogo, nem conseguia
+levar um save de outro emulador.
+Decisão:
+- `Jogo.nes` salva em `Jogo.sav`, na mesma pasta. A biblioteca do cartão não cria nomes longos, então a placa escreve as
+  entradas da pasta ela mesma (`interface/src/longname.rs`, com o exemplo da especificação do FAT como teste).
+- O nome curto do arquivo continua a soma da ROM. Assim a placa acha o save que ela criou mesmo se alguém trocar o nome
+  da ROM na mesma pasta.
+- O save antigo muda de lugar quando o jogo abre, sem copiar os dados: só a entrada dele troca de pasta.
+- Gravar por cima não muda o tamanho do arquivo, e desligar no meio não o deixa vazio.
+- Um save que não dá para ler, ou de outro tamanho, nunca é sobrescrito.

@@ -10,11 +10,13 @@ e que quem nunca se viu nesse meio encontre aqui um lugar. Por isso ele usa pouc
 HDMI, tem o código e os esquemas abertos e a documentação toda em português. Dá para só jogar. Dá também para abrir o
 projeto, ver como cada parte funciona e mudar o que quiser.
 
-Por dentro tem uma placa com o microcontrolador RP2350 e um emulador de NES escrito do zero, em Rust, para ela.
+Por dentro tem uma placa com o microcontrolador RP2350 e dois emuladores escritos do zero, em Rust, para ela: um de NES
+e um de Super Nintendo.
 
 > O projeto está em alfa. Na placa já funcionam a imagem e o som pelo HDMI, o menu no estilo do MiSTer, os jogos
 > do cartão SD, os saves, os controles de Super Nintendo e um controle USB. Os 215 jogos de NES da nossa coleção
-> de teste rodam a 60 quadros por segundo.
+> de teste rodam a 60 quadros por segundo. Os de Super Nintendo acabaram de chegar: 27 dos 37 que testamos abrem, e os
+> outros 10 usam um chip extra no cartucho, que ainda não emulamos.
 
 ![Ligação dos controles na placa](hardware/pocketmister-wiring.png)
 
@@ -47,14 +49,16 @@ todas as placas.
 
 | Parte | Estado |
 |---|---|
-| Console | NES (Nintendinho), com os cartuchos mais comuns |
+| NES (Nintendinho) | Os cartuchos mais comuns |
+| Super Nintendo | Jogos sem chip extra no cartucho, com o overclock ligado |
 | Imagem | HDMI, 640x480 a 60 Hz, jogo em 4:3, com pixel perfeito e scanlines reguláveis |
-| Som | Pelo HDMI, com todos os canais do NES e os chips extras de alguns cartuchos |
-| Jogos | No cartão micro SD (FAT32), até 256 na lista |
+| Som | Pelo HDMI, com todos os canais dos dois consoles e os chips de som extras de alguns cartuchos de NES |
+| Jogos | No cartão micro SD (FAT32), até 256 de cada console |
+| Cartão no computador | Com a placa ligada na USB, o cartão aparece como um pendrive |
 | Controles | Dois de Super Nintendo pelos pinos da placa, ou um USB |
 | Menu | Lista de jogos, favoritos, recentes, 9 esquemas de cores, português e inglês |
-| Saves | Jogos com bateria gravam no cartão |
-| Ainda falta | Salvar estado, subpastas no cartão, outros consoles |
+| Saves | Jogos com bateria gravam no cartão, ao lado da ROM e com o nome dela |
+| Ainda falta | Salvar estado, subpastas no cartão, chips extras do Super Nintendo, outros consoles |
 
 ## Do que você precisa
 
@@ -145,16 +149,17 @@ cd .. && cargo xtask uf2 board/target/thumbv8m.main-none-eabihf/release/pocketmi
 
 Copie o `firmware.uf2` para essa unidade. A placa reinicia sozinha quando a cópia termina.
 
-Os jogos vão num cartão micro SD em FAT32, na pasta `nes/` ou na raiz. Para usar sem cartão, eles podem ir num
-pacote gravado na flash:
+Os jogos vão num cartão micro SD em FAT32: os de NES na pasta `nes/`, os de Super Nintendo na pasta `snes/`. Para usar
+sem cartão, os de NES podem ir num pacote gravado na flash:
 
 ```sh
 cargo xtask pack pacote.bin roms/*.nes           # junta os jogos num pacote
 picotool load -v pacote.bin -t bin -o 0x10800000 # grava o pacote na flash (placa em modo BOOTSEL)
 ```
 
-Depois da primeira gravação a placa aparece no computador como porta serial, pela mesma USB. O log é mostrado
-desde o começo a cada vez que a porta é aberta (no Windows, `COM` seguido de um número):
+Depois da primeira gravação a placa aparece no computador de duas formas, pela mesma USB: como um disco, que é o
+cartão dela, e como porta serial. O log é mostrado desde o começo a cada
+vez que a porta é aberta (no Windows, `COM` seguido de um número):
 
 ```sh
 (stty raw -echo; cat) < /dev/ttyACM0             # mostra o log do firmware
@@ -169,6 +174,7 @@ cargo xtask board                        # todos os jogos (cerca de 45 minutos)
 cargo xtask board --games 3,17-20        # só alguns, pelo número na lista do cartão
 cargo xtask board --minutes 2            # cada jogo por mais 2 minutos, com botões sorteados
 cargo xtask board --clock 1              # no overclock
+cargo xtask board --roms pasta           # procura os jogos também nessa pasta (os de Super Nintendo, por exemplo)
 cargo xtask signal sinal.png             # uma foto da tela que sai nos pinos do HDMI, no menu ou num jogo
 ```
 
@@ -183,8 +189,8 @@ Nenhum jogo vem junto com o projeto. Use só os que você tem direito de usar.
 | [`hardware/README.md`](hardware/README.md) | Esquema elétrico dos controles e todas as pinagens |
 | [`docs/frontend-and-sd.md`](docs/frontend-and-sd.md) | Projeto do menu, do cartão SD e do firmware por baixo |
 | [`docs/optimization-plan.md`](docs/optimization-plan.md) | Medidas de desempenho na placa e o que foi otimizado |
-| [`docs/performance-and-snes.md`](docs/performance-and-snes.md) | O que cabe nesta placa além do NES |
-| [`docs/consoles-roadmap.md`](docs/consoles-roadmap.md) | Próximos consoles, começando pelo Super Nintendo |
+| [`docs/performance-and-snes.md`](docs/performance-and-snes.md) | Medidas do NES e do Super Nintendo na placa, e o que cabe além deles |
+| [`docs/consoles-roadmap.md`](docs/consoles-roadmap.md) | O Super Nintendo, parte por parte, e os próximos consoles |
 | [`rust/MAP.md`](rust/MAP.md) | O que já foi feito e o que falta |
 | [`rust/DECISIONS.md`](rust/DECISIONS.md) | As decisões de projeto, com o motivo de cada uma |
 | [`rust/GLOSSARY.md`](rust/GLOSSARY.md) | Os termos usados no código e nos textos |
