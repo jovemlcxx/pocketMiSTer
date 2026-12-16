@@ -108,7 +108,7 @@ Subpastas e índice em cache são plano. Hoje a placa lê a pasta do sistema e a
 
 ### 2.4 Saves e estados
 
-- **Bateria**: carregada ao abrir o jogo, gravada ao abrir o menu do jogo e quando a RAM muda e fica um segundo parada.
+- **Bateria**: carregada ao abrir o jogo, gravada ao abrir o menu do jogo e quando a RAM muda e fica alguns segundos parada.
 - **Estados** (plano, 4 por jogo): salvar e carregar pelo menu do jogo. Exige que o núcleo guarde o próprio estado, o que
   nenhum dos dois faz ainda.
 
