@@ -1,5 +1,5 @@
 //! O 65816, o processador principal do SNES: uma instrução por chamada, somando no relógio da
-//! linha ([`Bus::clk`]) os ciclos de cada acesso à memória e os internos (6 pulsos cada).
+//! linha ([`Bus::clk`]) os ciclos de cada acesso à memória e os internos ([`Bus::idle`]).
 //!
 //! As 120 instruções de conta com o acumulador (ORA, AND, EOR, ADC, STA, LDA, CMP e SBC, em 15
 //! endereçamentos) passam por dois saltos, o do endereçamento e o da conta: um braço para cada
@@ -9,9 +9,6 @@
 //! o próximo evento da linha, em voltas inteiras: o resultado é o mesmo de rodar todas elas.
 
 use crate::bus::Bus;
-
-/// pulsos do relógio mestre num ciclo interno da CPU
-const IDLE: u32 = 6;
 
 /// máscaras do endereço do segundo byte de um acesso de 16 bits
 const BANK0: u32 = 0xFFFF;
@@ -264,17 +261,17 @@ impl Cpu {
     #[inline(always)]
     fn dp(&self, b: &mut Bus, ins: u32) -> u32 {
         if self.d & 0xFF != 0 {
-            b.clk += IDLE;
+            b.clk += b.idle;
         }
         u32::from(self.d.wrapping_add(ins as u16 >> 8))
     }
 
     #[inline(always)]
     fn dp_index(&self, b: &mut Bus, ins: u32, index: u16) -> u32 {
-        b.clk += IDLE;
+        b.clk += b.idle;
         let o = ins as u16 >> 8;
         if self.d & 0xFF != 0 {
-            b.clk += IDLE;
+            b.clk += b.idle;
         } else if self.e {
             return u32::from(self.d | o.wrapping_add(index) & 0xFF);
         }
@@ -292,7 +289,7 @@ impl Cpu {
     fn index(&self, b: &mut Bus, base: u32, index: u16, write: bool) -> u32 {
         let at = base + u32::from(index) & ANY;
         if write || !self.x8 || (at ^ base) & 0xFF00 != 0 {
-            b.clk += IDLE;
+            b.clk += b.idle;
         }
         at
     }
@@ -308,7 +305,7 @@ impl Cpu {
                 (self.db | b.read16(p, BANK0), 2, ANY)
             }
             0x03 => {
-                b.clk += IDLE;
+                b.clk += b.idle;
                 (u32::from(self.s.wrapping_add(ins as u16 >> 8)), 2, BANK0)
             }
             0x05 => (self.dp(b, ins), 2, BANK0),
@@ -328,7 +325,7 @@ impl Cpu {
                 (self.db | b.read16(p, BANK0), 2, ANY)
             }
             0x13 => {
-                b.clk += 2 * IDLE;
+                b.clk += 2 * b.idle;
                 let p = u32::from(self.s.wrapping_add(ins as u16 >> 8));
                 let base = self.db | b.read16(p, BANK0);
                 (base + u32::from(y) & ANY, 2, ANY)
@@ -464,14 +461,14 @@ impl Cpu {
     #[inline(never)]
     fn modify_at(&mut self, b: &mut Bus, at: u32, wrap: u32, op: Modify) {
         let v = self.read(b, at, self.m8, wrap);
-        b.clk += IDLE;
+        b.clk += b.idle;
         let r = self.modify(op, v);
         self.write(b, at, r, self.m8, wrap);
     }
 
     #[inline(never)]
     fn modify_a(&mut self, b: &mut Bus, op: Modify) {
-        b.clk += IDLE;
+        b.clk += b.idle;
         let r = self.modify(op, self.a_now()) as u16;
         self.a = if self.m8 { self.a & 0xFF00 | r } else { r };
     }
@@ -491,9 +488,9 @@ impl Cpu {
         let from = self.pc;
         let offset = (ins >> 8) as i8;
         let to = from.wrapping_add_signed(i16::from(offset));
-        b.clk += IDLE;
+        b.clk += b.idle;
         if self.e && (to ^ from) & 0xFF00 != 0 {
-            b.clk += IDLE;
+            b.clk += b.idle;
         }
         self.pc = to;
         // um laço de espera é curto
@@ -525,6 +522,9 @@ impl Cpu {
             self.spin.only_waits = only_waits;
         }
         let s = &mut self.spin;
+        if s.only_waits && b.sa1.running && b.sa1.deep() {
+            return b.sleep();
+        }
         // o relógio volta a zero a cada linha, e aí a volta não dá para medir
         let lap = b.clk.wrapping_sub(s.clk);
         if s.only_waits && (1..400).contains(&lap) && b.stop > b.clk {
@@ -535,7 +535,7 @@ impl Cpu {
 
     /// Entra numa interrupção; `vector` é o do modo nativo, e o de emulação fica 0x10 depois.
     pub fn interrupt(&mut self, b: &mut Bus, vector: u32) {
-        b.clk += 2 * IDLE;
+        b.clk += 2 * b.idle;
         self.waiting = false;
         let p = u32::from(self.p());
         self.enter(b, vector, if self.e { p & !0x10 } else { p });
@@ -552,7 +552,7 @@ impl Cpu {
         self.decimal = false;
         self.pb = 0;
         let vector = if self.e { vector + 0x10 } else { vector };
-        self.pc = b.read16(vector, BANK0) as u16;
+        self.pc = b.vector(vector);
     }
 
     /// MVN e MVP: um byte por volta, parando no próximo evento (a instrução continua depois dele).
@@ -565,7 +565,7 @@ impl Cpu {
             b.clk += 3 * speed;
             let v = b.read8(from | u32::from(self.x));
             b.write8(to | u32::from(self.y), v);
-            b.clk += 2 * IDLE;
+            b.clk += 2 * b.idle;
             self.x = self.x.wrapping_add(step) & width;
             self.y = self.y.wrapping_add(step) & width;
             self.a = self.a.wrapping_sub(1);
@@ -602,7 +602,7 @@ impl Cpu {
         macro_rules! one {
             ($idle:expr) => {{
                 self.pc = self.pc.wrapping_add(1);
-                b.clk += speed + IDLE * $idle;
+                b.clk += speed + b.idle * $idle;
             }};
         }
         // valor imediato de 8 ou 16 bits
@@ -665,7 +665,7 @@ impl Cpu {
             0x80 => branch!(true),
             0x82 => {
                 len!(3);
-                b.clk += IDLE;
+                b.clk += b.idle;
                 self.pc = self.pc.wrapping_add(word as u16);
             }
             0x4C => {
@@ -686,7 +686,7 @@ impl Cpu {
                 self.pc = b.read16(word, BANK0) as u16;
             }
             0x7C => {
-                b.clk += 3 * speed + IDLE;
+                b.clk += 3 * speed + b.idle;
                 let at = self.pb | word + u32::from(self.x) & 0xFFFF;
                 self.pc = b.read16(at, ANY) as u16;
             }
@@ -697,34 +697,34 @@ impl Cpu {
                 self.pb = v & 0xFF_0000;
             }
             0x20 => {
-                b.clk += 3 * speed + IDLE;
+                b.clk += 3 * speed + b.idle;
                 self.push16(b, u32::from(self.pc.wrapping_add(2)));
                 self.pc = word as u16;
             }
             0x22 => {
-                b.clk += 4 * speed + IDLE;
+                b.clk += 4 * speed + b.idle;
                 self.push8(b, self.pb >> 16);
                 self.push16(b, u32::from(self.pc.wrapping_add(3)));
                 self.pc = word as u16;
                 self.pb = ins >> 8 & 0xFF_0000;
             }
             0xFC => {
-                b.clk += 3 * speed + IDLE;
+                b.clk += 3 * speed + b.idle;
                 self.push16(b, u32::from(self.pc.wrapping_add(2)));
                 let at = self.pb | word + u32::from(self.x) & 0xFFFF;
                 self.pc = b.read16(at, ANY) as u16;
             }
             0x60 => {
-                b.clk += speed + 3 * IDLE;
+                b.clk += speed + 3 * b.idle;
                 self.pc = self.pull16(b).wrapping_add(1) as u16;
             }
             0x6B => {
-                b.clk += speed + 2 * IDLE;
+                b.clk += speed + 2 * b.idle;
                 self.pc = self.pull16(b).wrapping_add(1) as u16;
                 self.pb = self.pull8(b) << 16;
             }
             0x40 => {
-                b.clk += speed + 2 * IDLE;
+                b.clk += speed + 2 * b.idle;
                 let p = self.pull8(b) as u8;
                 self.set_p(b, p);
                 self.pc = self.pull16(b) as u16;
@@ -1079,7 +1079,7 @@ impl Cpu {
             }
             0x62 => {
                 len!(3);
-                b.clk += IDLE;
+                b.clk += b.idle;
                 self.push16(b, u32::from(self.pc.wrapping_add(word as u16)));
             }
 
@@ -1115,13 +1115,13 @@ impl Cpu {
             }
             0xC2 => {
                 len!(2);
-                b.clk += IDLE;
+                b.clk += b.idle;
                 let p = self.p() & !(ins >> 8) as u8;
                 self.set_p(b, p);
             }
             0xE2 => {
                 len!(2);
-                b.clk += IDLE;
+                b.clk += b.idle;
                 let p = self.p() | (ins >> 8) as u8;
                 self.set_p(b, p);
             }
@@ -1218,7 +1218,8 @@ impl Modify {
 #[cold]
 #[inline(never)]
 fn waits(b: &mut Bus, cpu: &Cpu, from: u16) -> bool {
-    let mut pc = cpu.pc;
+    b.sa1.start_watch();
+    let (mut pc, mut m8, mut x8) = (cpu.pc, cpu.m8, cpu.x8);
     while pc != from {
         if from.wrapping_sub(pc) > 16 {
             return false;
@@ -1229,8 +1230,15 @@ fn waits(b: &mut Bus, cpu: &Cpu, from: u16) -> bool {
             // desvios e imediatos
             0x10 | 0x30 | 0x50 | 0x70 | 0x90 | 0xB0 | 0xD0 | 0xF0 | 0x80 => 2,
             0x4C => 3,
-            0x09 | 0x29 | 0x49 | 0x69 | 0x89 | 0xA9 | 0xC9 | 0xE9 => width(cpu.m8),
-            0xA0 | 0xA2 | 0xC0 | 0xE0 => width(cpu.x8),
+            0x09 | 0x29 | 0x49 | 0x69 | 0x89 | 0xA9 | 0xC9 | 0xE9 => width(m8),
+            0xA0 | 0xA2 | 0xC0 | 0xE0 => width(x8),
+            // SEP e REP que só mexem nas larguras: a volta anterior já as deixou assim
+            0xC2 | 0xE2 if ins & 0xCF00 == 0 && !cpu.e => {
+                let on = ins & 0xFF == 0xE2;
+                m8 = if ins & 0x2000 != 0 { on } else { m8 };
+                x8 = if ins & 0x1000 != 0 { on } else { x8 };
+                2
+            }
             // só registradores
             0x0A | 0x2A | 0x4A | 0x6A | 0x1A | 0x3A | 0xE8 | 0xC8 | 0xCA | 0x88 | 0xAA | 0xA8
             | 0x8A | 0x98 | 0x9B | 0xBB | 0x18 | 0x38 | 0xEA | 0xEB => 1,

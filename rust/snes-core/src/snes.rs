@@ -7,6 +7,7 @@ use crate::dsp::OUT;
 use crate::line::Screen;
 use crate::ppu::Objects;
 use crate::queue::{Painter, Queue};
+use crate::sa1::IRAM;
 
 /// A memória do console, que é de quem o roda: na placa cada parte mora num lugar. A ROM (já sem
 /// os 512 bytes do copiador, ver [`cart::copier_header`]), a WRAM e a RAM do cartucho começam num
@@ -22,6 +23,9 @@ pub struct Memory<'a> {
     /// começa como [`Parts::new`]
     pub parts: &'a mut Parts,
     pub screen: &'a mut Screen,
+    /// a RAM e o mapa do SA-1, que só os cartuchos com o chip usam
+    pub iram: &'a mut [u8; IRAM],
+    pub chip_map: &'a mut [usize; PAGES],
 }
 
 /// As partes grandes do console que não são memória dele. Ficam com quem o roda, como a memória:
@@ -68,6 +72,7 @@ impl<'a> Snes<'a> {
         memory.wram.fill(0);
         memory.vram.fill(0);
         memory.aram.fill(0);
+        memory.iram.fill(0);
         let mut snes = Snes {
             cpu: Cpu::new(),
             bus: Bus::new(memory, header)?,

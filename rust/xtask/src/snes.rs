@@ -11,6 +11,7 @@ use nes_core::trial;
 use snes_core::bus::PAGES;
 use snes_core::line::{H, Screen, W};
 use snes_core::queue::Painter;
+use snes_core::sa1::IRAM;
 use snes_core::{Memory, Parts, Snes, cart};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -49,20 +50,23 @@ pub fn with_console<T>(data: &[u8], play: impl FnOnce(&mut Snes) -> T) -> Result
     let (mut rom, r) = aligned(data.len());
     rom[r..r + data.len()].copy_from_slice(data);
     let (mut wram, w) = aligned(0x2_0000);
-    let (mut sram, s) = aligned(0x2_0000);
+    let (mut sram, s) = aligned(0x4_0000);
     let (mut vram, mut aram) = (Box::new([0; 0x8000]), Box::new([0; 0x1_0000]));
     let (mut map, mut parts) = (Box::new([0; PAGES]), Box::new(Parts::new()));
     let mut screen = Box::new(Screen::BLACK);
     let wram = (&mut wram[w..w + 0x2_0000]).try_into();
+    let (mut chip_map, mut iram) = ([0; PAGES], [0; IRAM]);
     let mut snes = Snes::new(Memory {
         rom: &rom[r..r + data.len()],
         wram: wram.map_err(|_| "memória")?,
         vram: &mut vram,
         aram: &mut aram,
-        sram: &mut sram[s..s + 0x2_0000],
+        sram: &mut sram[s..s + 0x4_0000],
         map: &mut map,
         parts: &mut parts,
         screen: &mut screen,
+        iram: &mut iram,
+        chip_map: &mut chip_map,
     })
     .map_err(|e| format!("não abre no snes-core ({e:?})"))?;
     Ok(play(&mut snes))

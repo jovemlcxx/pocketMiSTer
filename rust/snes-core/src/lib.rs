@@ -8,6 +8,7 @@
 //! - [`ppu`] e [`line`]: os registradores do vídeo e o desenho de uma linha inteira;
 //! - [`queue`]: as linhas à espera, para dois núcleos desenharem;
 //! - [`spc`] e [`dsp`]: o processador de som e o sintetizador de 8 vozes;
+//! - [`sa1`]: o chip de alguns cartuchos, um segundo 65816;
 //! - [`cart`]: o cabeçalho da ROM e que pedaço dela aparece em cada endereço.
 //!
 //! O comportamento segue o Mesen2 (ADR-010), com o `cargo xtask snes` comparando as imagens.
@@ -27,6 +28,7 @@ pub mod dsp;
 pub mod line;
 pub mod ppu;
 pub mod queue;
+pub mod sa1;
 pub mod snes;
 pub mod spc;
 

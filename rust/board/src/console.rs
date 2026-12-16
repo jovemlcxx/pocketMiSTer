@@ -17,6 +17,7 @@ use snes_core::bus::{LINE, LINES, PAGES};
 use snes_core::cart::LoadError as SnesError;
 use snes_core::line::Screen;
 use snes_core::queue::Painter;
+use snes_core::sa1::IRAM;
 use snes_core::{Memory, Parts, Snes, spc};
 
 /// O que o laço do jogo, o menu dentro dele e o autoteste pedem a um console ligado.
@@ -192,6 +193,7 @@ pub struct SnesRam {
     wram: [u8; 0x2_0000],
     vram: [u16; 0x8000],
     map: [usize; PAGES],
+    iram: [u8; IRAM],
     parts: Parts,
     pub snes: MaybeUninit<Snes<'static>>,
     /// o pintor do núcleo 1
@@ -250,6 +252,8 @@ impl SnesGame {
                 map: &mut (*ram).map,
                 parts: &mut (*ram).parts,
                 screen: &mut *video::snes_screen(),
+                iram: &mut (*ram).iram,
+                chip_map: &mut *tail.chip_map(),
             };
             let snes = (*ram).snes.write(Snes::new(memory)?);
             let saved = if snes.header.battery {

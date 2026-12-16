@@ -421,11 +421,12 @@ pub struct Tail(usize);
 impl Tail {
     const KB: usize = 1024;
     const SRAM: usize = 64 * Self::KB;
-    const KEPT: usize = Self::SRAM + 128 * Self::KB;
+    const KEPT: usize = Self::SRAM + 256 * Self::KB;
     const CATALOG: usize = Self::KEPT + 128 * Self::KB;
     const TEXT: usize = Self::CATALOG + 64 * Self::KB;
     const TEXT_LEN: usize = 32 * Self::KB;
-    pub const SIZE: usize = Self::TEXT + Self::TEXT_LEN;
+    const CHIP_MAP: usize = Self::TEXT + Self::TEXT_LEN;
+    pub const SIZE: usize = Self::CHIP_MAP + 8 * Self::KB;
 
     /// `len` é o que [`init`] devolveu; `None` se não há PSRAM.
     pub fn new(len: usize) -> Option<Self> {
@@ -438,8 +439,14 @@ impl Tail {
     }
 
     /// a RAM do cartucho do SNES
-    pub fn sram(self) -> *mut [u8; 0x2_0000] {
+    pub fn sram(self) -> *mut [u8; 0x4_0000] {
         (self.0 + Self::SRAM) as *mut _
+    }
+
+    /// o mapa do SA-1, que não cabe na SRAM; o cache segura as páginas que o chip usa
+    pub fn chip_map(self) -> *mut [usize; snes_core::bus::PAGES] {
+        const { assert!(size_of::<[usize; snes_core::bus::PAGES]>() <= Self::SIZE - Self::CHIP_MAP) };
+        (self.0 + Self::CHIP_MAP) as *mut _
     }
 
     /// o quadro do jogo de SNES que fica guardado enquanto o menu dele está aberto

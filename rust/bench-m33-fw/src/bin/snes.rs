@@ -6,6 +6,7 @@
 use core::ptr::{addr_of, addr_of_mut, read_volatile};
 use snes_core::bus::PAGES;
 use snes_core::line::Screen;
+use snes_core::sa1;
 use snes_core::{Memory, Parts, Snes, cart};
 
 #[unsafe(no_mangle)]
@@ -25,6 +26,8 @@ static mut VRAM: [u16; 0x8000] = [0; 0x8000];
 static mut MAP: [usize; PAGES] = [0; PAGES];
 static mut PARTS: Parts = Parts::new();
 static mut SCREEN: Screen = Screen::BLACK;
+static mut IRAM: [u8; sa1::IRAM] = [0; sa1::IRAM];
+static mut CHIP_MAP: [usize; PAGES] = [0; PAGES];
 static mut SNES: Option<Snes<'static>> = None;
 
 #[unsafe(no_mangle)]
@@ -41,10 +44,12 @@ pub extern "C" fn bench_init() -> i32 {
             wram: &mut *addr_of_mut!(WRAM.0),
             vram: &mut *addr_of_mut!(VRAM),
             aram: &mut *(ARAM as *mut [u8; 0x1_0000]),
-            sram: core::slice::from_raw_parts_mut(SRAM as *mut u8, 0x2_0000),
+            sram: core::slice::from_raw_parts_mut(SRAM as *mut u8, 0x4_0000),
             map: &mut *addr_of_mut!(MAP),
             parts: &mut *addr_of_mut!(PARTS),
             screen: &mut *addr_of_mut!(SCREEN),
+            iram: &mut *addr_of_mut!(IRAM),
+            chip_map: &mut *addr_of_mut!(CHIP_MAP),
         }
     };
     match Snes::new(memory) {

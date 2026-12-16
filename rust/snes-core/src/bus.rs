@@ -10,6 +10,7 @@
 
 use crate::cart::{self, LoadError};
 use crate::ppu::Ppu;
+use crate::sa1::{IRAM, Sa1};
 use crate::snes::{Memory, Parts};
 use crate::spc::Spc;
 use core::marker::PhantomData;
@@ -56,13 +57,13 @@ impl<'a, T: Copy, const N: usize> Ram<'a, T, N> {
 }
 
 pub const PAGES: usize = 2048;
-const PAGE: usize = 0x2000;
+pub(crate) const PAGE: usize = 0x2000;
 
 // os bits de baixo de uma entrada do mapa: os pulsos por acesso (6 ou 8) e o tipo
 const SPEED: usize = 15;
 /// passa por `read_io`/`write_io`
-const SLOW: usize = 16;
-const READ_ONLY: usize = 32;
+pub(crate) const SLOW: usize = 16;
+pub(crate) const READ_ONLY: usize = 32;
 
 /// pulsos por linha, e linhas por quadro
 pub const LINE: u32 = 1364;
@@ -126,18 +127,25 @@ pub struct Bus<'a> {
     /// pulsos desde o começo da linha, e até onde a CPU pode rodar sem olhar os eventos
     pub clk: u32,
     pub stop: u32,
+    /// pulsos de um ciclo interno da CPU
+    pub idle: u32,
     /// pulsos até o começo desta linha, e até onde o som já rodou
-    master: u32,
+    pub(crate) master: u32,
     sound_at: u32,
     pub line: u32,
     /// o próximo evento da linha (posição em `EVENTS`)
     phase: usize,
     pub frame_done: bool,
-    map: &'a mut [usize; PAGES],
+    pub(crate) map: &'a mut [usize; PAGES],
+    pub(crate) rom: &'a [u8],
     pub wram: Ram<'a, u8, 0x2_0000>,
     pub sram: &'a mut [u8],
     pub ppu: Ppu<'a>,
     pub spc: Spc<'a>,
+    /// o chip do cartucho, o mapa de quem não está rodando (ele ou o SNES) e a memória dos dois
+    pub sa1: Sa1,
+    pub(crate) other_map: &'a mut [usize; PAGES],
+    pub(crate) iram: &'a mut [u8; IRAM],
     /// endereço da porta $2180
     wram_at: usize,
 
@@ -182,6 +190,8 @@ impl<'a> Bus<'a> {
             map,
             parts,
             screen,
+            iram,
+            chip_map,
         } = memory;
         let Parts {
             objects,
@@ -195,20 +205,28 @@ impl<'a> Bus<'a> {
         {
             return Err(LoadError::Alignment);
         }
-        build_map(map, rom, wram, sram, header.layout);
-        Ok(Bus {
+        let on = header.layout == cart::Layout::Sa1;
+        if !on {
+            build_map(map, rom, wram, sram, header.layout);
+        }
+        let mut bus = Bus {
             clk: 0,
             stop: 0,
+            idle: 6,
             master: 0,
             sound_at: 0,
             line: 0,
             phase: 0,
             frame_done: false,
             map,
+            rom,
             wram: Ram::new(wram),
             sram,
             ppu: Ppu::new(vram, objects, queue, painter, screen),
             spc: Spc::new(aram, sound),
+            sa1: Sa1::new(on),
+            other_map: chip_map,
+            iram,
             wram_at: 0,
             nmi_on: false,
             irq_mode: 0,
@@ -231,7 +249,11 @@ impl<'a> Bus<'a> {
             auto_read: [0; 2],
             shift: [0; 2],
             strobe: false,
-        })
+        };
+        if on {
+            bus.build_chip_maps();
+        }
+        Ok(bus)
     }
 
     /// O botão de reset: os registradores voltam ao começo, e a memória fica.
@@ -242,6 +264,7 @@ impl<'a> Bus<'a> {
         (self.nmi_flag, self.irq_flag, self.nmi_pending) = (false, false, false);
         (self.hdma_on, self.strobe, self.frame_done) = (0, false, false);
         self.set_fast_rom(false);
+        self.chip_reset();
         self.ppu.reset();
         self.spc.reset();
     }
@@ -287,6 +310,11 @@ impl<'a> Bus<'a> {
     #[cold]
     #[inline(never)]
     fn read16_split(&mut self, at: u32, wrap: u32) -> u32 {
+        if let Some(i) = self.iram_index(at).filter(|&i| i < IRAM - 1) {
+            self.meet();
+            self.clk += 2 * (self.entry(at) & SPEED) as u32;
+            return u32::from(u16::from_le_bytes([self.iram[i], self.iram[i + 1]]));
+        }
         let low = self.read8(at);
         low | self.read8(at + 1 & wrap) << 8
     }
@@ -351,6 +379,10 @@ impl<'a> Bus<'a> {
     #[cold]
     #[inline(never)]
     fn fetch_split(&mut self, at: u32) -> u32 {
+        if let Some(i) = self.iram_index(at).filter(|&i| i < IRAM - 3) {
+            self.meet();
+            return (0..4).fold(0, |v, k| v | u32::from(self.iram[i + k]) << (8 * k));
+        }
         let bank = at & 0xFF_0000;
         (0..4).fold(0, |v, k| {
             v | u32::from(self.peek(bank | at + k & 0xFFFF)) << (8 * k)
@@ -359,7 +391,7 @@ impl<'a> Bus<'a> {
 
     /// Lê um byte sem somar no relógio.
     #[inline(always)]
-    fn peek(&mut self, at: u32) -> u8 {
+    pub(crate) fn peek(&mut self, at: u32) -> u8 {
         let e = self.entry(at);
         if e & SLOW != 0 {
             let clk = self.clk;
@@ -372,7 +404,14 @@ impl<'a> Bus<'a> {
     }
 
     /// Ninguém além da CPU muda este endereço antes do próximo evento, e ler não mexe em nada.
-    pub fn stable(&self, at: u32) -> bool {
+    pub fn stable(&mut self, at: u32) -> bool {
+        if self.sa1.running {
+            return self.chip_stable(at);
+        }
+        // o chip só roda nos eventos e quando o SNES fala com ele
+        if self.iram_index(at).is_some() || self.sa1.on && at & 0x40_FFFF == 0x2300 {
+            return true;
+        }
         self.entry(at) & SLOW == 0 || at & 0x40_0000 == 0 && matches!(at & 0xFFFF, 0x4210 | 0x4212)
     }
 
@@ -418,6 +457,9 @@ impl<'a> Bus<'a> {
     /// Faz tudo o que já venceu até `clk`.
     #[inline(never)]
     pub fn events(&mut self) {
+        if self.sa1.awake {
+            self.run_chip();
+        }
         loop {
             if self.clk >= self.irq_clk() {
                 self.irq_seen = true;
@@ -453,6 +495,9 @@ impl<'a> Bus<'a> {
     fn next_line(&mut self) {
         self.irq_seen = false;
         self.line += 1;
+        if self.sa1.on {
+            self.chip_line();
+        }
         if self.line == LINES {
             self.line = 0;
             self.nmi_flag = false;
@@ -472,7 +517,21 @@ impl<'a> Bus<'a> {
     }
 
     pub fn irq_pending(&self) -> bool {
-        self.irq_flag
+        self.irq_flag || self.sa1.irq()
+    }
+
+    /// Pulsos desde que o console ligou.
+    #[inline(always)]
+    pub(crate) fn now(&self) -> u32 {
+        self.master.wrapping_add(self.clk)
+    }
+
+    /// O endereço de uma interrupção.
+    pub fn vector(&mut self, at: u32) -> u16 {
+        match self.chip_vector(at) {
+            Some(v) => v,
+            None => self.read16(at, 0xFFFF) as u16,
+        }
     }
 
     fn in_vblank(&self) -> bool {
@@ -481,7 +540,7 @@ impl<'a> Bus<'a> {
 
     /// Põe o som em dia com a CPU.
     pub fn run_sound(&mut self) {
-        let now = self.master.wrapping_add(self.clk);
+        let now = self.now();
         let dt = now.wrapping_sub(self.sound_at);
         self.sound_at = now;
         self.spc.run(dt);
@@ -576,6 +635,13 @@ impl<'a> Bus<'a> {
     /// Devolve quantos foram: um bloco não passa do fim da página.
     fn dma_block(&mut self, c: &Channel, at: u32, n: u32, i: usize, step: u16) -> u32 {
         let pattern = PATTERN[usize::from(c.control & 7)];
+        if self.sa1.converting && at & 0xF0_0000 == 0x40_0000 {
+            for j in 0..n {
+                let v = self.converted(at + j);
+                self.write_b(c.port.wrapping_add(pattern[(i + j as usize) & 3]), v);
+            }
+            return n;
+        }
         let e = self.entry(at);
         let in_page = (PAGE - at as usize % PAGE) as u32;
         if e & SLOW == 0 && step == 1 {
@@ -587,7 +653,8 @@ impl<'a> Bus<'a> {
             if c.port == 0x18 && c.control & 7 == 1 && self.ppu.write_vram_words(i, bytes) {
                 return n;
             }
-            if c.port == 0x80 && e & READ_ONLY == 0 {
+            let in_wram = at >> 17 == 0x3F || at & 0x40_E000 == 0;
+            if c.port == 0x80 && in_wram {
                 return n;
             }
             for (j, &v) in bytes.iter().enumerate() {
@@ -709,6 +776,17 @@ impl<'a> Bus<'a> {
         let a = at & 0xFFFF;
         // barramento solto: fica o último byte que passou, o mais alto do endereço da instrução
         let open = (at >> 8) as u8;
+        if self.sa1.on {
+            if let Some(i) = self.iram_index(at) {
+                self.meet();
+                return self.iram[i];
+            }
+            if (self.sa1.running || at & 0x40_FE00 == 0x2200)
+                && let Some(v) = self.chip_read(at)
+            {
+                return v;
+            }
+        }
         if at & 0x40_0000 != 0 || a >= 0x6000 {
             return self.sram_index(at).map_or(open, |i| self.sram[i]);
         }
@@ -784,6 +862,17 @@ impl<'a> Bus<'a> {
     #[inline(never)]
     fn write_io(&mut self, at: u32, v: u8) {
         let a = at & 0xFFFF;
+        if self.sa1.on {
+            if let Some(i) = self.iram_index(at) {
+                self.meet();
+                self.iram[i] = v;
+                self.touched(i);
+                return;
+            }
+            if (self.sa1.running || at & 0x40_FE00 == 0x2200) && self.chip_write(at, v) {
+                return;
+            }
+        }
         if at & 0x40_0000 != 0 || a >= 0x6000 {
             if let Some(i) = self.sram_index(at) {
                 self.sram[i] = v;

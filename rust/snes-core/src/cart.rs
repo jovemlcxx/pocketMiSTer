@@ -6,6 +6,8 @@ pub enum Layout {
     LoRom,
     HiRom,
     ExHiRom,
+    /// com o chip SA-1, que monta o próprio mapa (`sa1.rs`)
+    Sa1,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -46,7 +48,7 @@ fn score(rom: &[u8], at: usize, layout: Layout) -> i32 {
     }
     let mode = h[0x15] & 0x0F;
     let expected: &[u8] = match layout {
-        Layout::LoRom => &[0, 2, 3],
+        Layout::LoRom | Layout::Sa1 => &[0, 2, 3],
         Layout::HiRom => &[1, 10],
         Layout::ExHiRom => &[5],
     };
@@ -65,7 +67,7 @@ fn score(rom: &[u8], at: usize, layout: Layout) -> i32 {
         return s - 16;
     }
     let first = match layout {
-        Layout::LoRom => reset & 0x7FFF,
+        Layout::LoRom | Layout::Sa1 => reset & 0x7FFF,
         Layout::HiRom => reset,
         Layout::ExHiRom => 0x40_0000 | reset,
     };
@@ -99,7 +101,8 @@ pub fn header(rom: &[u8]) -> Result<Header, LoadError> {
     }
     let h = &rom[at..at + 0x40];
     let (mode, kind) = (h[0x15], h[0x16]);
-    if kind & 0x0F >= 3 {
+    let sa1 = (kind >> 4, mode & 0x0F) == (3, 3);
+    if kind & 0x0F >= 3 && !sa1 {
         return Err(LoadError::Chip(match (kind >> 4, mode & 0x0F) {
             (0, _) => "DSP",
             (1, _) => "SuperFX",
@@ -107,17 +110,20 @@ pub fn header(rom: &[u8]) -> Result<Header, LoadError> {
             (3, _) => "SA-1",
             (4, _) => "S-DD1",
             (_, 10) => "SPC7110",
-            _ => "Cx4",
+            (15, _) if rom[at - 1] == 0x10 => "Cx4",
+            (6, _) => "RP2040",
+            _ => "?",
         }));
     }
     let sram = match h[0x18] {
-        n @ 1..=7 if kind & 0x0F != 0 => 1024usize << n,
+        n @ 1..=8 if kind & 0x0F != 0 => 1024usize << n,
         _ => 0,
     };
+    let layout = if sa1 { Layout::Sa1 } else { layout };
     Ok(Header {
         layout,
         sram,
-        battery: sram > 0 && kind & 0x0F == 2,
+        battery: sram > 0 && matches!(kind & 0x0F, 2 | 5),
         pal: matches!(h[0x19], 2..=12),
     })
 }
@@ -148,7 +154,7 @@ pub fn mirror(mut at: usize, size: usize) -> usize {
 pub fn rom_page(layout: Layout, bank: usize, page: usize, size: usize) -> Option<usize> {
     let upper = page >= 4;
     let at = match layout {
-        Layout::LoRom => {
+        Layout::LoRom | Layout::Sa1 => {
             if !upper && bank & 0x7F < 0x40 {
                 return None;
             }
@@ -202,8 +208,17 @@ mod tests {
             (ok.layout, ok.sram, ok.battery),
             (Layout::LoRom, 8192, true)
         );
-        rom[0x7FD6] = 0x35;
-        assert_eq!(header(&rom), Err(LoadError::Chip("SA-1")));
+        rom[0x7FD6] = 0x15;
+        assert_eq!(header(&rom), Err(LoadError::Chip("SuperFX")));
+        // o Xeno Crisis tem um RP2040 no cartucho
+        rom[0x7FD6] = 0x63;
+        assert_eq!(header(&rom), Err(LoadError::Chip("RP2040")));
+        (rom[0x7FD5], rom[0x7FD6], rom[0x7FD8]) = (0x23, 0x35, 8);
+        let ok = header(&rom).unwrap();
+        assert_eq!(
+            (ok.layout, ok.sram, ok.battery),
+            (Layout::Sa1, 0x4_0000, true)
+        );
     }
 
     #[test]

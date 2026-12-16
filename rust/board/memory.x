@@ -11,11 +11,11 @@
    é a região SNES2, com a outra parte do código, que volta da flash quando o menu do jogo fecha. */
 MEMORY {
     FLASH : ORIGIN = 0x10000000, LENGTH = 8M
-    NES : ORIGIN = 0x20000000, LENGTH = 260K
-    SNES : ORIGIN = 0x20000000, LENGTH = 260K
-    IMAGE : ORIGIN = 0x20041000, LENGTH = 154368
-    SNES2 : ORIGIN = 0x20041000 + 122368, LENGTH = 154368 - 122368
-    RAM : ORIGIN = 0x20041000 + 154368, LENGTH = 0x20080000 - 0x20041000 - 154368
+    NES : ORIGIN = 0x20000000, LENGTH = 264K
+    SNES : ORIGIN = 0x20000000, LENGTH = 264K
+    IMAGE : ORIGIN = 0x20042000, LENGTH = 154368
+    SNES2 : ORIGIN = 0x20042000 + 122368, LENGTH = 154368 - 122368
+    RAM : ORIGIN = 0x20042000 + 154368, LENGTH = 0x20080000 - 0x20042000 - 154368
     SRAM4 : ORIGIN = 0x20080000, LENGTH = 4K
     SRAM5 : ORIGIN = 0x20081000, LENGTH = 4K
 }
@@ -61,6 +61,12 @@ SECTIONS {
         *(.text.*9snes_core4cart*);
         *(.text.*9snes_core*4Snes3new*);
         *(.text.*9snes_core*4Snes5reset*);
+        /* o que o SNES usa pouco: do SA-1, só o laço principal (`run_chip`) roda da RAM */
+        *(.text.*9snes_core3sa1*chip_*);
+        *(.text.*9snes_core3sa1*set_r*);
+        *(.text.*9snes_core3sa1*convert*);
+        *(.text.*9snes_core3cpu5waits*);
+        *(.text.*9snes_core*12set_fast_rom*);
         . = ALIGN(4);
     } > FLASH
 
@@ -81,6 +87,7 @@ SECTIONS {
         __snes = .;
         *(.text.*9snes_core3cpu*);
         *(.text.*9snes_core3bus*);
+        *(.text.*9snes_core3sa1*);
         *(.text.*9snes_core3dsp*);
         *(.text.*9snes_core3spc*);
         *(.text.*9snes_core3ppu*);
