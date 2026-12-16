@@ -694,9 +694,14 @@ impl Battery {
             return battery;
         };
         let file = card.find_save(game, trial::digest(trial::DIGEST, rom));
+        let mut new = false;
         match card.read_save(&file, ram) {
             Ok(true) => log!("save: {} lido", file),
-            Ok(false) => log!("save: este jogo ainda nao tem"),
+            Ok(false) => {
+                log!("save: este jogo ainda nao tem");
+                // criar um save grande leva quase um segundo: melhor agora que no meio do jogo
+                new = ram.len() > 32 * 1024;
+            }
             Err(_) => {
                 log!("save: {} nao serve; nada sera gravado", file);
                 ram.fill(0);
@@ -705,6 +710,9 @@ impl Battery {
         }
         battery.file = Some(file);
         battery.parts = Parts::new(|k| Self::sum(ram, k));
+        if new {
+            battery.write(store, ram, 0..PARTS);
+        }
         battery
     }
 

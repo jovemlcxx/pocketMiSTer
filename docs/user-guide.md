@@ -107,8 +107,9 @@ leve o save junto.
 Nas versões antigas os saves ficavam na pasta `PMISTER`. Na primeira vez que o jogo abre, a placa leva o save dele para o
 lado da ROM.
 
-O save é gravado quando você abre o menu do jogo e também sozinho, um instante depois que o jogo salva. Por
-segurança, abra o menu do jogo (Select + Start) antes de desligar a placa.
+O save é gravado quando você abre o menu do jogo e também sozinho, alguns segundos depois que o jogo salva. Por
+segurança, abra o menu do jogo (Select + Start) antes de desligar a placa. Isso vale mais ainda nos jogos com SA-1, que
+usam a memória do save para outras coisas enquanto rodam.
 
 A placa não tem relógio com bateria, então não guarda data nem hora.
 
