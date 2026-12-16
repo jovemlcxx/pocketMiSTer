@@ -19,6 +19,8 @@ Segurar uma seta repete o movimento. Cada ação toca um som curto: um para move
 
 ## Tela inicial
 
+<img src="images/menu-home.png" width="480" alt="Tela inicial com NES, Super Nintendo, Favoritos e Recentes">
+
 - **Sistemas:** os que já rodam. Hoje, NES e Super Nintendo.
 - **Favoritos:** os jogos que você marcou com Y.
 - **Recentes:** os últimos 10 jogos abertos, o mais novo primeiro.
@@ -52,20 +54,26 @@ Salvar e carregar estado ainda não existem.
 
 ## Ajustes
 
+<img src="images/menu-settings.png" width="480" alt="Tela de ajustes, com o idioma selecionado">
+
 | Ajuste | O que faz |
 |---|---|
 | Cores | Esquema de cores do menu (9 opções) |
 | Fundo | Imagem de fundo do menu |
 | Idioma | Português ou inglês |
 | Monitor | Formato da sua tela: 4:3, 16:9 ou 21:9. Serve para monitores que esticam a imagem: o jogo volta a 4:3, com faixas pretas dos lados |
-| Pixel perfeito | Toda coluna do jogo sai com a mesma largura (2 pontos), sem borrão. A imagem fica um pouco mais estreita que o 4:3 |
+| Pixel perfeito | Toda coluna do jogo sai com a mesma largura, sem borrão. A imagem pode ficar um pouco mais estreita ou mais larga que o 4:3 |
 | Scanlines | De 0% a 100%: quanto as linhas ímpares escurecem, imitando uma TV de tubo |
 | Overclock | Sobe o relógio da placa de 252 para 336 MHz. A placa reinicia para trocar, e o ajuste fica gravado no cartão |
 
+Os 9 esquemas de cores:
+
+<img src="images/menu-colors.png" width="700" alt="A lista de jogos nos nove esquemas de cores">
+
 ### Sobre o overclock
 
-Os 252 MHz bastam para os jogos testados. O overclock dá mais folga e uma linha de imagem mais larga (960x480), mas
-passa bastante do que o fabricante do chip garante, e cada placa aguenta um pouco diferente. Com o Monitor em 21:9 o
+Os 252 MHz bastam para os jogos de NES testados. Os de Super Nintendo só abrem com o overclock. Ele dá mais folga e uma
+linha de imagem com mais pontos (960x480), mas passa bastante do que o fabricante do chip garante, e cada placa aguenta um pouco diferente. Com o Monitor em 21:9 o
 Pixel perfeito só cabe nessa linha larga: ligá-lo ali já liga o overclock e mostra o aviso de reinício.
 
 O ajuste fica gravado no cartão: com ele ligado, a placa liga em 252 MHz, lê o cartão e reinicia sozinha em 336 MHz.
@@ -74,7 +82,7 @@ cartão): ela fica em 252 MHz, e aí dá para desligar o ajuste.
 
 ## Imagem e som
 
-- A imagem sai em 640x480 a 60 Hz, com o jogo em 4:3 no centro.
+- A imagem sai em 640x480 a 60 Hz (960x480 no overclock), com o jogo em 4:3 no centro.
 - O som sai pelo próprio cabo HDMI, a 44,1 kHz. A TV ou o monitor precisa ter alto-falante ou saída de áudio.
 
 ## O cartão micro SD
@@ -142,8 +150,11 @@ Os jogos de Super Nintendo precisam do overclock. Se ele está desligado, ao abr
 reinicia.
 
 Rodam os jogos sem chip extra no cartucho, como Super Mario World, A Link to the Past, Chrono Trigger e Super Castlevania
-IV. Alguns cartuchos traziam um segundo processador (SA-1, SuperFX, DSP, Cx4, S-DD1), e esses ainda não abrem: a lista
-diz qual é o chip. Entram aí Super Mario RPG, Yoshi's Island, Kirby Super Star, Super Mario Kart e também as versões de
-outros jogos convertidas por fãs para SA-1.
+IV, e os que usam o chip SA-1, como Super Mario RPG e Kirby Super Star. As versões de outros jogos convertidas por fãs para
+SA-1 também abrem.
 
-Jogos pesados podem perder um quadro de vez em quando, quase sempre ao trocar de tela.
+Os cartuchos com outros chips (SuperFX, DSP, Cx4, S-DD1) ainda não abrem, e a lista diz qual é o chip. Entram aí Yoshi's
+Island e o Super Mario Kart original.
+
+Os jogos medidos jogando ficam em 59 ou 60 quadros por segundo. Pode faltar um quadro, ou o som falhar por um instante, ao
+abrir o jogo e em algumas trocas de tela.

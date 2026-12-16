@@ -15,6 +15,12 @@ J5 para o header) e do código do firmware, e a ligação dos controles foi conf
 
 O desenho também existe em vetor: [`pocketmister-wiring.svg`](pocketmister-wiring.svg).
 
+A mesma ligação numa montagem de verdade, com o controle 1 (o GND está no pino 39, que também serve):
+
+| No conector, pelo lado da solda | No header da placa |
+|:---:|:---:|
+| <img src="../docs/images/connector-wires.jpg" width="400" alt="Conector com os cinco fios soldados e os pinos identificados"> | <img src="../docs/images/header-wires.jpg" width="440" alt="Os cinco fios no header, com os pinos identificados"> |
+
 ### Conector de controle de Super Nintendo
 
 O conector tem 7 pinos. Olhando o conector fêmea **por trás** (o lado onde se solda), o pino 1 fica no lado reto
@@ -92,6 +98,8 @@ Os pinos sem uso estão livres para projetos seus.
 
 ## Pinos que a placa usa por dentro
 
+As partes numeradas estão na [foto do guia de montagem](../docs/build-guide.md#conheça-a-placa).
+
 Estes não passam pelo header: já vêm ligados na própria placa.
 
 | Parte | GPIO | Função |
@@ -108,15 +116,15 @@ Estes não passam pelo header: já vêm ligados na própria placa.
 | | 43 | CS (D3) |
 | Memória PSRAM | 47 | chip-select (o resto dos fios é dividido com a flash) |
 | Porta "PIO-USB" | 28, 29 | D+ e D- do controle USB |
-| Porta "USB" | | alimentação, gravação do firmware e porta serial |
+| Porta "USB" | | alimentação, gravação do firmware, porta serial e o cartão como disco no computador |
 
 O vídeo e o som saem juntos pelo mini HDMI. O firmware ainda não usa o DDC nem o CEC.
 
 ## Memória PSRAM
 
-A placa vem com o lugar da PSRAM vazio. O chip é o APS6404L-3SQR-SN, de 8 MB, com 8 pinos, soldado no espaço
-marcado "PSRAM" na placa. Confira a posição do pino 1 do chip antes de soldar. Sem ele o firmware funciona, mas só
-abre os jogos que cabem na flash.
+A placa vem com o lugar da PSRAM vazio. O chip é o APS6404L-3SQR-SN, de 8 MB, com 8 pinos, soldado nas 8 ilhas
+vazias ao lado do conector BAT. Confira a posição do pino 1 do chip antes de soldar. Sem ele o firmware funciona, mas só
+abre jogos de NES gravados na flash. Os de Super Nintendo precisam dele.
 
 ## Controle USB
 

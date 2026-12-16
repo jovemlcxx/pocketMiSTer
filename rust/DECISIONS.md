@@ -1,4 +1,6 @@
-# Decisões da migração para Rust
+# Decisões do projeto
+
+Cada decisão fica como foi tomada, com a data. Quando algo muda, entra uma revisão ou uma decisão nova, e o status avisa.
 
 ## ADR-001: Tudo em Rust
 Status: aceita (21/11/2026)
@@ -50,7 +52,7 @@ Revisão: depois dos mappers ficou decidido seguir todas as unidades sem parar; 
 (decisão dele, hardware) interrompe.
 
 ## ADR-007: ROMs fora do repositório
-Status: aceita (21/11/2026)
+Status: aceita (21/11/2026); os casos gravados saíram de uso em 14/12 (ADR-003) e também ficam fora do repositório
 Contexto: os casos gravados usam ROMs comerciais (`roms/`) e de teste (`referencias/`), que não vão para o git.
 Decisão: os casos guardam os caminhos absolutos desta máquina e só a saída gravada é versionada.
 Consequências: o replay só roda numa máquina com as mesmas ROMs nos mesmos caminhos.
@@ -65,7 +67,7 @@ Consequências: o `unsafe` do firmware fica em `video.rs` (registradores, buffer
 em `main.rs` (a flash mapeada do pacote e o console em `static`), cada um com `SAFETY`.
 
 ## ADR-009: Jogos da flash nesta versão
-Status: aceita (21/11/2026)
+Status: revista pela ADR-014 (30/11/2026); o pacote da flash continua valendo para jogos de NES, sem cartão
 Contexto: gravar ROM na flash durante a execução exige rodar da RAM com o XIP desligado e religá-lo pela rotina
 salva pela ROM de boot da RP2350; carregar do cartão para a SRAM não cabe junto com o console, a tela e os buffers
 de vídeo (512 KB).
@@ -82,6 +84,9 @@ mesmo método do NES: referência fiel no PC, medição no M33, versão rápida 
 SNES, quando a placa chegar. Plano em `docs/consoles-roadmap.md`.
 Consequências: nada de snes9x ou outro núcleo pronto; o SNES é o maior trabalho da lista e roda na placa como modo
 experimental (pulo de quadros, sem SA-1 e SuperFX).
+Revisão (16/12): "seguindo" quer dizer usar como referência de comportamento; o código dos núcleos é escrito para este
+projeto. O SNES não teve a versão ponto a ponto: nasceu por linha, e a imagem é comparada direto com o Mesen2 (ADR-025). O
+SA-1 saiu da lista do que fica de fora e já funciona.
 
 ## ADR-011: Console em `static`, religado no lugar
 Status: aceita (30/11/2026)
@@ -126,7 +131,7 @@ Consequências, todas vistas na placa:
 - O autoteste do boot manda um pacote e o lê de volta; o resultado vai para o log.
 
 ## ADR-014: Jogos do cartão na PSRAM; emulação e vídeo rodando da RAM
-Status: aceita (30/11/2026); substitui a ADR-012
+Status: aceita (30/11/2026); substitui a ADR-012. Desde a ADR-025 o código do núcleo só vai para a RAM quando um jogo abre
 Contexto: com a PSRAM soldada, o firmware a reconheceu (id `0d 5d`, 8 MB) e o teste dos 8 MB deu 0 erros. Na mesma
 bancada apareceu a causa da lentidão: o laço do console (`Nes::run_frame`, com tudo embutido) tem 124 KB e rodava da
 flash, que tem 16 KB de cache. No 8 Eyes eram de 21 mil a 151 mil faltas de cache por quadro, a 0,39 us cada. O vídeo
@@ -319,7 +324,7 @@ uma linha (`clock::choose`), depois que o monitor e o controle USB forem conferi
 placa: outra pode aguentar menos, e o autoteste (`cargo xtask board --clock 1`) diz.
 
 ## ADR-023: O mesmo sinal de 640x480 em qualquer relógio
-Status: aceita (14/12/2026); substitui os modos de vídeo maiores que a ADR-016 previa para subir o relógio
+Status: aceita (14/12/2026), com a linha de 960 pontos no overclock pela ADR-024; substitui os modos de vídeo maiores que a ADR-016 previa para subir o relógio
 Contexto: o vídeo solta um bit por ciclo do sistema, então o relógio de pixel é sempre um décimo dele. O plano era
 trocar de modo de vídeo para subir o relógio, e cada modo novo é um que o monitor pode recusar.
 Decisão: a imagem continua 640x480, com 525 linhas, 31,5 kHz e 60 Hz. O relógio a mais vira apagamento no fim da linha:
@@ -375,7 +380,7 @@ Decisão:
 - Quando o jogo se atrasa, um quadro roda sem ser desenhado, e nunca dois seguidos.
 - O SNES só abre em 336 MHz. Em 252 MHz a placa oferece ligar o overclock.
 - A ROM e os dados que não cabem no chip ficam na PSRAM. Sem ela o SNES não abre.
-Consequências: cartuchos com chip extra ficam de fora, com um aviso que diz o nome do chip. Uma função nova que um console
+Consequências: cartuchos com chip extra (menos o SA-1) ficam de fora, com um aviso que diz o nome do chip. Uma função nova que um console
 chame por engano no código do outro trava a placa, então o endereço de cada chamada é conferido no binário.
 Conferência: a imagem dos quadros contra o Mesen2 no computador, e a da placa contra a do computador (`cargo xtask board`).
 

@@ -1,10 +1,11 @@
-# Plano de otimização
+# Plano de otimização do NES
 
-Objetivo: todo jogo suportado a 60 quadros por segundo estáveis na placa, com folga, e com o menor atraso possível
+Objetivo: todo jogo de NES suportado a 60 quadros por segundo estáveis na placa, com folga, e com o menor atraso possível
 entre o botão e a imagem.
 
 Este texto junta o que foi medido, como se mede, o que foi feito e o que falta. Ele começou em 01/12/2026 e foi refeito
-em 14/12/2026, quando a coleção inteira passou a caber no prazo. O que é medida está marcado como medida. O resto é
+em 14/12/2026, quando a coleção inteira passou a caber no prazo. As medidas do Super Nintendo estão em
+[`performance-and-snes.md`](performance-and-snes.md). O que é medida está marcado como medida. O resto é
 estimativa, e só vira número depois de passar pela placa.
 
 ## Onde estamos (14/12/2026)
@@ -45,7 +46,7 @@ nenhuma linha de vídeo atrasou. Em ms:
 Depois da imagem em 4:3 e das scanlines (ADR-024), os 18 jogos mais pesados voltaram a jogar os 30 segundos do roteiro a
 336 MHz, com monitor 4:3 e scanlines ligadas: todos no prazo, 11,48 ms no pior quadro (Toki), imagem igual à do
 computador e nenhuma linha atrasada. A 252 MHz os oito mais pesados também passaram assim, com 15,20 ms no pior quadro.
-A tabela do começo, com os 215 jogos, é de antes dessas duas mudanças e da correção da leitura do controle.
+A tabela do começo, com os 215 jogos, é de antes dessas duas mudanças, da correção da leitura do controle e do som pelo HDMI.
 
 A coleção inteira passou por 336 MHz em 13/12, antes dos últimos cortes no núcleo e só com os 30 segundos do
 roteiro: 215 de 215 jogos no prazo, 4,33 ms no jogo mediano e 16,24 ms no pior quadro de todos.
@@ -183,7 +184,7 @@ A emulação ficou mais rápida, mas isso ainda não virou latência menor: o te
 | 2 | Controle USB consultado a cada 1 ms (hoje a cada 4), com o host USB no núcleo 1 | 1,5 ms em média | médio |
 | 3 | Tela acompanhando a emulação linha a linha: o núcleo 1 manda a linha que o console acabou de desenhar, sem esperar o quadro | 16,7 ms (o atraso passa a ser o de um console de verdade) | alto: imagem rasgada se a emulação atrasar numa linha |
 | 4 | Rodar um quadro adiantado: emular dois por quadro de tela e mostrar o segundo | 16,7 ms | médio: em 336 MHz, já em 13/12, o dobro do pior quadro cabia no prazo em 192 dos 215 jogos, sem contar guardar e voltar o estado do console |
-| 5 | Som, quando existir: buffer de 1 a 2 quadros | evita atraso novo | baixo |
+| 5 | Som, que já sai pelo HDMI: medir quanto ele atrasa e encurtar a fila se der | a medir | baixo |
 
 Antes de mexer, medir: o PC manda um botão pela serial e o firmware registra em que linha da tela a imagem muda.
 Com isso cada item acima tem número de antes e depois.
@@ -194,7 +195,8 @@ Com isso cada item acima tem número de antes e depois.
 1,30 V (Ajustes > Overclock, ADR-022).
 
 O plano antigo era trocar de modo de vídeo para subir o relógio, porque o vídeo solta um bit por ciclo. Não foi preciso:
-a imagem continua 640x480 a 60 Hz, e o relógio a mais vira apagamento no fim de cada linha (ADR-023).
+as 525 linhas e os 60 Hz continuam os mesmos, e no overclock cada linha leva mais pontos, 960 em vez de 640 (ADR-023 e
+ADR-024).
 
 O limite foi medido nesta placa, um degrau por vez. Cada degrau jogou 4 jogos por 1.800 quadros, com a imagem conferida.
 Os tempos são em ms, média e pior quadro, com o núcleo de 13/12:
@@ -236,7 +238,7 @@ maiores. Em 881 aberturas nas varreduras, 4 demoraram de 2 a 4 s, aos pares, em 
 diferentes de uma varredura para outra. A causa não foi procurada, e nenhuma falhou. O jogo é lido em pedaços de 64 KB,
 para uma leitura lenta assim não chegar aos 8 s em que o watchdog reinicia a placa.
 
-**O que falta conferir em 336 MHz:** se o monitor aceita a linha mais longa, o controle USB (o divisor do relógio dele é
+**O que falta conferir em 336 MHz:** outros monitores (o dos testes aceita a linha mais longa), o controle USB (o divisor do relógio dele é
 exato, mas nenhum controle foi ligado assim ainda) e a coleção inteira pelos 2 minutos e meio.
 
 ## Frente 5: o segundo núcleo
@@ -248,13 +250,14 @@ ele tem 31,7 us entre uma linha de vídeo e a seguinte.
 |---|---|---|
 | Desenho dos pixels no núcleo 1, com o núcleo 0 só no processador e no estado da PPU | 22% no Castlevania (bancada) | feito |
 | Host USB no núcleo 1 | o tempo das consultas ao controle (a medir) | a fazer, junto com a latência |
-| Som inteiro no núcleo 1 | 5% a 8% (estimado) | a fazer, junto com a saída de som |
+| Som inteiro no núcleo 1 | 5% a 8% (estimado) | a fazer; hoje o núcleo 0 gera o som |
 
 ## Ordem proposta
 
-1. **Conferir o overclock com gente:** monitor e controle USB em 336 MHz. Se os dois passarem, dá para ligar nele direto. (Desde 14/12/2026 o overclock fica gravado no cartão, e a placa volta nele sozinha.)
+1. **Conferir o overclock em mais lugares:** o controle USB em 336 MHz, outros monitores e outras placas. O ajuste já fica
+   gravado no cartão, e a placa volta nele sozinha.
 2. **Latência, itens 1 e 2:** leitura tardia do controle e USB a 1 ms. Antes, a medição pela serial.
-3. **Som na placa,** com o custo medido do mesmo jeito: os 215 jogos têm que continuar dentro do prazo.
+3. **Repetir a varredura dos 215 jogos** com o firmware de hoje, e medir à parte o custo do som.
 4. **Tela linha a linha ou quadro adiantado,** o que a medição mostrar que vale mais.
 
 Cada etapa só fecha com as provas iguais e a varredura dos 215 jogos na placa.

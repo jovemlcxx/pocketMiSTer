@@ -1,12 +1,11 @@
 # Cartão SD, backend e frontend
 
-Escopo traçado em 22/11/2026, para guiar o trabalho daqui em diante. Onde há uma decisão, ela vem com o porquê; dá para
-mudar depois sem refazer o resto.
+Escopo traçado em 22/11/2026. Onde há uma decisão, ela vem com o porquê. O que ainda é plano está marcado como plano.
 
 O que já está na placa em 16/12/2026:
 
 - o cartão: os jogos das pastas `nes/` e `snes/` e da raiz (ADR-012), abertos na PSRAM (ADR-014). Sem cartão, vale o pacote
-  gravado na flash (ADR-009);
+  de jogos de NES gravado na flash (ADR-009);
 - o frontend: sistemas, lista em ordem alfabética, favoritos, recentes, ajustes e o menu dentro do jogo (ADR-016);
 - os ajustes de cores, fundo, idioma, monitor, pixel perfeito, scanlines e overclock (ADR-022);
 - o cartão como disco no computador, pela USB (ADR-026);
@@ -19,9 +18,9 @@ Na pasta `PMISTER` do cartão fica o `CONFIG.INI` (ajustes, favoritos e recentes
 um jogo com bateria fica ao lado da ROM, com o nome dela (ADR-027). Ele é gravado ao abrir o menu do jogo e, enquanto se
 joga, quando a RAM do cartucho muda e fica um segundo parada. O overclock também é gravado: a placa liga em 252 MHz, lê o
 arquivo e, se ele pedir, reinicia sozinha em 336 MHz (Select apertado ao ligar pula isso). Faltam os saves por EEPROM
-(Bandai), as subpastas e o índice em cache.
+(Bandai), os estados, as subpastas, o índice em cache e os fundos lidos do cartão.
 
-## 1. Árvore do cartão SD
+## 1. Árvore do cartão SD (plano)
 
 O cartão é formatado em **FAT32** (a biblioteca `embedded-sdmmc` não lê exFAT; cartões acima de 32 GB vêm em exFAT
 de fábrica e precisam ser formatados).
@@ -43,12 +42,10 @@ de fábrica e precisam ser formatados).
 │   ├── bios/            (vazia por enquanto; reservada)
 │   ├── saves/           dados persistentes dos cartuchos (cartdata)
 │   └── jogo.p8.png
-└── pocketmister/
-    ├── config.ini       ajustes (vídeo, scanlines, som, controles, relógio)
-    ├── favorites.txt    um caminho por linha
-    ├── recent.txt       os últimos 20 jogos abertos, o mais novo em cima
+└── PMISTER/
+    ├── CONFIG.INI       ajustes, favoritos e os 10 últimos jogos abertos (já existe)
     ├── backgrounds/     fundos do menu (.fnd): os gerados (cargo xtask backgrounds) e os seus
-    │                    (cargo xtask background imagem.png nome.fnd); o firmware só tem o liso embutido
+    │                    (cargo xtask background imagem.png nome.fnd); o firmware já traz 6, gerados por ele
     └── cache/           índice de cada pasta de jogos (ver 2.3); pode ser apagado à vontade
 ```
 
@@ -60,11 +57,11 @@ Regras:
   de jogos; qualquer outra subpasta é da pessoa e aparece como pasta navegável.
 - **O save fica ao lado da ROM, com o nome dela**: `Kirby's Adventure (USA).nes` salva em `Kirby's Adventure (USA).sav`, na
   mesma pasta, como nos outros emuladores. Quem muda a ROM de pasta leva o save junto (ADR-027).
-- **`pocketmister/` guarda o que é do console**, não de um sistema.
-- **O firmware cria o que faltar** a cada boot (as pastas acima e um `LEIA-ME.txt` em cada `bios/` dizendo
-  quais arquivos entram ali). Nunca apaga nem move nada da pessoa.
+- **`PMISTER/` guarda o que é do console**, não de um sistema.
+- **O firmware cria o que faltar** (hoje só a pasta `PMISTER`; no plano, também as outras e um `LEIA-ME.txt` em cada `bios/`
+  dizendo quais arquivos entram ali). Nunca apaga nada da pessoa, e só move o save de uma versão antiga para o lado da ROM.
 
-Extensões aceitas por sistema:
+Extensões por sistema. Hoje abrem `.nes`, `.sfc` e `.smc`; o resto é plano:
 
 | Sistema | Jogos | BIOS opcional |
 |---|---|---|
@@ -88,40 +85,32 @@ O que o firmware faz por baixo do frontend. Cada parte é um módulo com uma res
 
 ### 2.2 Sistemas (núcleos)
 
-Todo núcleo segue a mesma interface, para o frontend não precisar saber qual é qual:
+Os dois núcleos seguem a mesma interface, o trait `Console` de `board/src/console.rs`, para o laço do jogo não precisar
+saber qual é qual. Ela cobre os controles, o quadro, o reset, a RAM com bateria e o que aparece atrás do menu do jogo. Só um
+console fica na memória de cada vez (ADR-025).
 
-```rust
-trait Sistema {
-    fn abrir(rom: &[u8], bios: &Bios) -> Result<Self, ErroAbrir>;
-    fn quadro(&mut self, controles: [u16; 2]);   // roda 1 quadro
-    fn imagem(&self) -> Imagem;                   // tamanho e pixels do quadro
-    fn som(&mut self, saida: &mut [i16]) -> usize;
-    fn ram_bateria(&mut self) -> Option<&mut [u8]>;
-    fn reset(&mut self);
-}
-```
-
-`ErroAbrir` traz motivos legíveis ("mapper 12 ainda não suportado", "precisa de dsp1.rom em snes/bios"), que o
-frontend mostra como estão.
+Quando um jogo não abre, o menu diz o motivo, como o mapper ou o chip que falta.
 
 ### 2.3 Catálogo
 
+Subpastas e índice em cache são plano. Hoje a placa lê a pasta do sistema e a raiz, até 256 jogos de cada console.
+
 - **Varre a pasta do sistema** (recursivo nas subpastas da pessoa, ignorando `bios/`, `saves/` e `states/`),
   filtrando pelas extensões aceitas.
-- **Índice em cache** (`pocketmister/cache/<sistema>.idx`): nome, caminho curto 8.3, tamanho e um pequeno resumo por
+- **Índice em cache** (`PMISTER/cache/<sistema>.idx`): nome, caminho curto 8.3, tamanho e um pequeno resumo por
   jogo (mapper, se é suportado). Pastas com centenas de jogos abrem na hora; o índice é refeito quando a
   quantidade de arquivos ou o tamanho da pasta mudam, ou pelo menu de ajustes.
 - **Ordem**: pastas primeiro, depois jogos, os dois em ordem alfabética ignorando maiúsculas, acentos e artigos
   ("The Legend of Zelda" fica em L).
 - **Nome exibido** = nome do arquivo sem a extensão. As etiquetas entre parênteses do padrão No-Intro (`(USA)`,
   `(Europe)`) aparecem menores ou somem, conforme o ajuste.
-- **Favoritos e recentes** saem dos dois arquivos de `pocketmister/`.
+- **Favoritos e recentes** saem do `CONFIG.INI`.
 
 ### 2.4 Saves e estados
 
-- **Bateria**: carregado ao abrir o jogo, gravado ao voltar para o menu e a cada 30 s se mudou.
-- **Estados** (4 por jogo): salvar e carregar pelo menu do jogo. Exige que o núcleo serialize o próprio estado
-  (o `nes-core` ainda não faz isso).
+- **Bateria**: carregada ao abrir o jogo, gravada ao abrir o menu do jogo e quando a RAM muda e fica um segundo parada.
+- **Estados** (plano, 4 por jogo): salvar e carregar pelo menu do jogo. Exige que o núcleo guarde o próprio estado, o que
+  nenhum dos dois faz ainda.
 
 ### 2.5 Ajustes
 
@@ -136,15 +125,15 @@ monitor = 21:9          ; 4:3, 16:9 ou 21:9
 pixel_perfect = no
 scanlines = 50%         ; 0% a 100%, de 1 em 1
 overclock = no          ; yes: a placa reinicia em 336 MHz depois de ler o arquivo
-favorite = Kirby's Adventure (USA).nes
-recent = Kirby's Adventure (USA).nes
+favorite = nes/Kirby's Adventure (USA).nes
+recent = nes/Kirby's Adventure (USA).nes
 ```
 
-Não escreva comentários nas linhas do arquivo de verdade: o valor vai até o fim da linha. O nome em `favorite` e
-`recent` é o mesmo que a lista do firmware guarda.
+Não escreva comentários nas linhas do arquivo de verdade: o valor vai até o fim da linha. Em `favorite` e
+`recent` vai a pasta do console e o nome do arquivo.
 
-O relógio do sistema fica fora de propósito: se ele fosse lido do cartão antes de ligar o vídeo e a placa não
-aguentasse, ela travaria a cada boot.
+A placa sempre liga em 252 MHz e só depois lê o overclock do arquivo. Assim, se ela não aguentar os 336 MHz, ligar com o
+Select apertado, ou sem o cartão, a traz de volta.
 
 ## 3. Frontend
 
@@ -152,18 +141,19 @@ Visual: o "MiSTer Menu" do ES-DE (anthonycaccese/mister-menu-es-de), nas medidas
 jovemlcxx/es-theme-misterfpga-fcamod: cabeçalho rosa `FFDFDF` com o título em vinho `1E0000`, coluna lateral rosa
 com o nome da tela na vertical, painel vinho com a lista (seleção em barra rosa, centrada na 6ª de 11 linhas),
 legenda com os botões do controle desenhados, tudo sobre um papel de parede escurecido a 60%. Só o layout e as
-cores vêm dos temas (que são CC BY-NC-SA); fontes e imagens são nossas. O aplicativo é 4:3 (320x240, 2x) e
+cores seguem os temas (que são CC BY-NC-SA); as imagens são nossas, e as letras vêm da `font8x8` (MIT). O aplicativo é 4:3 (320x240, 2x) e
 nunca estica: em qualquer modo de vídeo fica no centro, com o resto preto (`interface::video`). O jogo enche esse 4:3;
-com pixel perfeito, cada ponto vira um quadrado de 2x2 e a imagem fica com 512x480 (ADR-024). Enquanto o jogo esconde a
+com pixel perfeito, toda coluna sai com a mesma largura: 512x480 no relógio normal (ADR-024). Enquanto o jogo esconde a
 coluna da esquerda, 8 pontos de cada lado saem pretos, como o overscan da TV de tubo escondia.
 Simulação de todas as telas, nos dois idiomas e em cada modo: `cargo xtask simulate` (PNGs em `demo/simulation/`).
-
 
 A direção é a já combinada (`rust/MAP.md`, itens 12 a 14): telas no estilo do menu do MiSTer FPGA, com visual
 próprio, menu dentro do jogo e scanlines reguláveis. Aqui fica só o caminho que a lista de
 jogos faz até a tela.
 
 ### 3.1 Fluxo
+
+As pastas e os estados do desenho ainda são plano.
 
 ```
 liga ─► abertura (logo, versão, cartão encontrado ou não)
@@ -190,11 +180,12 @@ liga ─► abertura (logo, versão, cartão encontrado ou não)
 |---|---|
 | Cima/baixo | anda um item (segurar repete) |
 | L/R | pula para a letra anterior/seguinte |
-| A | abre o jogo ou entra na pasta |
+| A | entra no sistema ou abre o jogo |
 | B | volta uma tela |
 | Y | marca ou desmarca favorito |
-| Select | ajustes rápidos do sistema |
-| Start | abre o jogo |
+| Esquerda/direita | volta ou avança uma página; em Ajustes, troca o valor |
+| Select | abre Ajustes |
+| Start | o mesmo que A |
 
 ## 4. Código
 
@@ -203,16 +194,19 @@ simulador que desenha as telas em PNG; a placa só liga isso ao cartão, ao víd
 
 ```
 rust/
-├── interface/            no_std, sem hardware: telas, navegação, tema, fonte, desenho num framebuffer
-│   ├── catalogo.rs       varredura, ordenação, índice, favoritos/recentes
-│   ├── ajustes.rs        leitura e escrita do config.ini
-│   ├── telas/            abertura, sistemas, lista, menu do jogo, ajustes
-│   └── tema.rs           cores, fonte, espaçamentos
-├── sistemas/             a interface `Sistema` e a ligação de cada núcleo (nes-core primeiro)
-├── placa/src/
-│   ├── video/            DVI e camada de menu sobre o jogo
-│   ├── armazenamento/    cartão SD, PSRAM, pacote da flash
-│   └── main.rs
+├── interface/            no_std, sem hardware
+│   ├── catalog.rs        nomes, extensões e ordem dos jogos
+│   ├── menu.rs           navegação, ajustes, favoritos, recentes e menu do jogo
+│   ├── screens.rs        as telas
+│   ├── theme.rs          esquemas de cores
+│   └── video.rs          largura da imagem e scanlines
+├── nes-core/, snes-core/ os emuladores
+├── usb-core/             controles USB e o disco, sem hardware
+├── board/src/
+│   ├── main.rs           liga tudo e roda o laço principal
+│   ├── console.rs        o console que está na memória
+│   ├── sd.rs, psram.rs   cartão e memória dos jogos
+│   └── video.rs          HDMI, com imagem e som
 └── xtask/                `cargo xtask simulate`: telas do frontend em PNG, a partir de um SD de exemplo
 ```
 
@@ -228,4 +222,4 @@ rust/
 6. Som na placa. Feito em 14/12/2026, pelo HDMI.
 7. Scanlines de 0% a 100% (item 14). Feito em 14/12/2026; as máscaras OSSC e PVM saíram.
 8. Estados (save states).
-9. Núcleos de SNES e PICO-8.
+9. Núcleo de SNES. Feito em 16/12/2026, e dos chips extras só o SA-1. O de PICO-8 é plano.

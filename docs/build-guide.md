@@ -17,7 +17,7 @@ para todas as placas.
 | Peça | Para que serve | Observação |
 |---|---|---|
 | Waveshare RP2350-PiZero | É o videogame inteiro: processador, saída de vídeo, entrada de cartão | Já vem com 16 MB de flash |
-| Chip PSRAM APS6404L-3SQR-SN (8 MB) | Memória onde o jogo aberto fica | Sem ele só abrem jogos gravados na flash |
+| Chip PSRAM APS6404L-3SQR-SN (8 MB) | Memória onde o jogo aberto fica | Sem ele só abrem jogos de NES gravados na flash |
 | Cartão micro SD | Guarda os jogos, os ajustes e os saves | Formatado em FAT32 |
 | Adaptador ou cabo mini HDMI para HDMI | Liga a placa na TV ou no monitor | A placa tem saída **mini** HDMI |
 | Cabo USB-C | Alimentação e gravação do firmware | Precisa ser cabo de dados, não só de carga |
@@ -26,6 +26,24 @@ para todas as placas.
 | Controle de Super Nintendo | Para jogar | Original, clone ou receptor sem fio com plugue de SNES |
 
 Opcional: um controle USB com adaptador OTG no lugar dos conectores (veja o [guia de uso](user-guide.md)).
+
+### Conheça a placa
+
+![A placa RP2350-PiZero com as partes numeradas](images/board.jpg)
+
+| Nº | Parte | Para que serve |
+|---|---|---|
+| 1 | Micro SD | o cartão com os jogos |
+| 2 | Mini HDMI | imagem e som |
+| 3 | RP2350B | o processador |
+| 4 | Flash | onde fica o firmware |
+| 5 | **PSRAM** | o chip que você solda (passo 2); na foto ele já está no lugar |
+| 6 | Botão RUN | reinicia a placa |
+| 7 | Botão BOOT | segure ao ligar para gravar o firmware (passo 3) |
+| 8 | Porta PIO-USB | controle USB, opcional |
+| 9 | Porta USB | energia, gravação e o cartão no computador |
+| 10 | Header de 40 pinos | onde entram os fios dos controles (passo 5) |
+| 11 | BAT | conector de bateria; o projeto não usa |
 
 ### Ferramentas
 
@@ -36,12 +54,12 @@ Opcional: um controle USB com adaptador OTG no lugar dos conectores (veja o [gui
 
 ## 2. Soldar a memória PSRAM
 
-A placa tem um espaço vazio marcado **PSRAM**. É ali que vai o chip de 8 pinos.
+A placa tem um espaço vazio para a **PSRAM**: é o número 5 da foto acima. É ali que vai o chip de 8 pinos.
 
 Nunca soldou? Treine antes em alguma placa velha que não sirva mais, ou peça ajuda a quem já tem prática. Errar aqui
 pode estragar o chip ou a placa.
 
-1. Com a placa **desligada**, ache o espaço marcado PSRAM.
+1. Com a placa **desligada**, ache o espaço da PSRAM: são 8 ilhas de solda sem nome, ao lado do conector BAT.
 2. Ache o pino 1 do chip: é o canto com um pontinho ou chanfro. Ele vai no canto marcado do espaço na placa.
 3. Passe fluxo nas ilhas, alinhe o chip e solde um pino de um canto para prender.
 4. Confira o alinhamento e solde os outros sete pinos.
@@ -111,6 +129,16 @@ São 5 fios por conector. A tabela resumida do **controle 1**:
 | 4 | data | 32 |
 | 7 | GND | 6 |
 
+No conector, visto pelo lado da solda, os fios ficam assim:
+
+<img src="images/connector-wires.jpg" width="600" alt="Conector de controle visto por trás, com os fios soldados: GND no pino 7, data no 4, latch no 3, clock no 2 e 5V no 1">
+
+E no header da placa, assim. Na foto o GND está no pino 39 em vez do 6: todos os pinos de GND servem.
+
+<img src="images/header-wires.jpg" width="700" alt="Os cinco fios do controle 1 no header: 5V no pino 2, clock no 19, latch no 23, data no 32 e GND no 39">
+
+As cores dos fios são só as desta montagem. O que vale é o número do pino.
+
 O desenho completo, a tabela do controle 2 e a pinagem dos 40 pinos estão em [`hardware/`](../hardware/README.md).
 
 Cuidados que evitam os erros mais comuns:
@@ -127,7 +155,7 @@ Cuidados que evitam os erros mais comuns:
 3. Ligue o cabo USB na porta **USB** da placa (pode ser num carregador de celular).
 
 Em poucos segundos aparece "Lendo o cartao SD..." e depois o menu com a lista de sistemas. Escolha o console, escolha um
-jogo e aperte A.
+jogo e aperte A. Os de Super Nintendo pedem o overclock: na primeira vez a placa oferece ligar e reinicia.
 
 ## 7. Se algo der errado
 

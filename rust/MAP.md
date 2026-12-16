@@ -1,4 +1,4 @@
-# Mapa da migração para Rust
+# Mapa do projeto
 
 Objetivo: o projeto inteiro em Rust (ver ADR-001). A migração terminou em 21/11/2026, com o mesmo comportamento do C
 bit a bit (ADR-003), e o C saiu do repositório. Desde 14/12/2026 a referência é o Mesen, na coleção inteira (ADR-018).
@@ -19,7 +19,7 @@ As linhas da tabela contam como cada unidade foi feita e provada na época. O es
 | 7 | Testes (`cargo xtask blargg`, `cargo xtask identity`, `cargo test`) | `firmware/*.sh`, `firmware/tests/` | feita (21/11): blargg 35 passam / 21 falham (as 21 são de APU), igual ao C; identidade 10/10, em paralelo no mesmo processo. ROMs de teste do repo em `rust/nes-core/tests/roms` |
 | 8 | Ferramentas: `cargo xtask clip`, `m33-bench` + `bench-m33-fw` | `firmware/tools/`, `firmware/bench/` | feita (21/11): a bancada em Rust reproduz o Python no ELF do C (3,98 M, 40,8 mil leituras de PSRAM). Núcleo Rust no M33: Probotector II 3,95 M (C 3,98 M), Castlevania III 4,41 M (C 4,74 M); ADR-005 cumprido. `.text` 118 KB |
 | 9 | Gerador dos esquemas (`cargo xtask schematic`) | `hardware/gerar_esquema.py` | feita (21/11): SVG de ligação byte a byte igual ao do Python; o da placa igual fora os bytes da foto embutida (outro codificador JPEG) |
-| 10 | APU (`rust/nes-core/src/apu.rs`, base Mesen) | stash "APU em C pela metade" | feita (21/11): blargg 51/56 (apu_test 8/8, apu_reset 6/6, ppu_open_bus); os 5 que faltavam (dmc_dma_during_read4) passaram em 13/12: eles escrevem o veredito na tela, e o placar não a lia. Som em `--wav` e nos clipes; VRC6 e 5B (sem envelope/ruído); IRQ do VRC6/FME-7 prevista; open bus da PPU com decaimento; save de bateria (`--sav`). APU preguiçosa igual à execução ciclo a ciclo em 21 ROMs. M33 com APU: Probotector II 4,51 M, Castlevania III 4,23 M |
+| 10 | APU (`rust/nes-core/src/apu.rs`, referência Mesen) | stash "APU em C pela metade" | feita (21/11): blargg 51/56 (apu_test 8/8, apu_reset 6/6, ppu_open_bus); os 5 que faltavam (dmc_dma_during_read4) passaram em 13/12: eles escrevem o veredito na tela, e o placar não a lia. Som em `--wav` e nos clipes; VRC6 e 5B (sem envelope/ruído); IRQ do VRC6/FME-7 prevista; open bus da PPU com decaimento; save de bateria (`--sav`). APU preguiçosa igual à execução ciclo a ciclo em 21 ROMs. M33 com APU: Probotector II 4,51 M, Castlevania III 4,23 M |
 | 11 | Firmware da RP2350 (`rust/board`, rp235x-hal) | não existe ainda | **testada na placa em 30/11** (Waveshare RP2350-PiZero; a PSRAM foi soldada e reconhecida no mesmo dia): DVI 640x480 pelo PIO0 nos GPIO 32-39 (núcleo 1, símbolos TMDS balanceados, DMA em revezamento); o frontend do `interface` (ADR-016, desde 03/12) com os jogos do cartão SD (`sd.rs`, ADR-012: pasta `nes/` e raiz, os 256 primeiros) ou, sem cartão, do pacote na flash (`cargo xtask pack`, gravado a 8 MB); um controle USB na porta PIO-USB (`usbh.rs` e `rust/usb-core`, ADR-013), testado com um 8BitDo SN30 no modo Xbox 360; porta serial pela USB com log, botões de teste e reinício em BOOTSEL (`serial.rs`); Select+Start abre o menu do jogo (continuar, reset, voltar ao menu). Os dois controles SNES (`pads.rs`) seguem sem teste: a placa ainda não tem os conectores. Jogos do cartão abertos na PSRAM de 8 MB (`psram.rs`, CS no GPIO 47; teste dos 8 MB com 0 erros) e emulação e vídeo rodando da RAM (ADR-014). Gravação sem picotool: `cargo xtask uf2`. Núcleo mais barato em 01/12 (ADR-015): 59-60 quadros/s medidos na placa em 8 Eyes, 1943, Akumajou Densetsu, Abadox, DragonStrike, Lolo 3, Battle City e Circus Charlie, com 10 a 14 ms de emulação por quadro (em 30/11 o 8 Eyes levava 23 a 30). O que mudou depois está na seção "Estado em 14/12/2026" |
 
 ## Pedidos para depois da migração (21/11)
@@ -31,7 +31,7 @@ Pedidos anotados; entram depois do firmware da RP2350 (unidade 11).
 | 12 | Frontend no estilo do menu do MiSTer FPGA | lista de jogos do cartão SD, navegação pelo controle; visual próprio inspirado no do MiSTer (sem copiar arte ou marca). Na placa desde 03/12 (ADR-016) |
 | 13 | Menu dentro do jogo | abrir com uma combinação de botões: voltar ao menu, reset, salvar/carregar estado, regular as scanlines. Na placa desde 03/12 com Select+Start: continuar, reset e voltar ao menu, e desde 14/12 as scanlines; faltam os estados |
 | 14 | Scanlines | de 0% a 100%. As máscaras OSSC e PVM saíram em 14/12 |
-| 15 | Outros consoles seguindo o Mesen2 (ADR-010), começando pelo SNES quando a placa chegar | o SNES roda na placa desde 16/12 (ADR-025); unidades e ordem dos consoles em [`docs/consoles-roadmap.md`](../docs/consoles-roadmap.md); viabilidade medida em `docs/performance-and-snes.md` |
+| 15 | Outros consoles com o Mesen2 de referência (ADR-010), começando pelo SNES | o SNES roda na placa desde 16/12 (ADR-025); unidades e ordem dos consoles em [`docs/consoles-roadmap.md`](../docs/consoles-roadmap.md); viabilidade medida em `docs/performance-and-snes.md` |
 
 ## Estado em 16/12/2026
 
@@ -43,7 +43,7 @@ Pedidos anotados; entram depois do firmware da RP2350 (unidade 11).
 | Contra o Mesen | em 90 segundos de jogo, 130 iguais em todos os quadros, 77 quase iguais, 8 com a causa da diferença declarada (ADR-018) | `cargo xtask mesen Mesen.exe --frames 5400` |
 | Cartuchos | mappers 0 a 5, 7, 9 a 11, 16, 19, 23 a 26, 33, 34, 64, 69, 91, 111, 118 e 159; trainer, quatro telas e cabeçalho antigo com lixo | os limites de cada um estão nos comentários `shortcut:` de `mapper.rs` |
 | Velocidade na placa | 215 de 215 jogos com todo quadro dentro de 16,67 ms a 252 MHz; mediana de 5,81 ms por quadro, pior quadro da coleção 15,34 ms | `cargo xtask board` |
-| Super Nintendo | 27 de 37 jogos abrem (os outros usam chip extra); na placa, imagem igual à do computador e 8 com todo quadro no prazo (ADR-025) | `cargo xtask board --games 216-252 --roms pasta` |
+| Super Nintendo | 32 de 37 jogos abrem, 5 deles com SA-1 (os outros usam chips ainda não emulados); na placa, imagem igual à do computador e, dos 27 sem chip, 8 com todo quadro no prazo (ADR-025) | `cargo xtask board --games 216-252 --roms pasta` |
 | Vídeo | 640x480 a 60 Hz em 252 MHz e 960x480 em 336 MHz (ADR-023), com o jogo em 4:3 ou com pixel perfeito e scanlines (ADR-024); o segundo núcleo desenha as linhas do NES (ADR-020) | `cargo xtask signal`, no menu ou no meio de um jogo |
 | Relógio | liga em 252 MHz; 336 MHz por escolha no menu (ADR-022), com três jogos pesados no prazo por 2 min 30 s cada | `cargo xtask board --clock 1 --minutes 2` |
 | Firmware | `console.rs` (o console que está na memória), `disk.rs` (o cartão como disco no computador), `clock.rs` (relógio e tensão), `video.rs` (DVI e o desenho das linhas no segundo núcleo), `sd.rs`, `psram.rs`, `usbh.rs`, `pads.rs`, `serial.rs`, `selftest.rs` (autoteste), `probe.rs` (lê os pinos do HDMI) e `crash.rs` (onde parou). Se o laço principal fica 8 s sem responder, o watchdog reinicia a placa | o log do boot, pela porta serial |
@@ -55,16 +55,15 @@ esquema da Waveshare (o header não segue a numeração do Raspberry Pi em todos
 
 Feito em 16/12/2026: o Super Nintendo, o cartão como disco no computador (ADR-026) e os saves ao lado das ROMs (ADR-027).
 
-Falta na placa: os chips extras do SNES, subpastas, estados (save states), testar o controle 2 com um controle de verdade, e conferir com gente
-o monitor e o controle USB em 336 MHz.
+Falta na placa: os outros chips extras do SNES (SuperFX, DSP, S-DD1), subpastas, estados (save states), testar o controle 2 com um
+controle de verdade e o controle USB em 336 MHz.
 
 Escopo do cartão SD, do backend e do caminho até a tela: [`docs/frontend-and-sd.md`](../docs/frontend-and-sd.md)
-(pastas `nes/`, `snes/`, `pico8/` na raiz, com o save ao lado de cada ROM).
+(pastas `nes/` e `snes/` na raiz, com o save ao lado de cada ROM; `pico8/` é plano).
 
 Opções do frontend (22/11): 9 esquemas de cores (`interface::theme::SCHEMES`: mister, light, famicom, super, gameboy,
-amber, phosphor, ocean, mono), todos com contraste de 4,5:1 ou mais conferido em teste; fundos como arquivos `.fnd`
-no cartão (`pocketmister/backgrounds/`; `cargo xtask backgrounds` grava os 6 gerados, `cargo xtask background` converte
-uma imagem); tela de Ajustes. Nomes do código, arquivos, pastas do cartão, chaves do `config.ini` e subcomandos em
+amber, phosphor, ocean, mono), todos com contraste de 4,5:1 ou mais conferido em teste; fundos gerados pelo firmware, e os
+arquivos `.fnd` (`cargo xtask backgrounds` e `cargo xtask background`), que por enquanto só o simulador abre; tela de Ajustes. Nomes do código, arquivos, pastas do cartão, chaves do `config.ini` e subcomandos em
 inglês; comentários e documentação em português.
 
 Frontend (22/11): crate `rust/interface` (sem hardware: catálogo do SD, navegação, telas no estilo do OSD do MiSTer
@@ -98,7 +97,5 @@ de modo (ADR-023); os outros modos só voltam à conta se alguém quiser colunas
 
 ## Perguntas em aberto
 
-- A placa pode ligar direto em 336 MHz? Depende de o monitor e o controle USB passarem nele (ADR-022).
-- Os comandos dentro dos jogos: em 30/11 eles não respondiam, e o log mostrava os botões chegando. Em
-  14/12 os botões mandados pela serial abriram, jogaram e pausaram o Castlevania e o Full Quiet na placa. Falta repetir
-  com o controle USB.
+- A placa pode ligar direto em 336 MHz? O monitor dos testes aceita. Faltam o controle USB, outros monitores e outras
+  placas (ADR-022).

@@ -15,10 +15,14 @@ e um de Super Nintendo.
 
 > O projeto está em alfa. Na placa já funcionam a imagem e o som pelo HDMI, o menu no estilo do MiSTer, os jogos
 > do cartão SD, os saves, os controles de Super Nintendo e um controle USB. Os 215 jogos de NES da nossa coleção
-> de teste rodam a 60 quadros por segundo. Os de Super Nintendo acabaram de chegar: 27 dos 37 que testamos abrem, e os
-> outros 10 usam um chip extra no cartucho, que ainda não emulamos.
+> de teste rodam a 60 quadros por segundo. Os de Super Nintendo acabaram de chegar: 32 dos 37 que testamos abrem, e os
+> outros 5 usam um chip extra no cartucho que ainda não emulamos. Todo jogo de Super Nintendo pede o overclock.
 
-![Ligação dos controles na placa](hardware/pocketmister-wiring.png)
+| Montado, com um controle sem fio | O menu na tela |
+|:---:|:---:|
+| <img src="docs/images/console.jpg" width="380" alt="A placa numa caixinha transparente, ligada por cinco fios coloridos a um conector de controle de Super Nintendo, com um receptor sem fio encaixado e um controle verde na frente"> | <img src="docs/images/menu-games.png" width="440" alt="Lista de jogos de NES no menu do pocketMiSTer, com um jogo marcado como favorito"> |
+
+Os nomes de jogos nas telas desta página são inventados, só para o exemplo.
 
 ## Antes de começar
 
@@ -31,7 +35,7 @@ Ainda é um projeto em construção, e é justo saber disso antes de gastar dinh
   cartão, ela funciona sozinha.
 - **Ainda não temos uma estimativa de preço.** A placa e o chip costumam vir de fora do Brasil, então some o frete e o
   imposto antes de comprar.
-- **Ainda não há uma caixa pronta para ele.**
+- **Ainda não há uma caixa pronta para ele.** A da foto é uma caixinha de fita cassete adaptada.
 
 Montar em grupo ajuda: o ferro de solda e o computador podem ser divididos, e o mesmo arquivo de firmware serve para
 todas as placas.
@@ -50,15 +54,25 @@ todas as placas.
 | Parte | Estado |
 |---|---|
 | NES (Nintendinho) | Os cartuchos mais comuns |
-| Super Nintendo | Jogos sem chip extra no cartucho, com o overclock ligado |
-| Imagem | HDMI, 640x480 a 60 Hz, jogo em 4:3, com pixel perfeito e scanlines reguláveis |
+| Super Nintendo | Jogos sem chip extra no cartucho e os do chip SA-1, com o overclock ligado |
+| Imagem | HDMI, 640x480 a 60 Hz (960x480 no overclock), jogo em 4:3, com pixel perfeito e scanlines reguláveis |
 | Som | Pelo HDMI, com todos os canais dos dois consoles e os chips de som extras de alguns cartuchos de NES |
 | Jogos | No cartão micro SD (FAT32), até 256 de cada console |
 | Cartão no computador | Com a placa ligada na USB, o cartão aparece como um pendrive |
 | Controles | Dois de Super Nintendo pelos pinos da placa, ou um USB |
 | Menu | Lista de jogos, favoritos, recentes, 9 esquemas de cores, português e inglês |
 | Saves | Jogos com bateria gravam no cartão, ao lado da ROM e com o nome dela |
-| Ainda falta | Salvar estado, subpastas no cartão, chips extras do Super Nintendo, outros consoles |
+| Ainda falta | Salvar estado, subpastas no cartão, outros chips extras do Super Nintendo, outros consoles |
+
+### Os menus
+
+| Tela inicial | Ajustes |
+|:---:|:---:|
+| <img src="docs/images/menu-home.png" width="410" alt="Tela inicial com NES, Super Nintendo, Favoritos e Recentes"> | <img src="docs/images/menu-settings.png" width="410" alt="Tela de ajustes: cores, fundo, idioma, monitor, pixel perfeito, scanlines e overclock"> |
+
+São 9 esquemas de cores, trocados na hora pelo controle:
+
+<img src="docs/images/menu-colors.png" width="760" alt="A mesma lista de jogos nos nove esquemas de cores">
 
 ## Do que você precisa
 
@@ -79,8 +93,34 @@ A lista completa, com ferramentas e o passo a passo, está no [guia de montagem]
 | data | 4 | 32 | 31 |
 | GND | 7 | 6 | 34 |
 
+![Esquema: os dois conectores de controle e os 40 pinos da placa](hardware/pocketmister-wiring.png)
+
 O header desta placa **não** segue a numeração de GPIO do Raspberry Pi em todos os pinos. A pinagem dos 40 pinos e
 dos pinos internos (HDMI, cartão, PSRAM, USB) está em [`hardware/README.md`](hardware/README.md).
+
+## Como funciona por dentro
+
+```mermaid
+flowchart LR
+    SD["Cartão micro SD<br>jogos, saves e ajustes"]
+    PS["PSRAM de 8 MB<br>o jogo aberto"]
+    CT["Controles<br>Super Nintendo ou USB"]
+    PC["Computador<br>pela porta USB"]
+    subgraph RP["Placa RP2350"]
+        N0["Núcleo 0<br>menu, emulador e som"]
+        N1["Núcleo 1<br>desenho das linhas e vídeo"]
+    end
+    TV["TV ou monitor<br>imagem e som"]
+    SD --> N0
+    N0 <--> PS
+    CT --> N0
+    PC <-->|"cartão como disco, log"| N0
+    N0 --> N1
+    N1 -->|HDMI| TV
+```
+
+Ao abrir um jogo, a placa copia a ROM do cartão para a PSRAM. O chip tem dois processadores: um roda o emulador, e o outro
+ajuda a desenhar a imagem e a manda para o HDMI, 60 vezes por segundo.
 
 ## Como o projeto está organizado
 
@@ -92,11 +132,13 @@ Dentro de `rust/`, cada pasta cuida de uma coisa:
 | Pasta | O que tem |
 |---|---|
 | `nes-core/` | O emulador de NES. O mesmo código roda no computador e na placa |
+| `snes-core/` | O emulador de Super Nintendo, do mesmo jeito |
 | `interface/` | O menu de jogos, no estilo do menu do MiSTer, com temas e fundos |
-| `board/` | O firmware da placa, com vídeo, menu e controles |
-| `app/` | O `nes_run`, que roda um jogo no computador e salva imagem e som |
+| `usb-core/` | A parte do USB que não depende da placa: controles e o cartão como disco |
+| `board/` | O firmware da placa, com vídeo, som, menu, cartão e controles |
+| `app/` | O `nes_run`, que roda um jogo de NES no computador e salva imagem e som |
 | `xtask/` | Os comandos de apoio: testes, medição na placa, simulação das telas, esquemas e o pacote de jogos |
-| `m33-bench/` e `bench-m33-fw/` | A bancada que mede quanto o emulador custa no processador da placa |
+| `m33-bench/` e `bench-m33-fw/` | A bancada que mede quanto os emuladores custam no processador da placa |
 
 O que já foi feito e o que falta está em `rust/MAP.md`. As decisões de projeto, com o motivo de cada uma, estão em
 `rust/DECISIONS.md`.
@@ -106,14 +148,16 @@ O que já foi feito e o que falta está em `rust/MAP.md`. As decisões de projet
 O processador do NES bate instrução por instrução com o `nestest`, o teste de referência mais usado. Das ROMs de teste
 da comunidade que dizem sozinhas se passaram, o emulador passa nas 130.
 
-O vídeo tem duas versões, uma exata e outra rápida para a placa. As duas geram a mesma imagem, pixel por pixel, e o
+O vídeo do NES tem duas versões, uma exata e outra rápida para a placa. As duas geram a mesma imagem, pixel por pixel, e o
 mesmo som.
 
-A imagem de cada jogo também é comparada com a do Mesen, por 90 segundos de jogo. Dos 215 jogos, 130 saem iguais em
+A imagem de cada jogo de NES também é comparada com a do Mesen, por 90 segundos de jogo. Dos 215 jogos, 130 saem iguais em
 todos os quadros e 77 têm diferenças mínimas. Os 8 que sobram, e o motivo de cada diferença, estão na ADR-018 de
 `rust/DECISIONS.md`.
 
-Na placa, os 215 jogos rodam com todo quadro dentro do prazo, sem overclock. O quadro tem 16,7 ms, e o jogo mediano
+O emulador de Super Nintendo desenha linha por linha, e a imagem dele também é comparada com a do Mesen.
+
+Na placa, os 215 jogos de NES rodam com todo quadro dentro do prazo, sem overclock. O quadro tem 16,7 ms, e o jogo mediano
 gasta 5,81 ms. As medidas estão em [`docs/optimization-plan.md`](docs/optimization-plan.md).
 
 ## Rodando no computador
@@ -124,7 +168,8 @@ Você precisa do Rust instalado (pelo `rustup`). Os comandos rodam de dentro da 
 cargo xtask nestest                      # processador contra o teste de referência
 cargo xtask identity                     # versão rápida contra a exata, quadro a quadro
 cargo xtask blargg                       # ROMs de teste da comunidade (em referencias/nes-test-roms)
-cargo xtask mesen Mesen.exe              # os jogos contra o Mesen, linha a linha da imagem
+cargo xtask mesen Mesen.exe              # os jogos de NES contra o Mesen, linha a linha da imagem
+cargo xtask snes --frames 1200 jogo.sfc  # o mesmo para o Super Nintendo
 cargo test --workspace --release         # todos os testes
 cargo run --release -p nes_run -- jogo.nes 600 tela.ppm --wav som.wav
 cargo xtask simulate                     # telas do menu em PNG
@@ -158,8 +203,8 @@ picotool load -v pacote.bin -t bin -o 0x10800000 # grava o pacote na flash (plac
 ```
 
 Depois da primeira gravação a placa aparece no computador de duas formas, pela mesma USB: como um disco, que é o
-cartão dela, e como porta serial. O log é mostrado desde o começo a cada
-vez que a porta é aberta (no Windows, `COM` seguido de um número):
+cartão dela, e como porta serial. O log é mostrado desde o começo a cada vez que a porta é aberta (no Windows, `COM`
+seguido de um número):
 
 ```sh
 (stty raw -echo; cat) < /dev/ttyACM0             # mostra o log do firmware
@@ -199,9 +244,11 @@ Nenhum jogo vem junto com o projeto. Use só os que você tem direito de usar.
 
 Os emuladores que já rodam nesse tipo de placa abrem mão de precisão para ganhar velocidade.
 
-Aqui a gente quis o contrário: começar exato e só depois ficar rápido, provando a cada passo que nada mudou. O
-mesmo código roda no computador, onde é testado contra referências, e na placa, sem depender de nenhuma
-biblioteca. As referências de comportamento são a NESdev Wiki e o Mesen, que tem a mesma licença.
+No NES a gente quis o contrário: começar exato e só depois ficar rápido, provando a cada passo que nada mudou. O Super
+Nintendo é mais pesado, então já nasceu por linha, com a imagem conferida contra uma referência.
+
+Os dois núcleos são escritos em Rust para este projeto e não usam nenhuma biblioteca. O mesmo código roda no computador,
+onde é testado, e na placa. As referências de comportamento são a NESdev Wiki e o Mesen.
 
 ## Quer ajudar?
 

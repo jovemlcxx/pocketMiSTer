@@ -23,8 +23,8 @@ comparam um a um com os de cima, que são a média de 30 segundos de cada jogo.
 
 ## Super Nintendo na placa (16/12/2026)
 
-Medido em 336 MHz, com 37 jogos. Vinte e sete abrem, e os outros dez usam um chip extra (SA-1, SuperFX, S-DD1, Cx4 ou
-DSP). Nos 27 a imagem da placa é igual à do mesmo núcleo no computador, em 1.800 quadros com botões apertados.
+Medido em 336 MHz, com 37 jogos. Trinta e dois abrem, cinco deles com o chip SA-1. Os outros cinco usam chips que ainda
+não emulamos (SuperFX, S-DD1, DSP e o RP2040 do Xeno Crisis). Esta tabela é dos 27 sem chip extra. Neles a imagem da placa é igual à do mesmo núcleo no computador, em 1.800 quadros com botões apertados.
 
 | Jogo | Média (ms) | Pior quadro (ms) | Quadros acima de 16,67 ms |
 |---|---|---|---|
@@ -43,7 +43,8 @@ demorado é um só, numa troca de tela. Essa medida roda sem esperar a tela.
 Jogando de verdade, com a imagem, o som e a espera da tela, cinco jogos foram medidos em trechos de 5 segundos (Super
 Mario World, Super Bomberman 2, Killer Instinct, A Link to the Past e Chrono Trigger): todos ficaram em 59 ou 60 quadros
 por segundo, com no máximo um quadro pulado por trecho. O som falha por um instante ao abrir o jogo e, em alguns, numa
-troca de tela pesada. O Tetris & Dr. Mario, o mais pesado da tabela, ainda não foi medido assim.
+troca de tela pesada. O Tetris & Dr. Mario, o mais pesado da tabela, não foi medido assim, mas foi jogado na placa e rodou
+bem. Os quadros acima do prazo da tabela são da medida sem espera e não querem dizer que o jogo trava.
 
 ## Núcleo em Rust (21/11/2026)
 
@@ -141,6 +142,9 @@ janelas: 0 erros.
 
 ## Quais consoles cabem nesta placa (22/11/2026)
 
+Esta seção é a estimativa feita antes de o SNES existir. Ele acabou cabendo, com o overclock, os dois núcleos e o desenho por
+linha; o que foi medido está no começo do documento. Para os outros consoles a estimativa continua valendo.
+
 ### O que foi medido: o custo do nosso NES por parte
 
 `m33-bench` com a divisão por função, três jogos, três quadros cada (Kirby's Adventure: 4,74 M instruções por
@@ -183,7 +187,7 @@ README de cada projeto (números deles, não medidos aqui).
 | WonderSwan / Color | V30MZ, 41 mil ciclos (75 Hz) | 224x144 | 2-3 | 150-270 (a 75 qps) | sem dado | **cabe** |
 | PC Engine | HuC6280, 119 mil ciclos | 256x239 (até 512 de largura) | ~5 (até 7) | 300-450 | [pico-pcePlus](https://github.com/PicoPlus-devel/pico-pcePlus) (só RP2350) | **no limite**: overclock ou os dois núcleos |
 | Mega Drive | 68000 128 mil + Z80 60 mil ciclos | 320x224, 2 planos + sprites | 9-10 (FM YM2612 sozinho 2-3) | 550-850 | [frank-genesis](https://github.com/rh1tech/frank-genesis), pico-genesisPlus (sem números) | **pesado**: pulo de quadros e FM simplificado |
-| SNES | 65816 ~50 mil + SPC700 17 mil ciclos | 256x224, até 4 camadas + mistura | 8-11 | 480-1000 | [pico-snesPlus](https://github.com/fhoedemakers/pico-snesPlus), [frank-snes](https://github.com/rh1tech/frank-snes) (com pulo de quadros) | **pesado**: experimental, só sem chips extras |
+| SNES | 65816 ~50 mil + SPC700 17 mil ciclos | 256x224, até 4 camadas + mistura | 8-11 | 480-1000 | [pico-snesPlus](https://github.com/fhoedemakers/pico-snesPlus), [frank-snes](https://github.com/rh1tech/frank-snes) (com pulo de quadros) | **feito** em 16/12, com overclock; dos chips extras, só o SA-1 |
 | Game Boy Advance | ARM7, 280 mil ciclos | 240x160, 4 camadas + rotação | 6-8+ | 400+ | nenhum encontrado | **não cabe**: memória, ver abaixo |
 | PICO-8 | máquina virtual Lua | 128x128, 16 cores | depende do cartucho | não se aplica | nenhum encontrado | **possível para cartuchos leves**, ver abaixo |
 
@@ -224,22 +228,23 @@ Falta um interpretador Lua no_std em Rust, o que é um trabalho à parte.
 | Super Mario World 2 - Yoshi's Island | 2 MB | LoROM | SuperFX |
 | The Ultimate Doom (Limited Run) | 4 MB | LoROM | SuperFX |
 
-O arquivo `Xeno Crisis (...).sfc` tem só 128 KB e não parece a ROM completa. Os dois `.bin` de 16 MB ao lado são a
-ROM preenchida até 16 MB, não um emulador.
+O Xeno Crisis é um caso à parte. O cartucho traz um RP2040: o `.sfc`, de 128 KB, é só o programa do lado do SNES, e o jogo
+mesmo é o `.bin` de 16 MB que roda nesse chip. Ele não abre aqui e não está nos planos de agora.
 
 - **Todos cabem na PSRAM de 8 MB** (o maior tem 4 MB).
-- **8 de 14 não usam chip extra** e são os candidatos ao modo experimental.
-- **6 de 14 dependem de SA-1 ou SuperFX.** O SA-1 é um segundo 65816 a 10,7 MHz (três vezes a CPU principal) e o
-  SuperFX é um processador RISC de 10,7-21 MHz: ficam fora. O Super Mario World e o Mega Man X originais não têm
-  chip. Para jogar aqui, use as versões originais, não as convertidas para SA-1.
+- **8 de 14 não usam chip extra** e abrem.
+- **4 de 14 usam o SA-1 e abrem.** Ele é um segundo 65816 a 10,7 MHz, três vezes a CPU principal. Com o Kirby Super Star,
+  são cinco jogos medidos na placa, com média de 8,8 a 11,4 ms por quadro.
+- **2 de 14 usam o SuperFX**, um processador RISC de 10,7-21 MHz, e ainda não abrem (ver
+  [`consoles-roadmap.md`](consoles-roadmap.md)).
 
 ### Ordem sugerida
 
 1. NES a 60 qps na placa: feito em 14/12/2026, nos 215 jogos da coleção de teste.
 2. Game Boy / Game Boy Color e Master System / Game Gear: mesmo tamanho de problema do NES, mesma régua.
-3. PC Engine: no limite, depois que o NES medir bem na placa.
+3. PC Engine: no limite.
 4. PICO-8: precisa do interpretador Lua, é um projeto de software, não de desempenho.
-5. SNES e Mega Drive: modo experimental, com pulo de quadros, só depois de tudo acima.
+5. SNES: feito em 16/12/2026, antes dos outros. Mega Drive: pesado, só depois de tudo acima.
 
 ## Histórico: núcleo em C
 
@@ -302,7 +307,7 @@ do blargg. A versão da placa troca só a forma de calcular, não o resultado:
 Meta: **2-4 M instruções por quadro** (120-240 M instr/s), cabendo num núcleo da RP2350 com folga.
 É estimativa; a medição volta a ser feita com a mesma ferramenta depois de cada etapa.
 
-## SNES: viabilidade
+## SNES: viabilidade (estimativa de novembro)
 
 Estimativa por componente, com as mesmas premissas da medição acima (núcleo otimizado, 60 qps):
 
@@ -328,3 +333,6 @@ O total cabe no papel, mas três coisas tornam o SNES muito mais arriscado que o
 **Conclusão:** SNES na RP2350-PiZero é possível como modo experimental, com pulo de quadros e
 compatibilidade parcial, e só depois que o NES otimizado estiver medido na placa. NES, Game Boy, Game Boy
 Color e Master System cabem e são o alvo de qualidade total (revisto em 22/11/2026, ver "Quais consoles cabem").
+
+O que aconteceu: o SNES roda na placa desde 16/12/2026, com a imagem desenhada por linha e os quadros por segundo do começo
+deste documento.
