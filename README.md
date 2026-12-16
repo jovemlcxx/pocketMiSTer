@@ -85,6 +85,11 @@ A placa no mesmo desenho, vista de cima:
 
 <img src="docs/images/case-board.jpg" width="760" alt="Modelo 3D da placa visto de cima, com o header colorido por função, o RP2350, o leitor de cartão, o mini HDMI, as duas portas USB e o header de 40 pinos">
 
+Também há capas para as caixas dos jogos, com frente, lombada e aba. São um trabalho de fã: os jogos, as marcas e as
+ilustrações pertencem aos seus donos, e não fazem parte da licença do projeto.
+
+<img src="docs/images/covers.jpg" width="760" alt="Quatro capas, de Metroid, Kirby's Adventure, Probotector e Castlevania, cada uma com a descrição do jogo na aba">
+
 ## Do que você precisa
 
 - Uma Waveshare RP2350-PiZero, que já vem com 16 MB de flash, entrada de micro SD e saída mini HDMI.
