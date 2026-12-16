@@ -713,7 +713,8 @@ impl GameMenu {
     }
 
     /// O menu por cima do quadro do jogo, que quem chama já pôs em `t` ([`Canvas::nes_image`]),
-    /// escurecido, nas cores e no idioma de `menu`.
+    /// nas cores e no idioma de `menu`. O quadro em volta não ganha efeito nenhum: as scanlines
+    /// escolhidas valem para a tela toda.
     pub fn draw(&self, t: &mut Canvas, game: &str, menu: &Menu) {
         let tx = menu.lang.texts();
         menu.colors(t);
@@ -768,6 +769,17 @@ mod tests {
         "Metroid",
         "Rygar",
     ];
+
+    /// o menu não põe o próprio efeito no jogo em volta dele: só as scanlines escolhidas
+    #[test]
+    fn game_menu_leaves_the_game_around_it_untouched() {
+        let mut t = Canvas::default();
+        t.nes_image(&[[0x21; 256]; 240]);
+        GameMenu::default().draw(&mut t, "Jogo", &Menu::default());
+        for (x, y) in [(0, 0), (1, 0), (319, 0), (0, 239), (319, 239)] {
+            assert_eq!(t.px[y][x], 0x21, "({x},{y})");
+        }
+    }
 
     #[test]
     fn home_list_and_play() {

@@ -251,30 +251,44 @@ impl Canvas {
         }
     }
 
-    /// Escurece uma região em xadrez (o fundo continua visível atrás do menu).
-    pub fn darken(&mut self, x: usize, y: usize, w: usize, h: usize) {
-        for (j, l) in self.px.iter_mut().enumerate().skip(y).take(h) {
-            for (i, p) in l.iter_mut().enumerate().skip(x).take(w) {
-                if (i + j) % 2 == 0 {
-                    *p = theme::BLACK;
-                }
-            }
-        }
-    }
-
-    /// O quadro do SNES (15 bits por ponto) na tela 4:3 toda, com as 64 cores do NES trocadas por
-    /// 4 níveis de cada componente: é o fundo escurecido do menu do jogo.
+    /// O quadro do SNES (15 bits por ponto) na tela 4:3 toda: é o fundo do menu do jogo. Ele sai
+    /// em 120 cores (5 níveis de vermelho, 5 de verde e 4 de azul, mais 20 cinzas, para o que é
+    /// cinza no jogo não sair tingido), nas posições da paleta abaixo de 128 que o tema não usa;
+    /// acima disso as linhas escurecidas das scanlines não têm cor.
     pub fn snes_image(&mut self, px: &[[u16; 256]]) {
-        for (k, c) in self.palette[..64].iter_mut().enumerate() {
-            *c = [k, k >> 2, k >> 4].map(|v| (v & 3) as u8 * 85);
+        // as cores do tema ficam no meio
+        let index = |n: usize| {
+            if n < usize::from(theme::BASE) {
+                n
+            } else {
+                n + theme::COLORS
+            }
+        };
+        for n in 0..100 {
+            self.palette[index(n)] = [
+                (n / 20 * 255 / 4) as u8,
+                (n / 4 % 5 * 255 / 4) as u8,
+                (n % 4 * 85) as u8,
+            ];
+        }
+        for k in 0..20 {
+            self.palette[index(100 + k)] = [(k * 255 / 19) as u8; 3];
         }
         let top = (HEIGHT - px.len().min(HEIGHT)) / 2;
         self.px[..top].fill([0; WIDTH]);
         self.px[top + px.len()..].fill([0; WIDTH]);
         for (l, src) in self.px[top..].iter_mut().zip(px) {
             for (x, d) in l.iter_mut().enumerate() {
-                let c = src[x * 256 / WIDTH];
-                *d = (c >> 3 & 3 | c >> 6 & 0xC | c >> 9 & 0x30) as u8;
+                let c = usize::from(src[x * 256 / WIDTH]);
+                let [r, g, b] = [0, 5, 10].map(|shift| c >> shift & 31);
+                // o nível mais próximo de cada componente
+                let level = |v: usize, levels: usize| (v * levels + 15) / 31;
+                let n = if r.max(g).max(b) - r.min(g).min(b) <= 2 {
+                    100 + level(g, 19)
+                } else {
+                    (level(r, 4) * 5 + level(g, 4)) * 4 + level(b, 3)
+                };
+                *d = index(n) as u8;
             }
         }
     }
@@ -304,6 +318,21 @@ mod tests {
         assert_eq!(color(8, 0), [255, 0, 0]);
         assert_eq!(color(231, 319), [0, 0, 255]);
         assert_eq!((color(0, 0), color(239, 319)), ([0; 3], [0; 3]));
+        // todas as cores do SNES de uma vez: nenhuma cai numa cor do tema ou fora das linhas
+        // escurecidas, e cinza continua cinza
+        for (i, p) in px.as_flattened_mut().iter_mut().enumerate() {
+            *p = (i & 0x7FFF) as u16;
+        }
+        t.snes_image(&px);
+        let theme = usize::from(theme::BASE)..usize::from(theme::BASE) + theme::COLORS;
+        for (y, x) in (8..232).flat_map(|y| (0..WIDTH).map(move |x| (y, x))) {
+            let (c, i) = (px[y - 8][x * 256 / WIDTH], usize::from(t.px[y][x]));
+            assert!(i < 128 && !theme.contains(&i), "{c:04x} -> {i}");
+            if c == (c & 31) * 0x421 {
+                let [r, g, b] = t.palette[i];
+                assert!(r == g && g == b, "{c:04x} -> {r} {g} {b}");
+            }
+        }
     }
 
     #[test]

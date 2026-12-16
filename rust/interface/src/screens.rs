@@ -7,7 +7,7 @@
 //! dobrada para 640x480 na TV).
 
 use crate::background::Wallpaper;
-use crate::canvas::{BUTTON_SIZE, Button, Canvas, WIDTH, button_width};
+use crate::canvas::{BUTTON_SIZE, Button, Canvas, button_width};
 use crate::catalog::{self, Item, Kind, System, Warning};
 use crate::lang::Texts;
 use crate::theme::*;
@@ -401,7 +401,6 @@ pub fn warning_text<'b>(system: System, a: Warning, tx: &Texts, buf: &'b mut [u8
 /// Menu dentro do jogo, na mesma moldura, por cima da imagem do jogo (que o chamador já pôs na
 /// tela). `opcoes` são (rótulo, valor); valor vazio = só ação.
 pub fn game_menu(t: &mut Canvas, game: &str, options: &[(&str, &str)], sel: usize, tx: &Texts) {
-    t.darken(0, 0, WIDTH, crate::canvas::HEIGHT);
     frame(t, None, game, "", tx.menu, "");
     for (i, (label, value)) in options.iter().enumerate().take(ROWS) {
         row(t, i, i == sel, label, TEXT, value, TEXT_DIM);
