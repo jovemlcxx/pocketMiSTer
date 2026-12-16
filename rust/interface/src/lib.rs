@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod background;
+pub mod battery;
 pub mod canvas;
 pub mod catalog;
 pub mod hdmi;

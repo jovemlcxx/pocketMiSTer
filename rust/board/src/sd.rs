@@ -10,7 +10,7 @@
 
 use crate::serial::log;
 use core::convert::Infallible;
-use core::ops::ControlFlow;
+use core::ops::{ControlFlow, Range};
 use embedded_hal::delay::DelayNs;
 use embedded_hal::spi::{ErrorType, Operation, SpiDevice};
 use embedded_sdmmc::sdcard::spi::AcquireOpts;
@@ -720,9 +720,9 @@ impl<D: DelayNs + Copy> Card<D> {
         self.read_whole(&entry, ram).map(|()| true).ok_or(ReadError)
     }
 
-    /// Grava o save, por cima do que está lá: o tamanho é sempre o mesmo, e desligar no meio não o
-    /// deixa vazio.
-    pub fn write_save(&self, save: &mut Save, data: &[u8]) -> bool {
+    /// Grava os `bytes` do save, por cima do que está lá: o tamanho é sempre o mesmo, e desligar no
+    /// meio não o deixa vazio. Um save novo vai inteiro.
+    pub fn write_save(&self, save: &mut Save, data: &[u8], bytes: Range<usize>) -> bool {
         if save.found.is_none() && !self.place(save, None) {
             if !self.make_home() {
                 return false;
@@ -736,8 +736,10 @@ impl<D: DelayNs + Copy> Card<D> {
             let file = dir
                 .open_file_in_dir(name, Mode::ReadWriteCreateOrAppend)
                 .ok()?;
-            file.seek_from_start(0).ok()?;
-            file.write(data).ok()?;
+            let whole = file.length() as usize == data.len();
+            let bytes = if whole { bytes.clone() } else { 0..data.len() };
+            file.seek_from_start(bytes.start as u32).ok()?;
+            file.write(&data[bytes]).ok()?;
             file.close().ok()
         })
         .is_some()
@@ -755,6 +757,11 @@ pub struct Save {
 }
 
 impl Save {
+    /// ainda não há arquivo no cartão
+    pub fn is_new(&self) -> bool {
+        self.found.is_none()
+    }
+
     fn short(&self) -> ShortFileName {
         let mut name = *b"00000000.SAV";
         name[..8].copy_from_slice(&self.base);

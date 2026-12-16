@@ -40,6 +40,7 @@ use core::ops::Range;
 use core::ptr::addr_of_mut;
 use embedded_hal::delay::DelayNs;
 use embedded_hal::digital::{InputPin, OutputPin};
+use interface::battery::{PART, PARTS, Parts};
 use interface::canvas::{Button, Canvas};
 use interface::catalog::{self, Item, Kind, System, Warning};
 use interface::menu::{GameAction, GameMenu, Menu, button};
@@ -679,9 +680,7 @@ impl core::fmt::Write for Text<'_> {
 struct Battery {
     /// `None`: o jogo não tem bateria, não há cartão ou o save não deu para ler
     file: Option<sd::Save>,
-    /// a soma da RAM que está no cartão, e a vista na última conferida
-    saved: u32,
-    seen: u32,
+    parts: Parts,
 }
 
 impl Battery {
@@ -689,8 +688,7 @@ impl Battery {
     fn load(store: &Store, ram: &mut [u8], rom: &[u8], game: Option<&sd::Game>) -> Self {
         let mut battery = Battery {
             file: None,
-            saved: 0,
-            seen: 0,
+            parts: Parts::new(|_| 0),
         };
         let Some(card) = store.card.filter(|_| !ram.is_empty()) else {
             return battery;
@@ -706,25 +704,45 @@ impl Battery {
             }
         }
         battery.file = Some(file);
-        battery.saved = trial::digest(trial::DIGEST, ram);
-        battery.seen = battery.saved;
+        battery.parts = Parts::new(|k| Self::sum(ram, k));
         battery
     }
 
-    /// Grava se a RAM mudou. Com `settled` espera ela ficar igual de uma chamada para a outra: um
-    /// jogo que usa essa RAM o tempo todo não pode travar a cada segundo para gravar.
-    fn save(&mut self, store: &Store, ram: &[u8], settled: bool) {
+    /// A soma de verificação do pedaço `k` (a inicial, se `ram` acaba antes dele).
+    fn sum(ram: &[u8], k: usize) -> u32 {
+        trial::digest(trial::DIGEST, ram.chunks(PART).nth(k).unwrap_or(&[]))
+    }
+
+    /// Confere um pedaço da RAM por quadro, e o grava se ele mudou e parou.
+    fn check(&mut self, store: &Store, ram: &[u8], frame: u32) {
+        let k = frame as usize % PARTS;
+        if self.file.is_none() || k * PART >= ram.len() {
+            return;
+        }
+        let now = Self::sum(ram, k);
+        if self.parts.settled(k, now) {
+            self.write(store, ram, k..k + 1);
+        }
+    }
+
+    /// Grava tudo o que mudou, parado ou não.
+    fn save(&mut self, store: &Store, ram: &[u8]) {
+        if (0..PARTS).any(|k| self.parts.changed(k, Self::sum(ram, k))) {
+            self.write(store, ram, 0..PARTS);
+        }
+    }
+
+    fn write(&mut self, store: &Store, ram: &[u8], parts: Range<usize>) {
         let (Some(card), Some(file)) = (store.card, &mut self.file) else {
             return;
         };
-        let now = trial::digest(trial::DIGEST, ram);
-        let steady = now == self.seen;
-        self.seen = now;
-        if now == self.saved || settled && !steady {
-            return;
-        }
-        if card.write_save(file, ram) {
-            self.saved = now;
+        // um save novo vai inteiro para o cartão
+        let parts = if file.is_new() { 0..PARTS } else { parts };
+        let bytes = parts.start * PART..(parts.end * PART).min(ram.len());
+        if card.write_save(file, ram, bytes) {
+            for k in parts {
+                self.parts.wrote(k, Self::sum(ram, k));
+            }
             log!("save: {} gravado", file);
         } else {
             log!("save: {} nao gravou", file);
@@ -915,7 +933,7 @@ where
             if s1 & QUIT == QUIT {
                 game.open_menu();
                 // desligar a placa com o menu aberto não perde o save
-                battery.save(self.store, game.battery(), false);
+                battery.save(self.store, game.battery());
                 match self.game_menu(game) {
                     GameAction::Resume | GameAction::Scanlines => {}
                     GameAction::Reset => game.reset(),
@@ -945,10 +963,8 @@ where
             misses += u64::from(miss);
             alive();
             frames += 1;
-            // uma conferida por segundo, para o save não depender de abrir o menu
-            if frames % 60 == 0 {
-                battery.save(self.store, game.battery(), true);
-            }
+            // para o save não depender de abrir o menu
+            battery.check(self.store, game.battery(), frames);
             if frames == 300 {
                 let us = (now() - since).max(1);
                 log!(
