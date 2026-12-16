@@ -15,10 +15,11 @@ use embedded_hal::delay::DelayNs;
 use embedded_hal::spi::{ErrorType, Operation, SpiDevice};
 use embedded_sdmmc::sdcard::spi::AcquireOpts;
 use embedded_sdmmc::{
-    Block, BlockDevice, BlockIdx, Directory, LfnBuffer, Mode, SdCard, ShortFileName, TimeSource,
-    Timestamp, VolumeIdx, VolumeManager,
+    Block, BlockDevice, BlockIdx, DirEntry, Directory, LfnBuffer, Mode, SdCard, ShortFileName,
+    TimeSource, Timestamp, VolumeIdx, VolumeManager,
 };
 use interface::catalog::{self, System};
+use interface::longname;
 use rp235x_hal::pac;
 
 const PIN_SCK: usize = 30;
@@ -129,6 +130,28 @@ impl<D: DelayNs> Spi<D> {
         }
     }
 
+    /// Troca `n` bytes com o cartão, com a fila do SPI cheia o tempo todo: `out` dá cada byte que vai
+    /// e `take` recebe cada um que vem.
+    fn stream(&mut self, n: usize, out: impl Fn(usize) -> u8, mut take: impl FnMut(usize, u8)) {
+        // SAFETY: o SPI1 é só deste módulo.
+        let spi = unsafe { pac::Peripherals::steal().SPI1 };
+        let (mut sent, mut got) = (0, 0);
+        while got < n {
+            let state = spi.sspsr().read();
+            // a fila de volta tem 8 lugares: mais que isso no ar se perderia
+            if sent < n && sent - got < 8 && state.tnf().bit_is_set() {
+                // SAFETY: como acima.
+                spi.sspdr()
+                    .write(|w| unsafe { w.bits(u32::from(out(sent))) });
+                sent += 1;
+            }
+            if state.rne().bit_is_set() {
+                take(got, spi.sspdr().read().bits() as u8);
+                got += 1;
+            }
+        }
+    }
+
     fn select(&mut self, on: bool) {
         // SAFETY: registradores atômicos de set/clear; o bit do CS é só deste módulo.
         unsafe {
@@ -152,10 +175,8 @@ impl<D: DelayNs> SpiDevice for Spi<D> {
         for op in operations {
             match op {
                 // o cartão quer o MOSI em 1 enquanto responde
-                Operation::Read(buf) => buf.iter_mut().for_each(|b| *b = self.xfer(0xFF)),
-                Operation::Write(buf) => buf.iter().for_each(|&b| {
-                    self.xfer(b);
-                }),
+                Operation::Read(buf) => self.stream(buf.len(), |_| 0xFF, |i, b| buf[i] = b),
+                Operation::Write(buf) => self.stream(buf.len(), |i| buf[i], |_, _| {}),
                 Operation::Transfer(read, write) => {
                     for i in 0..read.len().max(write.len()) {
                         let v = self.xfer(write.get(i).copied().unwrap_or(0xFF));
@@ -210,6 +231,15 @@ impl Game {
         in_folder: false,
     };
 
+    /// a pasta do jogo no cartão (vazio: a raiz)
+    fn folder(&self) -> &'static str {
+        if self.in_folder {
+            self.system.folder()
+        } else {
+            ""
+        }
+    }
+
     pub fn name(&self) -> &str {
         core::str::from_utf8(&self.name[..usize::from(self.len)]).unwrap_or("?")
     }
@@ -225,9 +255,30 @@ pub enum LoadError {
 
 type Sd<D> = SdCard<Spi<D>, D>;
 
+type Dir<'a, D> = Directory<'a, Sd<D>, Clock, 4, 4, 1>;
+
+/// Onde o sistema de arquivos tem cada parte, em setores do cartão.
+#[derive(Clone, Copy)]
+struct Layout {
+    fat: u32,
+    /// o setor do grupo 2, o primeiro
+    data: u32,
+    per_cluster: u32,
+    fat32: bool,
+}
+
 pub struct Card<D: DelayNs> {
     volumes: VolumeManager<Sd<D>, Clock>,
     sectors: u32,
+    layout: Layout,
+}
+
+fn le16(b: &[u8], at: usize) -> u32 {
+    u32::from(b[at]) | u32::from(b[at + 1]) << 8
+}
+
+fn le32(b: &[u8], at: usize) -> u32 {
+    le16(b, at) | le16(b, at + 2) << 16
 }
 
 impl<D: DelayNs + Copy> Card<D> {
@@ -258,7 +309,98 @@ impl<D: DelayNs + Copy> Card<D> {
             log!("sd: a primeira particao nao e FAT16/FAT32 ({:?})", e);
             return None;
         }
-        Some(Card { volumes, sectors })
+        let mut card = Card {
+            volumes,
+            sectors,
+            layout: Layout {
+                fat: 0,
+                data: 0,
+                per_cluster: 1,
+                fat32: true,
+            },
+        };
+        // a biblioteca já conferiu que é um FAT
+        let start = le32(&card.sector(0)?, 0x1BE + 8);
+        let b = card.sector(start)?;
+        let (fat16, fat32) = (le16(&b, 22), le32(&b, 36));
+        let fat = start + le16(&b, 14);
+        let fats = u32::from(b[16]) * if fat16 != 0 { fat16 } else { fat32 };
+        card.layout = Layout {
+            fat,
+            data: fat + fats + (le16(&b, 17) * 32).div_ceil(512),
+            per_cluster: u32::from(b[13]).max(1),
+            fat32: fat16 == 0,
+        };
+        Some(card)
+    }
+
+    fn sector(&self, at: u32) -> Option<[u8; 512]> {
+        let mut block = [Block::new()];
+        self.read_sectors(at, &mut block)
+            .then_some(block[0].contents)
+    }
+
+    /// Lê o arquivo da entrada `entry` para `buf`, que tem o tamanho dele. A biblioteca lê um setor
+    /// por vez; aqui cada trecho seguido do cartão vem num pedido só, umas quatro vezes mais rápido.
+    fn read_whole(&self, entry: &DirEntry, buf: &mut [u8]) -> Option<()> {
+        let Layout {
+            fat,
+            data,
+            per_cluster,
+            fat32,
+        } = self.layout;
+        let raw = self.sector(entry.entry_block.0)?;
+        let raw = &raw[entry.entry_offset as usize..];
+        let high = if fat32 { le16(raw, 20) } else { 0 };
+        let mut cluster = le16(raw, 26) | high << 16;
+        let (mut table, mut table_at) = ([0; 512], u32::MAX);
+        let mut got = 0;
+        while got < buf.len() {
+            // até onde os grupos vêm em seguida, em no máximo 64 KB: de vez em quando o cartão demora
+            // segundos, e a placa tem que dizer que está viva antes dos 8 s da rede de segurança
+            crate::alive();
+            let (first, mut sectors) = (cluster, 0);
+            while cluster == first + sectors / per_cluster
+                && sectors < 128
+                && got + (sectors as usize) * 512 < buf.len()
+            {
+                // fora do disco: o arquivo acabou antes da hora, ou a tabela está estragada
+                if cluster < 2 || cluster > self.sectors / per_cluster {
+                    return None;
+                }
+                sectors += per_cluster;
+                let at = cluster * if fat32 { 4 } else { 2 };
+                if table_at != at / 512 {
+                    table_at = at / 512;
+                    table = self.sector(fat + table_at)?;
+                }
+                let at = at as usize % 512;
+                cluster = if fat32 {
+                    le32(&table, at) & 0x0FFF_FFFF
+                } else {
+                    le16(&table, at)
+                };
+            }
+            let part = &mut buf[got..];
+            let len = part.len().min(sectors as usize * 512);
+            let part = &mut part[..len];
+            let (whole, rest) = part.split_at_mut(len / 512 * 512);
+            let at = data + (first - 2) * per_cluster;
+            const { assert!(size_of::<Block>() == 512 && align_of::<Block>() == 1) };
+            // SAFETY: um `Block` são os 512 bytes de um setor, sem alinhamento.
+            let blocks = unsafe {
+                core::slice::from_raw_parts_mut(whole.as_mut_ptr().cast::<Block>(), len / 512)
+            };
+            if !blocks.is_empty() && !self.read_sectors(at, blocks) {
+                return None;
+            }
+            if !rest.is_empty() {
+                let last = self.sector(at + (len / 512) as u32)?;
+                rest.copy_from_slice(&last[..rest.len()]);
+            }
+            got += len;
+        }
+        Some(())
     }
 
     pub fn sectors(&self) -> u32 {
@@ -307,28 +449,11 @@ impl<D: DelayNs + Copy> Card<D> {
         let buf = space
             .get_mut(start..start + size)
             .ok_or(LoadError::TooBig)?;
-        let short = game.short.as_ref().ok_or(LoadError::Card)?;
-        let card = |_| LoadError::Card;
-        let volume = self.volumes.open_volume(VolumeIdx(0)).map_err(card)?;
-        let root = volume.open_root_dir().map_err(card)?;
-        let folder;
-        let dir = if game.in_folder {
-            folder = root.open_dir(game.system.folder()).map_err(card)?;
-            &folder
-        } else {
-            &root
-        };
-        let file = dir.open_file_in_dir(short, Mode::ReadOnly).map_err(card)?;
-        // em pedaços de 64 KB: de vez em quando uma leitura demora segundos, e a placa tem que dizer
-        // que está viva antes dos 8 s da rede de segurança (`main.rs`)
-        let mut got = 0;
-        while got < size {
-            crate::alive();
-            match file.read(&mut buf[got..size.min(got + 0x1_0000)]) {
-                Ok(0) | Err(_) => return Err(LoadError::Card),
-                Ok(n) => got += n,
-            }
-        }
+        let short = game.short.ok_or(LoadError::Card)?;
+        let entry = self.in_dir(game.folder(), |dir| dir.find_directory_entry(short).ok());
+        let entry = entry.filter(|e| e.size == game.size);
+        self.read_whole(&entry.ok_or(LoadError::Card)?, buf)
+            .ok_or(LoadError::Card)?;
         Ok(&buf[header..])
     }
 }
@@ -341,6 +466,17 @@ pub struct ReadError;
 const HOME: &str = "PMISTER";
 
 impl<D: DelayNs + Copy> Card<D> {
+    /// Abre uma pasta (vazio: a raiz) para `f`. `None` também se ela não existe.
+    fn in_dir<T>(&self, folder: &str, f: impl FnOnce(&Dir<D>) -> Option<T>) -> Option<T> {
+        let volume = self.volumes.open_volume(VolumeIdx(0)).ok()?;
+        let root = volume.open_root_dir().ok()?;
+        if folder.is_empty() {
+            f(&root)
+        } else {
+            f(&root.open_dir(folder).ok()?)
+        }
+    }
+
     /// Lê `name` de [`HOME`] para `buf` e devolve o tamanho; `Ok(None)` se não existe. Com erro
     /// (o cartão falhou, ou não cabe) quem chama não deve gravar por cima.
     pub fn read(&self, name: &str, buf: &mut [u8]) -> Result<Option<usize>, ReadError> {
@@ -354,45 +490,296 @@ impl<D: DelayNs + Copy> Card<D> {
             Err(embedded_sdmmc::Error::NotFound) => return Ok(None),
             Err(_) => return Err(ReadError),
         };
-        let file = match home.open_file_in_dir(name, Mode::ReadOnly) {
-            Ok(file) => file,
-            Err(embedded_sdmmc::Error::NotFound) => return Ok(None),
-            Err(_) => return Err(ReadError),
-        };
-        let size = file.length() as usize;
-        let buf = buf.get_mut(..size).ok_or(ReadError)?;
-        let mut got = 0;
-        while got < size {
-            match file.read(&mut buf[got..]) {
-                Ok(0) | Err(_) => return Err(ReadError),
-                Ok(n) => got += n,
+        match home.find_directory_entry(name) {
+            Ok(entry) => {
+                let size = entry.size as usize;
+                let buf = buf.get_mut(..size).ok_or(ReadError)?;
+                self.read_whole(&entry, buf).ok_or(ReadError)?;
+                Ok(Some(size))
             }
+            Err(embedded_sdmmc::Error::NotFound) => Ok(None),
+            Err(_) => Err(ReadError),
         }
-        Ok(Some(size))
     }
 
-    /// Grava `data` em `name` dentro de [`HOME`]. Com `in_place` escreve por cima, sem zerar o
-    /// arquivo antes (um save tem tamanho fixo, e desligar no meio não o deixa vazio).
-    pub fn write(&self, name: &str, data: &[u8], in_place: bool) -> bool {
-        let done = || -> Option<()> {
-            let volume = self.volumes.open_volume(VolumeIdx(0)).ok()?;
-            let root = volume.open_root_dir().ok()?;
+    /// Grava `data` em `name` dentro de [`HOME`].
+    pub fn write(&self, name: &str, data: &[u8]) -> bool {
+        self.make_home()
+            && self
+                .in_dir(HOME, |home| {
+                    let file = home
+                        .open_file_in_dir(name, Mode::ReadWriteCreateOrTruncate)
+                        .ok()?;
+                    file.write(data).ok()?;
+                    file.close().ok()
+                })
+                .is_some()
+    }
+
+    fn make_home(&self) -> bool {
+        self.in_dir("", |root| {
             if root.open_dir(HOME).is_err() {
                 root.make_dir_in_dir(HOME).ok()?;
             }
-            let home = root.open_dir(HOME).ok()?;
-            let mode = if in_place {
-                Mode::ReadWriteCreateOrAppend
-            } else {
-                Mode::ReadWriteCreateOrTruncate
-            };
-            let file = home.open_file_in_dir(name, mode).ok()?;
+            Some(())
+        })
+        .is_some()
+    }
+
+    // ---- os saves
+
+    /// Procura o save do jogo de soma `id`: ao lado da ROM, com o nome dela, ou na pasta da placa,
+    /// onde eles ficavam antes. O que ainda está lá vai para o lado da ROM.
+    pub fn find_save(&self, game: Option<&Game>, id: u32) -> Save {
+        let mut base = *b"00000000";
+        for (k, b) in base.iter_mut().enumerate() {
+            *b = b"0123456789ABCDEF"[(id >> (28 - 4 * k) & 15) as usize];
+        }
+        let mut save = Save {
+            base,
+            rom: game.and_then(|g| Some((g.folder(), g.short?))),
+            found: None,
+        };
+        save.found = self.save_beside(&save);
+        if save.found.is_none() {
+            let short = save.short();
+            let old = self.in_dir(HOME, |home| home.find_directory_entry(short).ok());
+            if let Some(old) = old {
+                save.found = Some((HOME, short));
+                if self.place(&mut save, Some(&old)) {
+                    log!("save: foi da pasta {} para o lado da rom", HOME);
+                }
+            }
+        }
+        save
+    }
+
+    /// O save que está ao lado da ROM, se há um: o que tem o nome dela (o PC pode tê-lo posto ali)
+    /// ou o que a placa fez antes de alguém trocar o nome da ROM.
+    fn save_beside(&self, save: &Save) -> Option<(&'static str, ShortFileName)> {
+        let (folder, _) = save.rom?;
+        let mut buf = [0; 256];
+        let wanted = self.long_save_name(save, &mut buf)?;
+        let (mut named, mut made) = (None, None);
+        self.each(folder, |entry, long| {
+            if long.is_some_and(|l| l.eq_ignore_ascii_case(wanted)) {
+                named = Some(entry.name);
+                return ControlFlow::Break(());
+            }
+            if entry.name == save.short() {
+                made = Some(entry.name);
+            }
+            ControlFlow::Continue(())
+        })?;
+        Some((folder, named.or(made)?))
+    }
+
+    /// "Nome da ROM.sav"
+    fn long_save_name<'a>(&self, save: &Save, out: &'a mut [u8; 256]) -> Option<&'a str> {
+        let (folder, rom) = save.rom?;
+        let (mut name, mut len) = ([0; 256], 0);
+        self.each(folder, |entry, long| {
+            if entry.name != rom {
+                return ControlFlow::Continue(());
+            }
+            let mut short = [0; 12];
+            let long = long.unwrap_or_else(|| plain(&entry.name, &mut short));
+            name[..long.len()].copy_from_slice(long.as_bytes());
+            len = long.len();
+            ControlFlow::Break(())
+        })?;
+        longname::save_name(core::str::from_utf8(&name[..len]).ok()?, out).filter(|_| len > 0)
+    }
+
+    /// Passa pelos arquivos de uma pasta, com o nome longo de cada um, se tem.
+    fn each(
+        &self,
+        folder: &str,
+        f: impl FnMut(&DirEntry, Option<&str>) -> ControlFlow<()>,
+    ) -> Option<()> {
+        let mut storage = [0u8; 256];
+        let mut lfn = LfnBuffer::new(&mut storage);
+        self.in_dir(folder, |dir| dir.iterate_dir_lfn(&mut lfn, f).ok())
+    }
+
+    /// Cria o arquivo do save ao lado da ROM, vazio ou, com `old`, com os dados do arquivo antigo,
+    /// que sai de onde estava.
+    ///
+    /// A biblioteca só cria nomes 8.3. As entradas do nome longo têm que vir seguidas na pasta, logo
+    /// antes da do arquivo: daqui saem arquivos vazios, um por lugar livre, até haver uma sequência
+    /// que chegue, e as entradas deles viram as do nome e a do save.
+    fn place(&self, save: &mut Save, old: Option<&DirEntry>) -> bool {
+        /// tentativas até desistir: uma pasta com muitos buracos de arquivos apagados
+        const MOST: usize = 64;
+        let Some((folder, _)) = save.rom else {
+            return false;
+        };
+        let mut buf = [0; 256];
+        let mut short = *b"00000000SAV";
+        short[..8].copy_from_slice(&save.base);
+        let mut entries = [[0; 32]; longname::MOST];
+        let Some(parts) = self
+            .long_save_name(save, &mut buf)
+            .and_then(|name| longname::entries(name, &short, &mut entries))
+        else {
+            return false;
+        };
+        let spare = |k: usize| {
+            let mut name = *b"PM00.TMP";
+            (name[2], name[3]) = (b'0' + (k / 10) as u8, b'0' + (k % 10) as u8);
+            name
+        };
+        let mut places = [(0u32, 0usize); longname::MOST + 1];
+        let (mut run, mut made) = (0, 0);
+        let placed = self
+            .in_dir(folder, |dir| {
+                while run <= parts && made < MOST {
+                    let name = spare(made);
+                    let name = core::str::from_utf8(&name).ok()?;
+                    made += 1;
+                    let file = dir.open_file_in_dir(name, Mode::ReadWriteCreateOrTruncate);
+                    file.ok()?.close().ok()?;
+                    let e = dir.find_directory_entry(name).ok()?;
+                    let at = (e.entry_block.0, e.entry_offset as usize);
+                    let next = |(block, offset)| {
+                        at == (block, offset + 32) || at == (block + 1, 0) && offset == 480
+                    };
+                    run = if run > 0 && next(places[run - 1]) {
+                        run + 1
+                    } else {
+                        1
+                    };
+                    places[run - 1] = at;
+                }
+                (run > parts).then_some(())
+            })
+            .and_then(|()| {
+                // a entrada do arquivo por último: sem ela as outras não valem nada
+                let from = match old {
+                    Some(old) => Some(self.sector(old.entry_block.0)?),
+                    None => None,
+                };
+                for k in 0..=parts {
+                    let (block, offset) = places[k];
+                    let mut sector = [Block::new()];
+                    sector[0].contents = self.sector(block)?;
+                    let entry = &mut sector[0].contents[offset..offset + 32];
+                    if k < parts {
+                        entry.copy_from_slice(&entries[k]);
+                    } else {
+                        if let (Some(from), Some(old)) = (from, old) {
+                            let at = old.entry_offset as usize;
+                            entry.copy_from_slice(&from[at..at + 32]);
+                        }
+                        entry[11] = 0x20; // um arquivo comum
+                        entry[..11].copy_from_slice(&short);
+                    }
+                    if !self.write_sectors(block, &sector) {
+                        return None;
+                    }
+                }
+                self.save_beside(save)
+            });
+        // o que sobrou dos arquivos vazios
+        let kept = if placed.is_some() { parts + 1 } else { 0 };
+        self.in_dir(folder, |dir| {
+            for k in 0..made - kept {
+                let name = spare(k);
+                let _ = dir.delete_entry_in_dir(core::str::from_utf8(&name).ok()?);
+            }
+            Some(())
+        });
+        if placed.is_none() {
+            log!("save: nao deu para criar ao lado da rom");
+            return false;
+        }
+        // os dados já são do arquivo novo: do antigo sai só a entrada
+        if let (Some(_), Some((at, name))) = (old, save.found) {
+            self.in_dir(at, |dir| dir.delete_entry_in_dir(name).ok());
+        }
+        save.found = placed;
+        true
+    }
+
+    /// Lê o save para `ram`. `Ok(false)`: ainda não há nada gravado. Com erro (não deu para ler, ou
+    /// o tamanho é outro) quem chama não deve gravar por cima.
+    pub fn read_save(&self, save: &Save, ram: &mut [u8]) -> Result<bool, ReadError> {
+        let Some((folder, name)) = save.found else {
+            return Ok(false);
+        };
+        let entry = self
+            .in_dir(folder, |dir| dir.find_directory_entry(name).ok())
+            .ok_or(ReadError)?;
+        // criado, e a placa desligou antes de gravar
+        if entry.size == 0 {
+            return Ok(false);
+        }
+        if entry.size as usize != ram.len() {
+            return Err(ReadError);
+        }
+        self.read_whole(&entry, ram).map(|()| true).ok_or(ReadError)
+    }
+
+    /// Grava o save, por cima do que está lá: o tamanho é sempre o mesmo, e desligar no meio não o
+    /// deixa vazio.
+    pub fn write_save(&self, save: &mut Save, data: &[u8]) -> bool {
+        if save.found.is_none() && !self.place(save, None) {
+            if !self.make_home() {
+                return false;
+            }
+            save.found = Some((HOME, save.short()));
+        }
+        let Some((folder, name)) = save.found else {
+            return false;
+        };
+        self.in_dir(folder, |dir| {
+            let file = dir
+                .open_file_in_dir(name, Mode::ReadWriteCreateOrAppend)
+                .ok()?;
             file.seek_from_start(0).ok()?;
             file.write(data).ok()?;
             file.close().ok()
-        };
-        done().is_some()
+        })
+        .is_some()
     }
+}
+
+/// O arquivo do save de um jogo.
+pub struct Save {
+    /// o nome curto dele, sem a extensão: a soma de verificação da ROM
+    base: [u8; 8],
+    /// a pasta da ROM e o nome dela; `None` se ela não veio do cartão
+    rom: Option<(&'static str, ShortFileName)>,
+    /// a pasta e o nome do arquivo, se ele existe
+    found: Option<(&'static str, ShortFileName)>,
+}
+
+impl Save {
+    fn short(&self) -> ShortFileName {
+        let mut name = *b"00000000.SAV";
+        name[..8].copy_from_slice(&self.base);
+        let name = core::str::from_utf8(&name).unwrap_or("");
+        // INFALLIBLE: oito dígitos e "SAV" são sempre um nome 8.3
+        ShortFileName::create_from_str(name).unwrap_or(ShortFileName::this_dir())
+    }
+}
+
+impl core::fmt::Display for Save {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        match self.found {
+            Some((folder, name)) => write!(f, "{folder}/{name}"),
+            None => f.write_str("sem arquivo"),
+        }
+    }
+}
+
+/// O nome 8.3 como se escreve, BASE.EXT.
+fn plain<'a>(name: &ShortFileName, out: &'a mut [u8; 12]) -> &'a str {
+    let (base, ext) = (name.base_name(), name.extension());
+    out[..base.len()].copy_from_slice(base);
+    out[base.len()] = b'.';
+    out[base.len() + 1..base.len() + 1 + ext.len()].copy_from_slice(ext);
+    core::str::from_utf8(&out[..base.len() + 1 + ext.len()]).unwrap_or("")
 }
 
 /// Acrescenta a `games`, a partir da posição `n`, os jogos de `system` de uma pasta.
@@ -417,13 +804,7 @@ fn scan<B: BlockDevice>(
         let mut short = [0u8; 12];
         let name = match long {
             Some(long) => long,
-            None => {
-                let (base, ext) = (entry.name.base_name(), entry.name.extension());
-                short[..base.len()].copy_from_slice(base);
-                short[base.len()] = b'.';
-                short[base.len() + 1..base.len() + 1 + ext.len()].copy_from_slice(ext);
-                core::str::from_utf8(&short[..base.len() + 1 + ext.len()]).unwrap_or("")
-            }
+            None => plain(&entry.name, &mut short),
         };
         if !catalog::accepts(system, name) {
             return ControlFlow::Continue(());

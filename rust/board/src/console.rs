@@ -442,7 +442,7 @@ impl Resampler {
             };
             let b = mono(&samples[k]);
             let part = (self.at & 0xFFFF) as i32;
-            chunk[n] = (a + ((b - a) * (part >> 2) >> 14)) as i16;
+            chunk[n] = (a + (((b - a) * (part >> 2)) >> 14)) as i16;
             n += 1;
             if n == chunk.len() {
                 video::push_sound(&chunk);

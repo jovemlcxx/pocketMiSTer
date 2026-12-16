@@ -525,6 +525,7 @@ fn main() -> ! {
             list,
             index: k,
             title,
+            file: game,
             rom,
             pad1: &mut pad1,
             pad2: &mut pad2,
@@ -622,8 +623,7 @@ impl Store<'_> {
             return;
         };
         let mut text = store_text(tail);
-        let ok =
-            ui.save(list, &mut text).is_ok() && card.write(CONFIG, &text.buf[..text.len], false);
+        let ok = ui.save(list, &mut text).is_ok() && card.write(CONFIG, &text.buf[..text.len]);
         log!(
             "ajustes: {} ({} bytes)",
             if ok { "gravados" } else { "nao gravaram" },
@@ -682,10 +682,10 @@ impl core::fmt::Write for Text<'_> {
     }
 }
 
-/// O save de um jogo com bateria: a RAM do cartucho num arquivo com o nome tirado da ROM.
+/// O save de um jogo com bateria: a RAM do cartucho num arquivo ao lado da ROM.
 struct Battery {
     /// `None`: o jogo não tem bateria, não há cartão ou o save não deu para ler
-    name: Option<[u8; 12]>,
+    file: Option<sd::Save>,
     /// a soma da RAM que está no cartão, e a vista na última conferida
     saved: u32,
     seen: u32,
@@ -693,36 +693,26 @@ struct Battery {
 
 impl Battery {
     /// Lê o save para `ram`, a RAM com bateria do cartucho (vazia se ele não tem).
-    fn load(store: &Store, ram: &mut [u8], rom: &[u8]) -> Self {
+    fn load(store: &Store, ram: &mut [u8], rom: &[u8], game: Option<&sd::Game>) -> Self {
         let mut battery = Battery {
-            name: None,
+            file: None,
             saved: 0,
             seen: 0,
         };
         let Some(card) = store.card.filter(|_| !ram.is_empty()) else {
             return battery;
         };
-        let mut name = Text {
-            buf: &mut [0; 12],
-            len: 0,
-        };
-        let id = trial::digest(trial::DIGEST, rom);
-        if core::fmt::Write::write_fmt(&mut name, format_args!("{id:08X}.SAV")).is_err() {
-            return battery;
-        }
-        let mut file = [0; 12];
-        file.copy_from_slice(name.buf);
-        let name = core::str::from_utf8(&file).unwrap_or("");
-        match card.read(name, ram) {
-            Ok(Some(len)) if len == ram.len() => log!("save: {} lido", name),
-            Ok(None) => log!("save: {} ainda nao existe", name),
-            _ => {
-                log!("save: {} nao serve; nada sera gravado", name);
+        let file = card.find_save(game, trial::digest(trial::DIGEST, rom));
+        match card.read_save(&file, ram) {
+            Ok(true) => log!("save: {} lido", file),
+            Ok(false) => log!("save: este jogo ainda nao tem"),
+            Err(_) => {
+                log!("save: {} nao serve; nada sera gravado", file);
                 ram.fill(0);
                 return battery;
             }
         }
-        battery.name = Some(file);
+        battery.file = Some(file);
         battery.saved = trial::digest(trial::DIGEST, ram);
         battery.seen = battery.saved;
         battery
@@ -731,7 +721,7 @@ impl Battery {
     /// Grava se a RAM mudou. Com `settled` espera ela ficar igual de uma chamada para a outra: um
     /// jogo que usa essa RAM o tempo todo não pode travar a cada segundo para gravar.
     fn save(&mut self, store: &Store, ram: &[u8], settled: bool) {
-        let (Some(card), Some(file)) = (store.card, self.name) else {
+        let (Some(card), Some(file)) = (store.card, &mut self.file) else {
             return;
         };
         let now = trial::digest(trial::DIGEST, ram);
@@ -740,12 +730,11 @@ impl Battery {
         if now == self.saved || settled && !steady {
             return;
         }
-        let name = core::str::from_utf8(&file).unwrap_or("");
-        if card.write(name, ram, true) {
+        if card.write_save(file, ram) {
             self.saved = now;
-            log!("save: {} gravado", name);
+            log!("save: {} gravado", file);
         } else {
-            log!("save: {} nao gravou", name);
+            log!("save: {} nao gravou", file);
         }
     }
 }
@@ -886,6 +875,8 @@ struct Session<'a, P1, P2> {
     /// a posição do jogo em `list`
     index: usize,
     title: &'a str,
+    /// o arquivo dele no cartão
+    file: Option<&'a sd::Game>,
     rom: &'static [u8],
     pad1: &'a mut P1,
     pad2: &'a mut P2,
@@ -910,7 +901,7 @@ where
         );
         self.ui.played(self.index);
         self.store.settings(self.ui, self.list);
-        let mut battery = Battery::load(self.store, game.battery(), self.rom);
+        let mut battery = Battery::load(self.store, game.battery(), self.rom, self.file);
         self.play(&mut game, &mut battery);
         game.leave();
         None

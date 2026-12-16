@@ -977,7 +977,9 @@ static DOING: AtomicU32 = AtomicU32::new(u32::MAX);
 /// deles só podem mudar em [`Work::Rest`]. A fila do console tem que estar vazia.
 pub fn set_work(work: Work) {
     WORK.store(work as u32, Ordering::SeqCst);
-    while DOING.load(Ordering::SeqCst) != work as u32 {}
+    while DOING.load(Ordering::SeqCst) != work as u32 {
+        core::hint::spin_loop();
+    }
 }
 
 /// O laço do núcleo 1 por baixo das interrupções do vídeo.
@@ -993,7 +995,7 @@ fn help() -> ! {
             unsafe {
                 let ram = crate::console::snes_ram();
                 let snes = (&raw const (*ram).snes).cast::<snes_core::Snes>();
-                let painter = &mut *(&raw mut (*ram).painter);
+                let painter = &mut (*ram).painter;
                 snes_core::ppu::Ppu::help_other(&raw const (*snes).bus.ppu, painter);
             }
         }
