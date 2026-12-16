@@ -76,6 +76,9 @@ ilustrações pertencem aos seus donos, e não fazem parte da licença do projet
 
 <img src="docs/images/covers.jpg" width="760" alt="Quatro capas, de Metroid, Kirby's Adventure, Probotector e Castlevania, cada uma com a descrição do jogo na aba">
 
+Para fazer as suas, há um [modelo em PSD](docs/modelo-de-capas.psd) com quatro capas por folha A4 a 300 dpi. Ele traz o layout
+e os textos em camadas, com espaços em branco no lugar das artes e marcas. A fonte usada é a Noto Sans CJK.
+
 ## Requisitos
 
 - Uma Waveshare RP2350-PiZero, que já vem com 16 MB de flash, entrada de micro SD e saída mini HDMI.
