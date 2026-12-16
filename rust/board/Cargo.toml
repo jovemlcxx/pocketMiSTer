@@ -4,10 +4,11 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 license = "GPL-3.0-or-later"
-description = "Firmware do pocketMiSTer para a Waveshare RP2350-PiZero: núcleo NES, DVI pelo PIO, cartão SD e dois controles"
+description = "Firmware do pocketMiSTer para a Waveshare RP2350-PiZero: núcleos de NES e SNES, DVI pelo PIO, cartão SD e dois controles"
 
 [dependencies]
 nes-core = { path = "../nes-core" }
+snes-core = { path = "../snes-core" }
 rp235x-hal = { version = "0.3", features = ["binary-info", "critical-section-impl", "rt"] }
 cortex-m = "0.7"
 cortex-m-rt = { version = "0.7.5", features = ["set-msplim"] }

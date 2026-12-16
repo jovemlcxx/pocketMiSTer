@@ -7,13 +7,11 @@
 //! `target/mesen/snes/`, para olhar o que os números não dizem.
 
 use crate::roms;
-use nes_core::nes::pad;
 use nes_core::trial;
 use snes_core::bus::PAGES;
 use snes_core::line::{H, Screen, W};
-use snes_core::ppu::Objects;
 use snes_core::queue::Painter;
-use snes_core::{Memory, Snes, cart};
+use snes_core::{Memory, Parts, Snes, cart};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,19 +21,6 @@ const LUA: &str = include_str!("snes.lua");
 const SHOT: usize = 100;
 /// até quantos quadros de distância um jogo pode estar do Mesen
 const DRIFT: usize = 30;
-
-/// o botão do roteiro, o bit dele no controle do SNES e o nome no Mesen
-const BUTTONS: [(u8, u16, &str); 7] = [
-    (pad::A, 0x8000, "b"),
-    (pad::B, 0x4000, "y"),
-    (pad::START, 0x1000, "start"),
-    (pad::UP, 0x0800, "up"),
-    (pad::DOWN, 0x0400, "down"),
-    (pad::LEFT, 0x0200, "left"),
-    (pad::RIGHT, 0x0100, "right"),
-];
-/// o A, que muitos menus pedem, junto com o Start
-const CONFIRM: u16 = 0x0080;
 
 type Image = Vec<[u16; W]>;
 
@@ -66,7 +51,7 @@ pub fn with_console<T>(data: &[u8], play: impl FnOnce(&mut Snes) -> T) -> Result
     let (mut wram, w) = aligned(0x2_0000);
     let (mut sram, s) = aligned(0x2_0000);
     let (mut vram, mut aram) = (Box::new([0; 0x8000]), Box::new([0; 0x1_0000]));
-    let (mut map, mut objects) = (Box::new([0; PAGES]), Box::new(Objects::EMPTY));
+    let (mut map, mut parts) = (Box::new([0; PAGES]), Box::new(Parts::new()));
     let mut screen = Box::new(Screen::BLACK);
     let wram = (&mut wram[w..w + 0x2_0000]).try_into();
     let mut snes = Snes::new(Memory {
@@ -76,18 +61,11 @@ pub fn with_console<T>(data: &[u8], play: impl FnOnce(&mut Snes) -> T) -> Result
         aram: &mut aram,
         sram: &mut sram[s..s + 0x2_0000],
         map: &mut map,
-        objects: &mut objects,
+        parts: &mut parts,
         screen: &mut screen,
     })
     .map_err(|e| format!("não abre no snes-core ({e:?})"))?;
     Ok(play(&mut snes))
-}
-
-fn buttons(f: u32) -> u16 {
-    let held = trial::buttons(f);
-    BUTTONS.iter().filter(|b| held & b.0 != 0).fold(0, |m, b| {
-        m | b.1 | if b.0 == pad::START { CONFIRM } else { 0 }
-    })
 }
 
 fn ours(data: &[u8], frames: usize) -> Result<Run, String> {
@@ -124,7 +102,7 @@ fn play(snes: &mut Snes, frames: usize) -> Run {
         shots: Vec::new(),
     };
     for f in 0..frames {
-        snes.bus.pads[0] = buttons(f as u32);
+        snes.bus.pads[0] = trial::snes_buttons(f as u32);
         snes.run_frame();
         snes.bus.ppu.settle();
         snes.bus.spc.dsp.n = 0;
@@ -170,8 +148,11 @@ fn parse(text: &str, shots: &[u8], frames: usize) -> Option<Run> {
 fn reference(dir: &Path, rom: &Path, data: &[u8], frames: usize, k: usize) -> Result<Run, String> {
     let mut holds: Vec<(&str, usize, usize)> = Vec::new();
     for f in 0..frames {
-        let held = buttons(f as u32);
-        let names = BUTTONS.iter().map(|b| (b.1, b.2)).chain([(CONFIRM, "a")]);
+        let held = trial::snes_buttons(f as u32);
+        let names = trial::SNES_BUTTONS
+            .iter()
+            .map(|b| (b.1, b.2))
+            .chain([(trial::SNES_CONFIRM, "a")]);
         for (_, name) in names.filter(|b| held & b.0 != 0) {
             match holds.iter_mut().rev().find(|h| h.0 == name) {
                 Some(h) if h.2 == f => h.2 += 1,

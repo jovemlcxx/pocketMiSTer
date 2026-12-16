@@ -159,8 +159,8 @@ pub struct Ppu<'a> {
     objects_old: bool,
     pub screen: &'a mut Screen,
     /// as linhas à espera de um dos dois núcleos, e o pintor deste
-    pub queue: Queue,
-    painter: Painter,
+    pub queue: &'a mut Queue,
+    painter: &'a mut Painter,
     /// desenhar ou só emular (para pular quadros)
     pub drawing: bool,
     vblank: bool,
@@ -194,6 +194,8 @@ impl<'a> Ppu<'a> {
     pub fn new(
         vram: &'a mut [u16; 0x8000],
         objects: &'a mut Objects,
+        queue: &'a mut Queue,
+        painter: &'a mut Painter,
         screen: &'a mut Screen,
     ) -> Self {
         Ppu {
@@ -204,8 +206,8 @@ impl<'a> Ppu<'a> {
             objects,
             objects_old: true,
             screen,
-            queue: Queue::new(),
-            painter: Painter::NEW,
+            queue,
+            painter,
             drawing: true,
             vblank: false,
             vram_at: 0,
@@ -302,7 +304,7 @@ impl<'a> Ppu<'a> {
         // dois primeiros, e antes disso espera a fila esvaziar (`settle`).
         let drew = unsafe {
             self.queue.paint(
-                &mut self.painter,
+                self.painter,
                 self.vram.all(),
                 &raw const *self.objects,
                 &raw mut *self.screen,
@@ -321,7 +323,7 @@ impl<'a> Ppu<'a> {
     pub unsafe fn help_other(ppu: *const Ppu, painter: &mut Painter) -> bool {
         // SAFETY: garantido por quem chama.
         unsafe {
-            let queue = &(*ppu).queue;
+            let queue = &*(&raw const (*ppu).queue).cast::<*const Queue>().read();
             let vram = (*ppu).vram.all();
             let objects = (&raw const (*ppu).objects).cast::<*const Objects>().read();
             let screen = (&raw const (*ppu).screen).cast::<*mut Screen>().read();

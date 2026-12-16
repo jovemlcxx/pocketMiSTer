@@ -101,11 +101,12 @@ fn items(entries: &[Entry], system: System) -> Vec<Item<'_>> {
     let mut v: Vec<Item> = entries
         .iter()
         .map(|e| Item {
+            system,
             name: &e.name,
             tipo: e.tipo,
         })
         .collect();
-    catalog::sort_items(system, &mut v);
+    catalog::sort_items(&mut v);
     v
 }
 
@@ -212,6 +213,7 @@ pub fn simulate(args: &[String]) -> Result<bool, String> {
     let list = items(&root, System::Nes);
     let hb = read_folder(System::Nes, &sd.join("nes/Homebrew"), false)?;
     let homebrew_list = items(&hb, System::Nes);
+    let order: Vec<u16> = (0..list.len().max(homebrew_list.len()) as u16).collect();
     let game = game_frame();
     for lang in [Language::PtBr, Language::En] {
         let tx = lang.texts();
@@ -234,9 +236,10 @@ pub fn simulate(args: &[String]) -> Result<bool, String> {
         let mut t = Box::<Canvas>::default();
         let sel = 2.min(list.len().saturating_sub(1));
         let folder = Folder {
-            system: System::Nes,
+            system: Some(System::Nes),
             subfolder: None,
             items: &list,
+            order: &order[..list.len()],
             sel,
             top: 0,
             strip_tags: true,
@@ -247,9 +250,10 @@ pub fn simulate(args: &[String]) -> Result<bool, String> {
         // 3. subpasta Homebrew
         let mut t = Box::<Canvas>::default();
         let folder = Folder {
-            system: System::Nes,
+            system: Some(System::Nes),
             subfolder: Some("Homebrew"),
             items: &homebrew_list,
+            order: &order[..homebrew_list.len()],
             sel: 1,
             top: 0,
             strip_tags: true,
@@ -377,6 +381,7 @@ fn options(out_dir: &Path, sd: &Path, list: &[Item]) -> Result<(), String> {
         std::fs::read_to_string(sd.join("pocketmister/favorites.txt")).unwrap_or_default();
     let fav = |i: &Item| favorites.lines().any(|l| l.ends_with(i.name));
     let default_bg = background(sd);
+    let order: Vec<u16> = (0..list.len() as u16).collect();
     let sel = 2.min(list.len().saturating_sub(1));
 
     let mut color_sheet = Vec::new();
@@ -384,9 +389,10 @@ fn options(out_dir: &Path, sd: &Path, list: &[Item]) -> Result<(), String> {
         let mut t = Box::<Canvas>::default();
         theme::apply(&mut t.palette, e);
         let folder = Folder {
-            system: System::Nes,
+            system: Some(System::Nes),
             subfolder: None,
             items: list,
+            order: &order,
             sel,
             top: 0,
             strip_tags: true,

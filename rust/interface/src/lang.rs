@@ -55,6 +55,7 @@ pub struct Texts {
     pub copy_to: &'static str,
     // avisos
     pub mapper: &'static str,
+    pub chip: &'static str,
     pub not_supported: &'static str,
     pub needs: &'static str,
     pub inside: &'static str,
@@ -116,6 +117,7 @@ pub const PT_BR: Texts = Texts {
     no_games: "Nenhum jogo aqui",
     copy_to: "Copie as ROMs para ",
     mapper: "Mapper ",
+    chip: "Chip ",
     not_supported: " ainda nao suportado",
     needs: "Precisa de ",
     inside: " em ",
@@ -175,6 +177,7 @@ pub const EN: Texts = Texts {
     no_games: "No games here",
     copy_to: "Copy your ROMs to ",
     mapper: "Mapper ",
+    chip: "Chip ",
     not_supported: " not supported yet",
     needs: "Needs ",
     inside: " in ",

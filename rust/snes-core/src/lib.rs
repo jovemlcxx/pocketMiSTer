@@ -30,4 +30,4 @@ pub mod queue;
 pub mod snes;
 pub mod spc;
 
-pub use snes::{Memory, Snes};
+pub use snes::{Memory, Parts, Snes};

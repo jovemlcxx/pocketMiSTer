@@ -48,7 +48,7 @@ fn glyph(c: char) -> &'static [u8; 8] {
 
 /// Escreve `s` num quadro do NES (`cor` é uma das 64 do console), para o que vai por cima do
 /// jogo pelo caminho dele.
-pub fn nes_text(fb: &mut [[u8; 256]; 240], x: usize, y: usize, s: &str, color: u8) {
+pub fn game_text<P: Copy>(fb: &mut [[P; 256]], x: usize, y: usize, s: &str, color: P) {
     for (i, c) in s.chars().enumerate() {
         let x = x + 8 * i;
         if x + 8 > 256 {
@@ -262,6 +262,23 @@ impl Canvas {
         }
     }
 
+    /// O quadro do SNES (15 bits por ponto) na tela 4:3 toda, com as 64 cores do NES trocadas por
+    /// 4 níveis de cada componente: é o fundo escurecido do menu do jogo.
+    pub fn snes_image(&mut self, px: &[[u16; 256]]) {
+        for (k, c) in self.palette[..64].iter_mut().enumerate() {
+            *c = [k, k >> 2, k >> 4].map(|v| (v & 3) as u8 * 85);
+        }
+        let top = (HEIGHT - px.len().min(HEIGHT)) / 2;
+        self.px[..top].fill([0; WIDTH]);
+        self.px[top + px.len()..].fill([0; WIDTH]);
+        for (l, src) in self.px[top..].iter_mut().zip(px) {
+            for (x, d) in l.iter_mut().enumerate() {
+                let c = src[x * 256 / WIDTH];
+                *d = (c >> 3 & 3 | c >> 6 & 0xC | c >> 9 & 0x30) as u8;
+            }
+        }
+    }
+
     /// A imagem do NES (256x240, índices 0-63) na tela inteira, que é 4:3.
     pub fn nes_image(&mut self, fb: &[[u8; 256]; 240]) {
         for (l, src) in self.px.iter_mut().zip(fb.iter()) {
@@ -275,6 +292,19 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snes_image_fills_the_4x3_screen() {
+        let mut t = Canvas::default();
+        let mut px = [[0u16; 256]; 224];
+        px[0][0] = 31;
+        px[223][255] = 31 << 10;
+        t.snes_image(&px);
+        let color = |y: usize, x: usize| t.palette[usize::from(t.px[y][x])];
+        assert_eq!(color(8, 0), [255, 0, 0]);
+        assert_eq!(color(231, 319), [0, 0, 255]);
+        assert_eq!((color(0, 0), color(239, 319)), ([0; 3], [0; 3]));
+    }
 
     #[test]
     fn nes_image_fills_the_4x3_screen() {

@@ -33,6 +33,31 @@ pub fn buttons(f: u32) -> u8 {
         .fold(0, |m, (b, _, _)| m | b)
 }
 
+/// Para um jogo de SNES: o botão do roteiro, o bit dele no registrador do console e o nome no Mesen.
+pub const SNES_BUTTONS: [(u8, u16, &str); 7] = [
+    (pad::A, 0x8000, "b"),
+    (pad::B, 0x4000, "y"),
+    (pad::START, 0x1000, "start"),
+    (pad::UP, 0x0800, "up"),
+    (pad::DOWN, 0x0400, "down"),
+    (pad::LEFT, 0x0200, "left"),
+    (pad::RIGHT, 0x0100, "right"),
+];
+/// o A, que muitos menus pedem, junto com o Start
+pub const SNES_CONFIRM: u16 = 0x0080;
+
+/// [`buttons`] para um jogo de SNES, no formato do registrador do console.
+pub fn snes_buttons(f: u32) -> u16 {
+    let held = buttons(f);
+    let on = SNES_BUTTONS.iter().filter(|b| held & b.0 != 0);
+    let confirm = if held & pad::START != 0 {
+        SNES_CONFIRM
+    } else {
+        0
+    };
+    on.fold(confirm, |m, b| m | b.1)
+}
+
 /// Um jogador sorteado, mas sempre o mesmo: quase sempre anda para a direita, pula e atira. A cada
 /// 20 segundos aperta Start duas vezes, que passa de um "aperte Start" e, no meio do jogo, pausa e
 /// volta.

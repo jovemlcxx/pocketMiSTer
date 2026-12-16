@@ -2,7 +2,8 @@
 //! da Waveshare). A rp235x-hal 0.3 não tem os GPIO 30-47 da RP2350B, então o SPI1 e os pinos são
 //! programados direto nos registradores, como o vídeo. FAT16/FAT32 pela `embedded-sdmmc`.
 //!
-//! Os jogos vêm de `nes/` (`docs/frontend-and-sd.md`) e, por comodidade, da raiz do cartão.
+//! Os jogos vêm de `nes/` e `snes/` (`docs/frontend-and-sd.md`) e, por comodidade, da raiz do
+//! cartão.
 //!
 //! shortcut: lista só os primeiros `MAX_GAMES` jogos e sem subpastas (o frontend ordena); as
 //! subpastas e o índice em cache vêm depois (item 12 do mapa).
@@ -28,6 +29,8 @@ const PIN_CS: usize = 43;
 const CS_BIT: u32 = 1 << (PIN_CS - 32);
 
 pub const MAX_GAMES: usize = interface::menu::MAX_GAMES;
+/// um sistema com muitos jogos não tira o lugar dos outros
+const PER_SYSTEM: usize = MAX_GAMES / System::ALL.len();
 /// a lista mostra uns 23 caracteres, já sem as etiquetas; o resto do nome não é guardado
 pub const NAME_LEN: usize = 40;
 
@@ -189,6 +192,7 @@ impl TimeSource for Clock {
 /// Um jogo do cartão: o nome para a tela e o nome 8.3 para abrir o arquivo.
 #[derive(Clone)]
 pub struct Game {
+    pub system: System,
     name: [u8; NAME_LEN],
     len: u8,
     short: Option<ShortFileName>,
@@ -198,6 +202,7 @@ pub struct Game {
 
 impl Game {
     pub const EMPTY: Game = Game {
+        system: System::Nes,
         name: [0; NAME_LEN],
         len: 0,
         short: None,
@@ -252,7 +257,7 @@ impl<D: DelayNs + Copy> Card<D> {
         Some(Card { volumes })
     }
 
-    /// Enche `games` com os jogos de `nes/` e da raiz; devolve quantos achou.
+    /// Enche `games` com os jogos da pasta de cada sistema e da raiz; devolve quantos achou.
     pub fn list(&self, games: &mut [Game; MAX_GAMES]) -> usize {
         let Ok(volume) = self.volumes.open_volume(VolumeIdx(0)) else {
             return 0;
@@ -261,25 +266,35 @@ impl<D: DelayNs + Copy> Card<D> {
             return 0;
         };
         let mut n = 0;
-        if let Ok(folder) = root.open_dir(System::Nes.folder()) {
-            n = scan(&folder, true, games, n);
+        for system in System::ALL {
+            let room = &mut games[..n + PER_SYSTEM];
+            if let Ok(folder) = root.open_dir(system.folder()) {
+                n = scan(&folder, system, true, room, n);
+            }
+            n = scan(&root, system, false, room, n);
         }
-        scan(&root, false, games, n)
+        n
     }
 
-    /// Lê o jogo inteiro para `buf` e devolve o tamanho.
-    pub fn load(&self, game: &Game, buf: &mut [u8]) -> Result<usize, LoadError> {
+    /// Lê o jogo inteiro para `space`, que começa num múltiplo de 8 KB, e o devolve. Os 512 bytes
+    /// do copiador, que alguns arquivos de SNES têm na frente, ficam antes desse múltiplo e de fora.
+    pub fn load(&self, game: &Game, space: &'static mut [u8]) -> Result<&'static [u8], LoadError> {
         let size = game.size as usize;
-        if size > buf.len() {
-            return Err(LoadError::TooBig);
-        }
+        let header = match game.system {
+            System::Snes => snes_core::cart::copier_header(size),
+            _ => 0,
+        };
+        let start = header.next_multiple_of(0x2000) - header;
+        let buf = space
+            .get_mut(start..start + size)
+            .ok_or(LoadError::TooBig)?;
         let short = game.short.as_ref().ok_or(LoadError::Card)?;
         let card = |_| LoadError::Card;
         let volume = self.volumes.open_volume(VolumeIdx(0)).map_err(card)?;
         let root = volume.open_root_dir().map_err(card)?;
         let folder;
         let dir = if game.in_folder {
-            folder = root.open_dir(System::Nes.folder()).map_err(card)?;
+            folder = root.open_dir(game.system.folder()).map_err(card)?;
             &folder
         } else {
             &root
@@ -295,7 +310,7 @@ impl<D: DelayNs + Copy> Card<D> {
                 Ok(n) => got += n,
             }
         }
-        Ok(size)
+        Ok(&buf[header..])
     }
 }
 
@@ -361,17 +376,18 @@ impl<D: DelayNs + Copy> Card<D> {
     }
 }
 
-/// Acrescenta a `games`, a partir da posição `n`, os jogos de NES de uma pasta.
+/// Acrescenta a `games`, a partir da posição `n`, os jogos de `system` de uma pasta.
 fn scan<B: BlockDevice>(
     dir: &Directory<'_, B, Clock, 4, 4, 1>,
+    system: System,
     in_folder: bool,
-    games: &mut [Game; MAX_GAMES],
+    games: &mut [Game],
     mut n: usize,
 ) -> usize {
     let mut storage = [0u8; 256];
     let mut lfn = LfnBuffer::new(&mut storage);
     let _ = dir.iterate_dir_lfn(&mut lfn, |entry, long| {
-        if n >= MAX_GAMES {
+        if n >= games.len() {
             return ControlFlow::Break(());
         }
         let a = entry.attributes;
@@ -390,12 +406,13 @@ fn scan<B: BlockDevice>(
                 core::str::from_utf8(&short[..base.len() + 1 + ext.len()]).unwrap_or("")
             }
         };
-        if !catalog::accepts(System::Nes, name) {
+        if !catalog::accepts(system, name) {
             return ControlFlow::Continue(());
         }
-        let shown = catalog::display_name(System::Nes, name, false);
+        let shown = catalog::display_name(system, name, false);
         let shown = &shown[..shown.floor_char_boundary(NAME_LEN)];
         let game = &mut games[n];
+        game.system = system;
         game.name[..shown.len()].copy_from_slice(shown.as_bytes());
         game.len = shown.len() as u8;
         game.short = Some(entry.name);

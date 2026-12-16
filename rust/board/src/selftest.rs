@@ -5,11 +5,16 @@
 //! O tempo é o do laço inteiro do jogo (controles, emulação e cópia da tela), que é o que tem que
 //! caber num quadro de tela.
 
+use crate::console::{self, Console, NesGame, SnesGame};
+use crate::psram::Tail;
 use crate::serial::log;
-use crate::{alive, clock, psram, sd, video, xip_clear, xip_misses};
+use crate::{alive, clock, sd, video, xip_clear, xip_misses};
 use core::ops::Range;
 use embedded_hal::delay::DelayNs;
-use nes_core::{Nes, trial};
+use interface::catalog::System;
+use interface::menu::button;
+use nes_core::nes::pad;
+use nes_core::trial;
 
 /// tempo de um quadro de tela (60 Hz), em microssegundos
 const FRAME_US: u32 = 16_667;
@@ -17,9 +22,8 @@ const FRAME_US: u32 = 16_667;
 /// Joga `frames` quadros de cada jogo de `games` com número em `range`. `quit` lê os controles,
 /// como o laço do jogo, e diz se pediram para parar.
 pub fn run<D: DelayNs + Copy>(
-    nes: &mut Nes<'static>,
     card: &sd::Card<D>,
-    psram_len: usize,
+    (psram_len, tail): (usize, Tail),
     games: &[sd::Game],
     (range, frames): (Range<usize>, u32),
     mut quit: impl FnMut(&mut crate::Delay) -> bool,
@@ -38,10 +42,9 @@ pub fn run<D: DelayNs + Copy>(
         alive();
         let started = timer.get_counter();
         // SAFETY: como ao abrir um jogo pelo menu: só o núcleo 0 usa a PSRAM, e o jogo anterior
-        // já foi solto (`eject`).
-        let buf = unsafe { psram::memory(psram_len) };
-        let rom: &'static [u8] = match card.load(game, buf) {
-            Ok(len) => &buf[..len],
+        // já saiu (`Console::leave`).
+        let rom = match card.load(game, unsafe { console::rom_space(psram_len) }) {
+            Ok(rom) => rom,
             Err(e) => {
                 log!("autoteste: n={} erro={:?} nome={}", n, e, name);
                 continue;
@@ -49,64 +52,35 @@ pub fn run<D: DelayNs + Copy>(
         };
         let load_ms = (timer.get_counter() - started).to_millis();
         let id = trial::digest(trial::DIGEST, rom);
-        if let Err(e) = nes.restart(rom) {
-            log!(
-                "autoteste: n={} rom={:08x} erro={:?} nome={}",
-                n,
-                id,
-                e,
-                name
-            );
-            continue;
-        }
-        let (mut sum, mut worst, mut worst_at, mut over) = (0u64, 0u32, 0u32, 0u32);
-        let (mut misses, mut image) = (0u64, trial::DIGEST);
-        let late = video::late();
-        // com o som de verdade, como no jogo
-        let mut dc = (0, 0);
-        for f in 0..frames {
-            let start = timer.get_counter();
-            xip_clear();
-            let stop = quit(timer);
-            nes.bus.pad = [trial::buttons(f), 0];
-            let (cycles, samples) = video::sample_period();
-            nes.set_sample_period(cycles, samples);
-            nes.bus.ppu.queue.shared = video::core1_draws();
-            nes.run_frame();
-            crate::send_sound(&mut *nes, &mut dc);
-            video::copy_nes(&nes.bus.ppu.fb);
-            let us = (timer.get_counter() - start).to_micros() as u32;
-            misses += u64::from(xip_misses().1);
-            sum += u64::from(us);
-            over += u32::from(us > FRAME_US);
-            if us > worst {
-                (worst, worst_at) = (us, f);
-            }
-            image = trial::digest_frame(image, &nes.bus.ppu.fb);
-            alive();
-            if stop {
-                nes.eject();
-                log!("autoteste: interrompido no controle");
-                log!("autoteste: fim");
-                return;
-            }
-        }
-        nes.eject();
-        log!(
-            "autoteste: n={} rom={:08x} abrir={} media={} pior={} quadro={} acima={} faltas={} tarde={} aqueceu={} imagem={:08x} nome={}",
+        let about = Game {
             n,
             id,
             load_ms,
-            sum / u64::from(frames),
-            worst,
-            worst_at,
-            over,
-            misses / u64::from(frames),
-            video::late() - late,
-            clock::warming(),
-            image,
-            name
-        );
+            name,
+        };
+        let done = match game.system {
+            System::Snes => match SnesGame::start(rom, tail) {
+                Ok(snes) => about.play(
+                    snes,
+                    frames,
+                    |f| trial::snes_buttons(f).reverse_bits(),
+                    &mut quit,
+                    timer,
+                ),
+                Err(e) => {
+                    video::black();
+                    about.refused(e)
+                }
+            },
+            _ => match NesGame::start(rom) {
+                Ok(nes) => about.play(nes, frames, nes_buttons, &mut quit, timer),
+                Err(e) => about.refused(e),
+            },
+        };
+        if !done {
+            log!("autoteste: interrompido no controle");
+            break;
+        }
     }
     log!(
         "autoteste: {} amostras de silencio desde o boot",
@@ -117,5 +91,97 @@ pub fn run<D: DelayNs + Copy>(
         crate::stack_free(),
         crate::core1_stack_free()
     );
+    // o código do SNES usou o rascunho da tela
+    crate::canvas().palette = interface::theme::default_palette();
     log!("autoteste: fim");
+}
+
+struct Game<'a> {
+    n: usize,
+    /// soma de verificação da ROM
+    id: u32,
+    load_ms: u64,
+    name: &'a str,
+}
+
+impl Game<'_> {
+    fn refused(&self, e: impl core::fmt::Debug) -> bool {
+        log!(
+            "autoteste: n={} rom={:08x} erro={:?} nome={}",
+            self.n,
+            self.id,
+            e,
+            self.name
+        );
+        true
+    }
+
+    /// `false`: pediram para parar.
+    fn play(
+        &self,
+        mut game: impl Console,
+        frames: u32,
+        buttons: fn(u32) -> u16,
+        quit: &mut impl FnMut(&mut crate::Delay) -> bool,
+        timer: &mut crate::Delay,
+    ) -> bool {
+        let (mut sum, mut worst, mut worst_at, mut over) = (0u64, 0u32, 0u32, 0u32);
+        let (mut misses, mut image) = (0u64, trial::DIGEST);
+        let late = video::late();
+        for f in 0..frames {
+            let start = timer.get_counter();
+            xip_clear();
+            let stop = quit(timer);
+            game.pads([buttons(f), 0]);
+            game.free_frame();
+            let us = (timer.get_counter() - start).to_micros() as u32;
+            misses += u64::from(xip_misses().1);
+            sum += u64::from(us);
+            over += u32::from(us > FRAME_US);
+            if us > worst {
+                (worst, worst_at) = (us, f);
+            }
+            image = game.digest(image);
+            alive();
+            if stop {
+                game.leave();
+                return false;
+            }
+        }
+        game.leave();
+        log!(
+            "autoteste: n={} rom={:08x} abrir={} media={} pior={} quadro={} acima={} faltas={} tarde={} aqueceu={} imagem={:08x} nome={}",
+            self.n,
+            self.id,
+            self.load_ms,
+            sum / u64::from(frames),
+            worst,
+            worst_at,
+            over,
+            misses / u64::from(frames),
+            video::late() - late,
+            clock::warming(),
+            image,
+            self.name
+        );
+        true
+    }
+}
+
+/// O roteiro de botões do NES no formato em que os controles chegam.
+fn nes_buttons(f: u32) -> u16 {
+    let held = trial::buttons(f);
+    [
+        (pad::A, button::A),
+        (pad::B, button::B),
+        (pad::SELECT, button::SELECT),
+        (pad::START, button::START),
+        (pad::UP, button::UP),
+        (pad::DOWN, button::DOWN),
+        (pad::LEFT, button::LEFT),
+        (pad::RIGHT, button::RIGHT),
+    ]
+    .iter()
+    .filter(|b| held & b.0 != 0)
+    .fold(0, |m, b| m | b.1)
 }

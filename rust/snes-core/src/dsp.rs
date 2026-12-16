@@ -196,7 +196,7 @@ impl Voice {
     }
 }
 
-pub struct Dsp {
+pub struct Dsp<'a> {
     pub regs: [u8; 128],
     voices: [Voice; 8],
     counter: u32,
@@ -207,7 +207,7 @@ pub struct Dsp {
     history: [[i16; 8]; 2],
     history_at: usize,
     /// o que já foi tocado e ninguém buscou, esquerda e direita
-    pub out: [[i16; 2]; OUT],
+    pub out: &'a mut [[i16; 2]; OUT],
     pub n: usize,
 }
 
@@ -215,8 +215,8 @@ pub struct Dsp {
 const ENDX: usize = 0x7C;
 const FLG: usize = 0x6C;
 
-impl Dsp {
-    pub const fn new() -> Self {
+impl<'a> Dsp<'a> {
+    pub const fn new(out: &'a mut [[i16; 2]; OUT]) -> Self {
         let mut regs = [0; 128];
         regs[FLG] = 0xE0;
         Dsp {
@@ -229,7 +229,7 @@ impl Dsp {
             echo_size: 0,
             history: [[0; 8]; 2],
             history_at: 0,
-            out: [[0; 2]; OUT],
+            out,
             n: 0,
         }
     }
@@ -485,12 +485,6 @@ impl Dsp {
                 self.echo_at = 0;
             }
         }
-    }
-}
-
-impl Default for Dsp {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

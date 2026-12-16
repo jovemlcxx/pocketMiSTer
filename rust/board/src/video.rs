@@ -13,6 +13,9 @@
 //! - A tela é a do frontend (`interface::canvas`): 320x240 índices numa paleta de 256 cores, que
 //!   sai dobrada (640x480). No jogo, só as colunas do NES (256x240, no meio dela) vão para a linha:
 //!   espalhadas pelos 640 pontos (4:3) ou, com pixel perfeito, em 512, cada uma em dois.
+//! - A imagem do SNES tem 15 bits por ponto e não passa por essa tela: a linha sai direto dela
+//!   ([`encode_snes`]). Só há memória para uma, e o jogo desenha o próximo quadro por cima do que
+//!   está saindo, sempre atrás da varredura ([`Pace`]).
 //! - Monitor que estica o 640x480 para a largura toda (16:9, 21:9): a imagem sai apertada no meio
 //!   da linha, com faixas pretas dos lados, e o monitor a devolve a 4:3 ([`set_picture`]).
 //! - Scanlines: em 100% as linhas ímpares da saída saem de uma linha preta pronta, sem trabalho a
@@ -22,17 +25,19 @@
 //!   termina, a interrupção aponta-o para a linha depois da seguinte. Uma linha inteira de folga.
 //! - O sinal é HDMI, com som, nos dois relógios: cada apagamento horizontal leva um data island
 //!   ([`interface::hdmi`]), que a interrupção escreve no buffer da linha que acabou de começar.
-//! - O núcleo 1 codifica cada linha da tela num de dois buffers, duas linhas de saída à frente.
-//!   No tempo que sobra ele desenha as linhas do NES que o núcleo 0 deixa na fila da PPU
-//!   ([`draw_line`]).
+//! - O núcleo 1 codifica cada linha da tela num de dois buffers, duas linhas de saída à frente,
+//!   numa interrupção de prioridade baixa ([`PendSV`]). Por baixo dela, no tempo que sobra, ele
+//!   desenha as linhas que o jogo deixa na fila do vídeo do console ([`help`]).
 //!
 //! Tudo aqui é acesso direto a registrador: o `unsafe` fica isolado neste arquivo, cada bloco com
 //! o seu `SAFETY`.
 
 use crate::clock;
+use core::mem::MaybeUninit;
 use core::ops::Range;
 use core::ptr::{addr_of, addr_of_mut};
 use core::sync::atomic::{AtomicBool, AtomicI16, AtomicU32, Ordering};
+use cortex_m_rt::exception;
 use interface::canvas::{Canvas, HEIGHT, WIDTH};
 use interface::hdmi::{self, Island, Packet};
 use interface::menu::Menu;
@@ -40,6 +45,7 @@ use interface::video::{SCANLINES, column, game_width, h_active};
 use nes_core::ppu::{H, W};
 use rp235x_hal::pac;
 use rp235x_hal::pac::interrupt;
+use snes_core::line::Screen;
 
 /// Pontos da imagem por linha (`interface::video::h_active`): 640, ou 960 quando a linha do
 /// relógio tem lugar para eles ([`set_mode`]).
@@ -111,6 +117,12 @@ const _: () = {
 /// ([`nes_core::nes::Nes::set_sample_period`]).
 pub fn sample_period() -> (u64, u64) {
     AUDIO[usize::from(wide())].period
+}
+
+/// Amostras de som por quadro da tela, como uma fração: tantas em tantos quadros.
+pub fn samples_per_frame() -> (u64, u64) {
+    let (cycles, samples) = sample_period();
+    (samples, 2 * cycles / 59_561)
 }
 
 /// A fila do som, do núcleo 0 para o 1.
@@ -299,9 +311,52 @@ const CTRL: [u16; 4] = [
     0b10_1010_1011,
 ];
 
-/// A tela mostrada (índices da paleta). O núcleo 0 escreve só a partir da linha 480 da saída (ver
-/// [`show_nes`] e [`show_canvas`]); o núcleo 1 só volta a ler na linha 520.
-static mut DISPLAY: [[u8; WIDTH]; HEIGHT] = [[0; WIDTH]; HEIGHT];
+/// As duas telas do frontend: a mostrada (índices da paleta) e o rascunho dele. Com um jogo de SNES,
+/// a imagem dele fica no lugar ([`snes_screen`]), e uma parte do código do console depois dela
+/// (`memory.x`).
+#[repr(C)]
+struct Screens {
+    /// O núcleo 0 escreve só a partir da linha 480 da saída (ver [`show_nes`] e [`show_canvas`]);
+    /// o núcleo 1 só volta a ler na linha 520.
+    display: [[u8; WIDTH]; HEIGHT],
+    canvas: Canvas,
+}
+#[unsafe(link_section = ".image")]
+static mut IMAGE: MaybeUninit<Screens> = MaybeUninit::uninit();
+
+fn display() -> *mut [[u8; WIDTH]; HEIGHT] {
+    // SAFETY: só o endereço.
+    unsafe { &raw mut (*addr_of_mut!(IMAGE).cast::<Screens>()).display }
+}
+
+/// O rascunho do frontend.
+pub fn canvas() -> *mut Canvas {
+    // SAFETY: só o endereço.
+    unsafe { &raw mut (*addr_of_mut!(IMAGE).cast::<Screens>()).canvas }
+}
+
+/// A imagem do SNES. Só pode ser escrita com a tela em [`Show::Black`] ou [`Show::Snes`].
+pub fn snes_screen() -> *mut Screen {
+    addr_of_mut!(IMAGE).cast()
+}
+
+/// O que sai no vídeo. O núcleo 1 confere a cada quadro.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Show {
+    Menu,
+    Nes,
+    Snes,
+    /// nada: a memória da imagem está trocando de uso
+    Black,
+}
+static SHOW: AtomicU32 = AtomicU32::new(Show::Menu as u32);
+
+fn set_show(show: Show) {
+    SHOW.store(show as u32, Ordering::Release);
+}
+
+/// a primeira linha da tela com a imagem do SNES, e quantas ela tem (224 ou 239)
+static SNES_ROWS: [AtomicU32; 2] = [AtomicU32::new(8), AtomicU32::new(224)];
 /// buffers de linha: [buffer][pista][palavra]
 static mut LINES: [[[u32; MAX_WORDS]; 3]; 2] = [[[0; MAX_WORDS]; 3]; 2];
 /// Linha de apagamento vertical e linha de sincronismo vertical da pista 0, a que leva os
@@ -317,6 +372,9 @@ static mut BLANK12: [[u32; MAX_WORDS]; 2] = [[0; MAX_WORDS]; 2];
 static mut SOURCE: [u32; 6] = [0; 6];
 /// cor da paleta (256) -> palavra de cada pista, com o mesmo símbolo duas vezes
 static mut COLOR: [[[u32; 3]; 256]; 2] = [[[0; 3]; 256]; 2];
+/// Os 32 níveis de cor do SNES, iguais para as três pistas: com as cores cheias e com as das linhas
+/// escurecidas, nas duas ordens de [`COLOR`].
+static mut LEVEL15: [[[u32; 32]; 2]; 2] = [[[0; 32]; 2]; 2];
 
 /// A palavra com os dois pontos em ordem trocada. Os dois pontos de uma palavra diferem em um
 /// nível de cor, e sempre na mesma ordem isso vira listras verticais finas na tela; a segunda
@@ -345,6 +403,9 @@ static mut DIM: [[[u32; 3]; DIM_COLORS]; 2] = [[[0; 3]; DIM_COLORS]; 2];
 static mut PALETTE: [[u8; 3]; DIM_COLORS] = [[0; 3]; DIM_COLORS];
 
 /// Refaz [`DIM`] com a paleta e o nível de agora.
+// fora da RAM: só roda quando os ajustes mudam
+#[inline(never)]
+#[unsafe(link_section = ".text.settings.build_dim")]
 fn build_dim() {
     let most = SCANLINES.len() - 1;
     let left = most - (LEVEL_OF_LINES.load(Ordering::Relaxed) as usize).min(most);
@@ -357,9 +418,15 @@ fn build_dim() {
         *out = [level(2), level(1), level(0)];
         *back = out.map(swapped);
     }
+    // SAFETY: como acima.
+    let shades = unsafe { &mut *addr_of_mut!(LEVEL15) };
+    for ([straight, flipped], left) in shades.iter_mut().zip([most, left]) {
+        for (v, (out, back)) in straight.iter_mut().zip(flipped).enumerate() {
+            *out = LEVEL[(v << 3 | v >> 2) * left / most];
+            *back = swapped(*out);
+        }
+    }
 }
-/// A tela está com um jogo, e não com o frontend; o núcleo 1 confere a cada quadro.
-static IN_GAME: AtomicBool = AtomicBool::new(false);
 
 /// linha de tela (contagem absoluta, sem voltar a zero) que está saindo agora
 static LINE: AtomicU32 = AtomicU32::new(0);
@@ -468,7 +535,7 @@ fn build_tables(words: usize) {
     // que ainda não passou.
     unsafe {
         set_palette(&interface::theme::default_palette());
-        for l in (*core::ptr::addr_of_mut!(DISPLAY)).iter_mut() {
+        for l in (*display()).iter_mut() {
             l.fill(BLACK);
         }
     }
@@ -480,6 +547,7 @@ fn build_tables(words: usize) {
 /// já perde o sinal de qualquer jeito.
 // roda uma vez: embutida em `run` ela cresce 2,5 KB na RAM, que é a pilha do núcleo 0
 #[inline(never)]
+#[unsafe(link_section = ".text.boot.build_lines")]
 fn build_lines(words: usize) {
     let black = LEVEL[0];
     let active = active();
@@ -654,11 +722,11 @@ unsafe fn clear_sides(layout: &Layout) {
 /// Codifica a linha `row` da tela no buffer de linha `buffer`, com as colunas onde `layout` manda;
 /// `dim` pede as cores escurecidas de [`DIM`]. `frame` é o número do quadro: com a linha, escolhe a
 /// ordem dos dois pontos de cada palavra ([`swapped`]).
-// Sem inline: `run` chama em vários lugares, e cada cópia a mais sai da pilha do núcleo 0 (as duas
+// Sem inline: é chamada em vários lugares, e cada cópia a mais sai da pilha do núcleo 0 (as duas
 // dividem a RAM).
 #[inline(never)]
 fn encode_row(row: usize, buffer: usize, layout: &Layout, frame: u32, dim: bool) {
-    // SAFETY: o buffer não está saindo agora (ver `run`), e DISPLAY, COLOR e DIM só são escritos
+    // SAFETY: o buffer não está saindo agora (ver `Encoder`), e a tela, COLOR e DIM só são escritos
     // pelo núcleo 0 quando este não os lê, ou com cores válidas.
     unsafe {
         let order = (row ^ frame as usize) & 1;
@@ -667,7 +735,7 @@ fn encode_row(row: usize, buffer: usize, layout: &Layout, frame: u32, dim: bool)
         } else {
             (&(&*addr_of!(COLOR))[order], u8::MAX)
         };
-        let src = &(*addr_of!(DISPLAY))[row];
+        let src = &(*display())[row];
         let lines = &mut (*addr_of_mut!(LINES))[buffer];
         let [b, g, r] = lines;
         let image = layout.image.clone();
@@ -699,7 +767,73 @@ fn encode_row(row: usize, buffer: usize, layout: &Layout, frame: u32, dim: bool)
     }
 }
 
+/// [`encode_row`] para a imagem do SNES.
+#[inline(never)]
+fn encode_snes(row: usize, buffer: usize, layout: &Layout, frame: u32, dim: bool) {
+    let [top, rows] = [0, 1].map(|k: usize| SNES_ROWS[k].load(Ordering::Relaxed) as usize);
+    let Some(row) = row
+        .checked_sub(top)
+        .filter(|&r| r < rows.min(snes_core::line::H))
+    else {
+        encode_black(buffer, layout);
+        return;
+    };
+    // SAFETY: o buffer não está saindo agora, e o jogo só volta a escrever nesta linha da imagem
+    // depois de ela ser codificada (`Pace`).
+    unsafe {
+        let order = (row ^ frame as usize) & 1;
+        let level = &(*addr_of!(LEVEL15))[usize::from(dim)][order];
+        let src = &(*snes_screen()).px[row];
+        // pista 0 = azul, 1 = verde, 2 = vermelho
+        let three = |x: usize| {
+            let c = usize::from(*src.get_unchecked(x));
+            [level[c >> 10 & 31], level[c >> 5 & 31], level[c & 31]]
+        };
+        let [b, g, r] = &mut (*addr_of_mut!(LINES))[buffer];
+        let image = layout.image.clone();
+        let out = b[image.clone()]
+            .iter_mut()
+            .zip(&mut g[image.clone()])
+            .zip(&mut r[image]);
+        if layout.doubled.is_some() {
+            for (((b, g), r), x) in out.zip(0..W) {
+                [*b, *g, *r] = three(x);
+            }
+            return;
+        }
+        // cada coluna é convertida uma vez só: a segunda de uma palavra é a primeira da seguinte,
+        // ou a de antes dela
+        let (mut at, mut held) = (0, three(0));
+        for (((b, g), r), &[x, y]) in out.zip(&layout.columns) {
+            // SAFETY: `columns` só tem as colunas do jogo (`Layout::set`), de NES_X a NES_X + 255
+            let (x, y) = (usize::from(x) - NES_X, usize::from(y) - NES_X);
+            if x != at {
+                (at, held) = (x, three(x));
+            }
+            if x == y {
+                [*b, *g, *r] = held;
+                continue;
+            }
+            let second = three(y);
+            let mix = |lane: usize| held[lane] & FIRST | second[lane] & !FIRST;
+            [*b, *g, *r] = [mix(0), mix(1), mix(2)];
+            (at, held) = (y, second);
+        }
+    }
+}
+
+/// Uma linha preta no buffer de linha `buffer`.
+#[inline(never)]
+fn encode_black(buffer: usize, layout: &Layout) {
+    // SAFETY: o buffer não está saindo agora.
+    for lane in unsafe { &mut (*addr_of_mut!(LINES))[buffer] } {
+        lane[layout.image.clone()].fill(LEVEL[0]);
+    }
+}
+
 /// Configura PIO0 e DMA, com linhas de `words` palavras, e liga o vídeo. Roda no núcleo 1.
+#[inline(never)]
+#[unsafe(link_section = ".text.boot.start")]
 fn start(words: usize) {
     // SAFETY: o núcleo 1 é dono do PIO0, dos canais de DMA 0-5 e dos pinos 32-39 (o núcleo 0 não
     // os toca); os registradores são escritos como o datasheet manda, com o PIO e o DMA parados.
@@ -811,6 +945,7 @@ fn DMA_IRQ_0() {
                 if ch / 2 == 0 {
                     // a linha que este canal acabou de mandar + 1 é a que sai agora
                     LINE.store(next[ch] - 1, Ordering::Release);
+                    cortex_m::peripheral::SCB::set_pendsv();
                 }
                 // a linha que o parceiro deste canal está mandando agora
                 let (now, buffer) = (next[ch] - 1, SOURCE[ch ^ 1]);
@@ -827,30 +962,53 @@ fn DMA_IRQ_0() {
     }
 }
 
-/// Se o núcleo 1 desenha linhas do NES no quadro que vai começar; o núcleo 0 pergunta com a fila
-/// da PPU vazia e põe a resposta em `queue.shared`. Com as scanlines no meio do curso cada linha
-/// de saída é codificada sozinha, com uma linha de prazo, e o desenho no meio disso atrasava o
-/// vídeo (no overclock, quatro linhas em dez). Aí o núcleo 0 desenha todas: o pior quadro medido
-/// foi de 15,5 ms, dos 16,6 que há.
-pub fn core1_draws() -> bool {
-    let help = !DIMMED.load(Ordering::Relaxed);
-    HELP.store(help, Ordering::Relaxed);
-    help
+/// De qual console o núcleo 1 desenha linhas no tempo que sobra do vídeo.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Work {
+    Rest,
+    Nes,
+    Snes,
 }
-static HELP: AtomicBool = AtomicBool::new(true);
+/// o que o núcleo 0 pediu, e o que o núcleo 1 está fazendo
+static WORK: AtomicU32 = AtomicU32::new(Work::Rest as u32);
+static DOING: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// Troca o trabalho do núcleo 1 e espera ele largar o anterior: o código dos consoles e a memória
+/// deles só podem mudar em [`Work::Rest`]. A fila do console tem que estar vazia.
+pub fn set_work(work: Work) {
+    WORK.store(work as u32, Ordering::SeqCst);
+    while DOING.load(Ordering::SeqCst) != work as u32 {}
+}
+
+/// O laço do núcleo 1 por baixo das interrupções do vídeo.
+#[inline(never)]
+fn help() -> ! {
+    loop {
+        let work = WORK.load(Ordering::SeqCst);
+        DOING.store(work, Ordering::SeqCst);
+        if work == Work::Nes as u32 {
+            draw_nes_line();
+        } else if work == Work::Snes as u32 {
+            // SAFETY: em `Work::Snes` o console existe, e este é o pintor deste núcleo.
+            unsafe {
+                let ram = crate::console::snes_ram();
+                let snes = (&raw const (*ram).snes).cast::<snes_core::Snes>();
+                let painter = &mut *(&raw mut (*ram).painter);
+                snes_core::ppu::Ppu::help_other(&raw const (*snes).bus.ppu, painter);
+            }
+        }
+    }
+}
 
 /// Desenha uma linha do NES, se há alguma na fila da PPU ([`nes_core::line::Queue`]): é a parte
 /// do console que roda neste núcleo. Uma linha leva menos de 10 us.
-fn draw_line() {
-    if !HELP.load(Ordering::Relaxed) {
-        return;
-    }
+fn draw_nes_line() {
     // SAFETY: só campos da PPU, um a um, e nunca a PPU inteira, que o núcleo 0 está usando. A
     // fila é feita para dois núcleos. Enquanto há linha nela o núcleo 0 não escreve `vram`,
     // `bg_lut` nem `palette` (ver `Ppu::settle`), e a linha de `fb` que sai daqui é só desta
     // linha da fila: ele só volta a tocar nela depois do `finish`.
     unsafe {
-        let ppu = addr_of_mut!(crate::NES.bus.ppu);
+        let ppu = addr_of_mut!(crate::console::NES.bus.ppu);
         let queue = &*addr_of!((*ppu).queue);
         let Some(line) = queue.next() else { return };
         let out = &mut *addr_of_mut!((*ppu).fb[line.row()]);
@@ -864,19 +1022,103 @@ fn draw_line() {
     }
 }
 
-/// Espera a varredura chegar à linha absoluta `abs`, desenhando linhas do NES enquanto isso.
-fn wait_line(abs: u32) {
-    while (LINE.load(Ordering::Acquire).wrapping_sub(abs) as i32) < 0 {
-        draw_line();
+/// O que a codificação das linhas guarda de uma interrupção para a outra. Só o núcleo 1 usa.
+struct Encoder {
+    /// o quadro de tela e a linha absoluta em que ele começa
+    frame: u32,
+    base: u32,
+    /// A próxima linha a codificar: da tela, ou da saída com `fine`. A 0 são as duas primeiras
+    /// juntas, feitas no fim do apagamento.
+    next: u32,
+    fine: bool,
+    sizes: [u32; 2],
+    layouts: [Layout; 2],
+    show: u32,
+}
+
+#[unsafe(link_section = ".sram4")]
+static mut ENCODER: MaybeUninit<Encoder> = MaybeUninit::uninit();
+
+impl Encoder {
+    /// A linha absoluta em que o buffer da próxima fica livre.
+    fn due(&self) -> u32 {
+        if self.next == 0 {
+            // o núcleo 0 copia a tela antes disto
+            self.base - 5
+        } else if self.fine {
+            // linha a linha: o buffer da linha l fica livre quando a tela passa para a l-1
+            self.base + self.next - 1
+        } else {
+            // o buffer da linha k da tela fica livre quando a varredura chega na 2k-2
+            self.base + 2 * self.next - 2
+        }
+    }
+
+    fn encode(&self, row: u32, buffer: u32, dim: bool) {
+        let (row, buffer) = (row as usize, buffer as usize);
+        let layout = &self.layouts[usize::from(self.show != Show::Menu as u32)];
+        if self.show == Show::Snes as u32 {
+            encode_snes(row, buffer, layout, self.frame, dim);
+        } else if self.show == Show::Black as u32 {
+            encode_black(buffer, layout);
+        } else {
+            encode_row(row, buffer, layout, self.frame, dim);
+        }
+    }
+
+    fn step(&mut self) {
+        let next = self.next;
+        if next == 0 {
+            // troca de tela ou de ajuste: só aqui, com os buffers de linha parados. O jogo pode
+            // ser mais estreito que os menus, e o que sobra dos lados volta a ser preto.
+            let now = (widths(), SHOW.load(Ordering::Acquire));
+            if now != (self.sizes, self.show) {
+                if now.0 != self.sizes {
+                    set_layouts(&mut self.layouts, now.0);
+                }
+                (self.sizes, self.show) = now;
+                // SAFETY: no apagamento vertical nenhum buffer de linha está saindo.
+                unsafe { clear_sides(&self.layouts[usize::from(now.1 != Show::Menu as u32)]) };
+            }
+            self.fine = DIMMED.load(Ordering::Relaxed);
+            FINE.store(self.fine, Ordering::Relaxed);
+            self.encode(0, 0, false);
+            self.encode(u32::from(!self.fine), 1, self.fine);
+            self.next = 2;
+            return;
+        }
+        let (out, last) = if self.fine {
+            self.encode(next / 2, next & 1, next & 1 == 1);
+            (self.base + next, V_ACTIVE)
+        } else {
+            self.encode(next, next & 1, false);
+            (self.base + 2 * next, HEIGHT as u32)
+        };
+        if LINE.load(Ordering::Acquire).wrapping_sub(out) as i32 >= 0 {
+            LATE.store(LATE.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
+        }
+        self.next = next + 1;
+        if self.next == last {
+            self.next = 0;
+            self.frame = self.frame.wrapping_add(1);
+            self.base = self.base.wrapping_add(V_TOTAL);
+        }
     }
 }
 
-/// Começo do quadro de tela `f` (linha absoluta da primeira linha visível).
-fn frame_start(f: u32) -> u32 {
-    f * V_TOTAL
+/// Codifica as linhas da tela cujo buffer já está livre. O tratador do DMA a pede a cada linha de
+/// saída; ela interrompe o desenho dos jogos, e ele a interrompe.
+#[exception]
+fn PendSV() {
+    // SAFETY: só este tratador usa ENCODER depois de o vídeo ligar, e só o núcleo 1 o chama.
+    let encoder = unsafe { (*addr_of_mut!(ENCODER)).assume_init_mut() };
+    while LINE.load(Ordering::Acquire).wrapping_sub(encoder.due()) as i32 >= 0 {
+        encoder.step();
+    }
 }
 
-/// Laço do núcleo 1: liga o vídeo e codifica as linhas da tela à frente da varredura.
+/// Liga o vídeo no núcleo 1 e fica nele.
+#[unsafe(link_section = ".text.boot.run")]
 pub fn run(sys_hz: u32) -> ! {
     let words = line_words(sys_hz).min(MAX_WORDS);
     WORDS.store(words as u32, Ordering::Relaxed);
@@ -885,78 +1127,32 @@ pub fn run(sys_hz: u32) -> ! {
     for (v, island) in unsafe { &mut *addr_of_mut!(EMPTY) }.iter_mut().enumerate() {
         Packet::default().encode(island, v == 1);
     }
-    let mut sizes = widths();
-    let mut layouts = [Layout::EMPTY; 2];
-    set_layouts(&mut layouts, sizes);
-    // qual está na tela: 0 o frontend, 1 o jogo
-    let mut shown = 0;
+    // SAFETY: como acima.
+    let encoder = unsafe {
+        (*addr_of_mut!(ENCODER)).write(Encoder {
+            frame: 0,
+            base: 0,
+            next: 2,
+            fine: false,
+            sizes: widths(),
+            layouts: [Layout::EMPTY; 2],
+            show: Show::Menu as u32,
+        })
+    };
+    set_layouts(&mut encoder.layouts, encoder.sizes);
     // SAFETY: o vídeo ainda não ligou.
-    unsafe { clear_sides(&layouts[shown]) };
+    unsafe { clear_sides(&encoder.layouts[0]) };
     for row in 0..2 {
-        encode_row(row, row, &layouts[shown], 0, false);
+        encoder.encode(row, row, false);
+    }
+    // SAFETY: a prioridade mais baixa, para o tratador do DMA a interromper.
+    unsafe {
+        let mut p = cortex_m::Peripherals::steal();
+        p.SCB
+            .set_priority(cortex_m::peripheral::scb::SystemHandler::PendSV, 0xFF);
     }
     start(words);
-    let mut f = 0u32;
-    let mut fine = false;
-    let late_if_past = |out: u32| {
-        if LINE.load(Ordering::Acquire).wrapping_sub(out) as i32 >= 0 {
-            LATE.store(LATE.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
-        }
-    };
-    loop {
-        let base = frame_start(f);
-        if fine {
-            // linha a linha: o buffer da linha l fica livre quando a tela passa para a l-1
-            for line in 2..V_ACTIVE {
-                // Sem desenhar linhas do NES na espera: uma começada perto da virada come o tempo
-                // da codificação, que aqui só tem uma linha de prazo.
-                while (LINE.load(Ordering::Acquire).wrapping_sub(base + line - 1) as i32) < 0 {}
-                let odd = line % 2 == 1;
-                encode_row(
-                    (line / 2) as usize,
-                    usize::from(odd),
-                    &layouts[shown],
-                    f,
-                    odd,
-                );
-                late_if_past(base + line);
-                draw_line();
-            }
-        } else {
-            // linhas 2..239: o buffer da linha k fica livre quando a tela passa da linha 2k-2
-            for row in 2..HEIGHT {
-                wait_line(base + 2 * row as u32 - 2);
-                encode_row(row, row & 1, &layouts[shown], f, false);
-                late_if_past(base + 2 * row as u32);
-                // Ao menos uma linha do NES por linha da tela, haja folga ou não: sem isto, um
-                // vídeo atrasado para de desenhar o jogo, e o núcleo 0 espera para sempre.
-                draw_line();
-            }
-        }
-        // linhas 0 e 1 do próximo quadro, no fim do apagamento (o núcleo 0 copia antes)
-        let next = frame_start(f + 1);
-        wait_line(next - 5);
-        // troca de tela ou de ajuste: só aqui, com os buffers de linha parados. O jogo pode ser
-        // mais estreito que os menus, e o que sobra dos lados volta a ser preto.
-        let now = (widths(), usize::from(IN_GAME.load(Ordering::Relaxed)));
-        if now != (sizes, shown) {
-            if now.0 != sizes {
-                set_layouts(&mut layouts, now.0);
-            }
-            (sizes, shown) = now;
-            // SAFETY: no apagamento vertical nenhum buffer de linha está saindo.
-            unsafe { clear_sides(&layouts[shown]) };
-        }
-        fine = DIMMED.load(Ordering::Relaxed);
-        FINE.store(fine, Ordering::Relaxed);
-        encode_row(0, 0, &layouts[shown], f + 1, false);
-        if fine {
-            encode_row(0, 1, &layouts[shown], f + 1, true);
-        } else {
-            encode_row(1, 1, &layouts[shown], f + 1, false);
-        }
-        f += 1;
-    }
+    help()
 }
 
 /// Os ajustes de imagem de `ui` (monitor, pixel perfeito e scanlines), a partir do próximo quadro.
@@ -990,7 +1186,7 @@ pub fn wait_screen_line(line: u32) {
 }
 
 /// Quantas linhas depois do começo do apagamento a cópia do jogo ainda pode começar. O núcleo 1
-/// só volta a ler `DISPLAY` na linha 520, e a cópia leva umas 9 linhas.
+/// só volta a ler a tela na linha 520, e a cópia leva umas 9 linhas.
 const COPY_LATE: u32 = 28;
 
 /// Espera o começo do apagamento vertical (linha 480). Um quadro que chega até `late` linhas
@@ -1017,13 +1213,82 @@ pub fn show_nes(fb: &[[u8; W]; H]) {
 /// A cópia de [`show_nes`], sem esperar o apagamento: fora dele a imagem pode sair com metade de
 /// um quadro e metade do outro. Direto, só o autoteste usa.
 pub fn copy_nes(fb: &[[u8; W]; H]) {
-    // SAFETY: entre as linhas 480 e 519 o núcleo 1 não lê DISPLAY (ver `run`); no autoteste ele
+    // SAFETY: entre as linhas 480 e 519 o núcleo 1 não lê a tela (ver `Encoder`); no autoteste ele
     // pode ler um byte antigo ou novo, e as duas coisas são cores válidas.
-    let display = unsafe { &mut *core::ptr::addr_of_mut!(DISPLAY) };
+    let display = unsafe { &mut *display() };
     for (d, s) in display.iter_mut().zip(fb) {
         d[NES_X..NES_X + W].copy_from_slice(s);
     }
-    IN_GAME.store(true, Ordering::Relaxed);
+    set_show(Show::Nes);
+}
+
+/// Tira a imagem da tela e espera o núcleo 1 largar a memória dela, que vai trocar de uso.
+pub fn black() {
+    set_show(Show::Black);
+    // ele confere na linha 520: um fim de quadro que começou depois do pedido
+    wait_screen_line(V_ACTIVE);
+    wait_screen_line(V_TOTAL - 1);
+}
+
+/// Mostra a imagem do SNES, que tem que estar inteira, com `rows` linhas (224 ou 239).
+pub fn show_snes(rows: u32) {
+    SNES_ROWS[0].store((HEIGHT as u32 - rows) / 2, Ordering::Relaxed);
+    SNES_ROWS[1].store(rows, Ordering::Relaxed);
+    set_show(Show::Snes);
+}
+
+/// O passo dos jogos de SNES. A imagem é uma só: o quadro do jogo que começa durante o quadro f da
+/// tela desenha cada linha depois que a varredura de f passou por ela ([`open`]), e tem até a
+/// varredura de f + 1 chegar lá.
+pub struct Pace {
+    /// a linha absoluta em que começa o próximo quadro do jogo
+    due: u32,
+    skipped: bool,
+}
+
+/// a linha da tela em que o quadro do jogo começa: no meio da janela dele, com folga para os dois
+/// lados
+const GAME_START: u32 = 200;
+/// com mais linhas de atraso que isto as últimas do jogo sairiam na frente da varredura: o quadro
+/// roda sem desenhar
+const TOO_LATE: u32 = 280;
+/// a linha absoluta em que começa o quadro da tela de [`Pace`]
+static GATE: AtomicU32 = AtomicU32::new(0);
+
+impl Pace {
+    pub fn new() -> Self {
+        let frame = LINE.load(Ordering::Acquire) / V_TOTAL;
+        Pace {
+            due: (frame + 1) * V_TOTAL + GAME_START,
+            skipped: false,
+        }
+    }
+
+    /// Espera a hora do próximo quadro do jogo, com a fila do console vazia. `false`: ele está
+    /// atrasado, e deve rodar sem desenhar.
+    pub fn wait(&mut self) -> bool {
+        while (LINE.load(Ordering::Acquire).wrapping_sub(self.due) as i32) < 0 {}
+        let late = LINE.load(Ordering::Acquire).wrapping_sub(self.due);
+        if late > V_TOTAL {
+            // ficou para trás de vez (o jogo gravou no cartão, por exemplo): recomeça daqui
+            self.due = self.due.wrapping_add(late / V_TOTAL * V_TOTAL);
+        }
+        let late = LINE.load(Ordering::Acquire).wrapping_sub(self.due);
+        // nunca dois seguidos: com o jogo sempre atrasado a imagem tem que andar
+        let draw = late <= TOO_LATE || self.skipped;
+        self.skipped = !draw;
+        GATE.store(self.due.wrapping_sub(GAME_START), Ordering::Release);
+        self.due = self.due.wrapping_add(V_TOTAL);
+        draw
+    }
+}
+
+/// A linha `row` do SNES já pode ser desenhada por cima: a varredura codificou a de antes
+/// (`Queue::gate`).
+pub fn open(row: usize) -> bool {
+    let row = row as u32 + SNES_ROWS[0].load(Ordering::Relaxed);
+    let free = GATE.load(Ordering::Acquire).wrapping_add(2 * row + 2);
+    LINE.load(Ordering::Acquire).wrapping_sub(free) as i32 >= 0
 }
 
 /// Mostra a tela do frontend inteira, com a paleta dela. Espera o apagamento sem atraso nenhum:
@@ -1042,10 +1307,10 @@ pub fn show_over_game(t: &Canvas) {
 
 fn put_canvas(t: &Canvas) {
     wait_blank(0);
-    // SAFETY: entre as linhas 480 e 519 o núcleo 1 não lê DISPLAY nem COLOR (ver `run`).
+    // SAFETY: entre as linhas 480 e 519 o núcleo 1 não lê a tela nem COLOR (ver `Encoder`).
     unsafe {
         set_palette(&t.palette);
-        *core::ptr::addr_of_mut!(DISPLAY) = t.px;
+        *display() = t.px;
     }
-    IN_GAME.store(false, Ordering::Relaxed);
+    set_show(Show::Menu);
 }

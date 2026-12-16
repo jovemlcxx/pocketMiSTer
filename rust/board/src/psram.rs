@@ -414,6 +414,52 @@ pub fn init(sys_hz: u32) -> usize {
     size
 }
 
+/// As partes fixas do fim da PSRAM. A ROM fica no começo dela.
+#[derive(Clone, Copy)]
+pub struct Tail(usize);
+
+impl Tail {
+    const KB: usize = 1024;
+    const SRAM: usize = 64 * Self::KB;
+    const KEPT: usize = Self::SRAM + 128 * Self::KB;
+    const CATALOG: usize = Self::KEPT + 128 * Self::KB;
+    const TEXT: usize = Self::CATALOG + 64 * Self::KB;
+    const TEXT_LEN: usize = 32 * Self::KB;
+    pub const SIZE: usize = Self::TEXT + Self::TEXT_LEN;
+
+    /// `len` é o que [`init`] devolveu; `None` se não há PSRAM.
+    pub fn new(len: usize) -> Option<Self> {
+        (len > Self::SIZE).then(|| Tail(BASE + len - Self::SIZE))
+    }
+
+    /// a memória do som do SNES
+    pub fn aram(self) -> *mut [u8; 0x1_0000] {
+        self.0 as *mut _
+    }
+
+    /// a RAM do cartucho do SNES
+    pub fn sram(self) -> *mut [u8; 0x2_0000] {
+        (self.0 + Self::SRAM) as *mut _
+    }
+
+    /// o quadro do jogo de SNES que fica guardado enquanto o menu dele está aberto
+    pub fn kept(self) -> *mut snes_core::line::Screen {
+        const { assert!(size_of::<snes_core::line::Screen>() <= Self::CATALOG - Self::KEPT) };
+        (self.0 + Self::KEPT) as *mut _
+    }
+
+    /// rascunho do texto dos ajustes, que vai para o cartão
+    pub fn text(self) -> *mut [u8; Self::TEXT_LEN] {
+        (self.0 + Self::TEXT) as *mut _
+    }
+
+    /// a lista de jogos do cartão
+    pub fn catalog(self) -> *mut crate::Catalog {
+        const { assert!(size_of::<crate::Catalog>() <= Self::TEXT - Self::CATALOG) };
+        (self.0 + Self::CATALOG) as *mut _
+    }
+}
+
 /// A PSRAM como memória comum, pela janela com cache.
 ///
 /// # Safety

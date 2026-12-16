@@ -2,7 +2,7 @@
 //! jogo de cada sistema, o nome que aparece na tela, a ordem da lista e a navegação. Sem alocação:
 //! quem lista o cartão guarda os nomes e passa fatias.
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum System {
     Nes,
     Snes,
@@ -11,7 +11,7 @@ pub enum System {
 
 impl System {
     /// os que já têm núcleo para jogar: só eles aparecem no menu
-    pub const ALL: [System; 1] = [System::Nes];
+    pub const ALL: [System; 2] = [System::Nes, System::Snes];
 
     /// pasta na raiz do cartão
     pub fn folder(self) -> &'static str {
@@ -87,6 +87,8 @@ pub fn display_name(system: System, file: &str, strip_tags: bool) -> &str {
 pub enum Warning {
     /// o núcleo ainda não tem este mapper
     Mapper(u16),
+    /// o cartucho tem um chip que o núcleo ainda não tem
+    Chip(&'static str),
     /// falta um arquivo em `<sistema>/bios`
     Bios(&'static str),
     /// arquivo que não é uma ROM válida
@@ -101,6 +103,7 @@ pub enum Kind {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Item<'a> {
+    pub system: System,
     /// nome do arquivo ou da pasta, como está no cartão
     pub name: &'a str,
     pub tipo: Kind,
@@ -142,14 +145,15 @@ pub fn initial(name: &str) -> char {
     }
 }
 
-/// Pastas primeiro, depois jogos; cada grupo em ordem alfabética pela [`sort_key`] do nome exibido.
-pub fn sort_items(system: System, items: &mut [Item]) {
+/// Um sistema de cada vez, na ordem de [`System`]. Em cada um, pastas primeiro, depois jogos, em
+/// ordem alfabética pela [`sort_key`] do nome exibido.
+pub fn sort_items(items: &mut [Item]) {
     items.sort_unstable_by(|a, b| {
         let pa = matches!(a.tipo, Kind::Folder);
         let pb = matches!(b.tipo, Kind::Folder);
-        pb.cmp(&pa).then_with(|| {
-            sort_key(display_name(system, a.name, false))
-                .cmp(sort_key(display_name(system, b.name, false)))
+        a.system.cmp(&b.system).then(pb.cmp(&pa)).then_with(|| {
+            sort_key(display_name(a.system, a.name, false))
+                .cmp(sort_key(display_name(b.system, b.name, false)))
                 .then_with(|| a.name.cmp(b.name))
         })
     });
@@ -222,21 +226,23 @@ impl ListPos {
         self.scroll(total, visible);
     }
 
-    /// Pula para o primeiro item da letra seguinte (dir = 1) ou anterior (dir = -1).
-    pub fn jump_letter(&mut self, items: &[Item], dir: isize, visible: usize) {
-        let total = items.len();
+    /// Pula para o primeiro item da letra seguinte (dir = 1) ou anterior (dir = -1). A lista mostra
+    /// os `items` nas posições de `order`.
+    pub fn jump_letter(&mut self, items: &[Item], order: &[u16], dir: isize, visible: usize) {
+        let letter = |i: usize| initial(items[usize::from(order[i])].name);
+        let total = order.len();
         if total == 0 {
             return;
         }
-        let current = initial(items[self.sel].name);
+        let current = letter(self.sel);
         let mut i = self.sel;
         for _ in 0..total {
             i = (i as isize + dir).rem_euclid(total as isize) as usize;
-            let c = initial(items[i].name);
+            let c = letter(i);
             if c != current {
                 // voltando, para no primeiro item daquela letra
                 if dir < 0 {
-                    while i > 0 && initial(items[i - 1].name) == c {
+                    while i > 0 && letter(i - 1) == c {
                         i -= 1;
                     }
                 }
@@ -263,6 +269,7 @@ mod tests {
 
     fn game(name: &str) -> Item<'_> {
         Item {
+            system: System::Nes,
             name,
             tipo: Kind::Game {
                 size: 0,
@@ -308,13 +315,14 @@ mod tests {
             game("Zelda.nes"),
             game("The Adventures of Bayou Billy.nes"),
             Item {
+                system: System::Nes,
                 name: "Homebrew",
                 tipo: Kind::Folder,
             },
             game("Ácaro.nes"),
             game("batman.nes"),
         ];
-        sort_items(System::Nes, &mut v);
+        sort_items(&mut v);
         let names: [&str; 5] = core::array::from_fn(|i| v[i].name);
         // "acaro" < "adventures" (sem artigo e sem acento) < "batman" < "zelda"
         assert_eq!(
@@ -355,12 +363,13 @@ mod tests {
             game("Bomb"),
             game("Contra"),
         ];
+        let order = [0, 1, 2, 3, 4];
         let mut l = ListPos::default();
-        l.jump_letter(&items, 1, 10);
+        l.jump_letter(&items, &order, 1, 10);
         assert_eq!(l.sel, 2);
-        l.jump_letter(&items, 1, 10);
+        l.jump_letter(&items, &order, 1, 10);
         assert_eq!(l.sel, 4);
-        l.jump_letter(&items, -1, 10);
+        l.jump_letter(&items, &order, -1, 10);
         assert_eq!(l.sel, 2); // primeiro do B
     }
 }

@@ -3,8 +3,10 @@
 use crate::bus::{Bus, PAGES};
 use crate::cart::{self, Header, LoadError};
 use crate::cpu::Cpu;
+use crate::dsp::OUT;
 use crate::line::Screen;
 use crate::ppu::Objects;
+use crate::queue::{Painter, Queue};
 
 /// A memória do console, que é de quem o roda: na placa cada parte mora num lugar. A ROM (já sem
 /// os 512 bytes do copiador, ver [`cart::copier_header`]), a WRAM e a RAM do cartucho começam num
@@ -17,8 +19,35 @@ pub struct Memory<'a> {
     /// ao menos [`Header::sram`] bytes
     pub sram: &'a mut [u8],
     pub map: &'a mut [usize; PAGES],
-    pub objects: &'a mut Objects,
+    /// começa como [`Parts::new`]
+    pub parts: &'a mut Parts,
     pub screen: &'a mut Screen,
+}
+
+/// As partes grandes do console que não são memória dele. Ficam com quem o roda, como a memória:
+/// dentro do [`Snes`], montá-lo passaria tudo pela pilha, que na placa é pequena.
+pub struct Parts {
+    pub objects: Objects,
+    pub queue: Queue,
+    pub painter: Painter,
+    pub sound: [[i16; 2]; OUT],
+}
+
+impl Default for Parts {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Parts {
+    pub const fn new() -> Self {
+        Parts {
+            objects: Objects::EMPTY,
+            queue: Queue::new(),
+            painter: Painter::NEW,
+            sound: [[0; 2]; OUT],
+        }
+    }
 }
 
 pub struct Snes<'a> {
@@ -55,6 +84,8 @@ impl<'a> Snes<'a> {
     }
 
     /// Roda um quadro, da linha 0 até a volta para ela.
+    // sem inline: na placa, quem chama está na flash, e este laço tem que rodar da RAM
+    #[inline(never)]
     pub fn run_frame(&mut self) {
         self.bus.frame_done = false;
         while !self.bus.frame_done {

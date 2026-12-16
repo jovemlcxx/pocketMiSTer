@@ -10,7 +10,7 @@
 
 use crate::cart::{self, LoadError};
 use crate::ppu::Ppu;
-use crate::snes::Memory;
+use crate::snes::{Memory, Parts};
 use crate::spc::Spc;
 use core::marker::PhantomData;
 use core::ptr::{with_exposed_provenance, with_exposed_provenance_mut};
@@ -180,9 +180,15 @@ impl<'a> Bus<'a> {
             aram,
             sram,
             map,
-            objects,
+            parts,
             screen,
         } = memory;
+        let Parts {
+            objects,
+            queue,
+            painter,
+            sound,
+        } = parts;
         if rom.as_ptr().expose_provenance() % PAGE != 0
             || wram.as_mut_ptr().expose_provenance() % PAGE != 0
             || sram.as_mut_ptr().expose_provenance() % PAGE != 0
@@ -201,8 +207,8 @@ impl<'a> Bus<'a> {
             map,
             wram: Ram::new(wram),
             sram,
-            ppu: Ppu::new(vram, objects, screen),
-            spc: Spc::new(aram),
+            ppu: Ppu::new(vram, objects, queue, painter, screen),
+            spc: Spc::new(aram, sound),
             wram_at: 0,
             nmi_on: false,
             irq_mode: 0,

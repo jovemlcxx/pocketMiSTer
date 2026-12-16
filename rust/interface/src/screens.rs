@@ -238,10 +238,13 @@ fn count_text<'b>(n: usize, tx: &Texts, buf: &'b mut [u8; 24]) -> &'b str {
 
 /// O que a lista de jogos mostra.
 pub struct Folder<'a> {
-    pub system: System,
+    /// `None`: a lista mistura os sistemas (favoritos e recentes), e o título é só `subfolder`
+    pub system: Option<System>,
     /// subpasta (vai no título depois do nome do sistema)
     pub subfolder: Option<&'a str>,
     pub items: &'a [Item<'a>],
+    /// quais de `items` a lista mostra, na ordem dela
+    pub order: &'a [u16],
     pub sel: usize,
     /// primeira linha visível (`ListPos::top`): a lista só rola quando a seleção passa da borda
     pub top: usize,
@@ -256,14 +259,16 @@ pub fn games(
     favorite: impl Fn(&Item) -> bool,
     tx: &Texts,
 ) {
-    let system = p.system;
     let mut title = [0u8; 64];
-    let sep = if p.subfolder.is_some() { " / " } else { "" };
-    let tit = join(&mut title, &[system.name(), sep, p.subfolder.unwrap_or("")]);
+    let sep = match (p.system, p.subfolder) {
+        (Some(_), Some(_)) => " / ",
+        _ => "",
+    };
+    let name = p.system.map_or("", System::name);
+    let tit = join(&mut title, &[name, sep, p.subfolder.unwrap_or("")]);
+    let shown = || p.order.iter().map(|&i| &p.items[usize::from(i)]);
     let mut b = [0u8; 24];
-    let n_games = p
-        .items
-        .iter()
+    let n_games = shown()
         .filter(|i| matches!(i.tipo, Kind::Game { .. }))
         .count();
     frame(
@@ -274,11 +279,11 @@ pub fn games(
         tx.games,
         "",
     );
-    if p.items.is_empty() {
+    if p.order.is_empty() {
         t.text(LIST_X + 8, BODY_Y + 8, tx.no_games, TEXT_DIM);
         // onde pôr as ROMs só serve na pasta do sistema (não nos favoritos ou numa subpasta)
         let mut b = [0u8; 48];
-        if p.subfolder.is_none() {
+        if let (Some(system), None) = (p.system, p.subfolder) {
             t.text(
                 LIST_X + 8,
                 BODY_Y + 24,
@@ -293,9 +298,9 @@ pub fn games(
     let top = p
         .top
         .clamp((p.sel + 1).saturating_sub(ROWS), p.sel)
-        .min(p.items.len().saturating_sub(ROWS));
+        .min(p.order.len().saturating_sub(ROWS));
     let mut buf = [0u8; 8];
-    for (r, item) in p.items.iter().skip(top).take(ROWS).enumerate() {
+    for (r, item) in shown().skip(top).take(ROWS).enumerate() {
         let k = top + r;
         let mut nb = [0u8; 64];
         match item.tipo {
@@ -304,7 +309,7 @@ pub fn games(
                 row(t, r, k == p.sel, name, TEXT, tx.folder, TEXT_DIM);
             }
             Kind::Game { size, warning } => {
-                let base = catalog::display_name(system, item.name, p.strip_tags);
+                let base = catalog::display_name(item.system, item.name, p.strip_tags);
                 let name = if favorite(item) {
                     join(&mut nb, &["* ", base])
                 } else {
@@ -326,10 +331,13 @@ pub fn games(
         }
     }
     // a legenda vira o aviso quando o jogo marcado não abre
-    match p.items.get(p.sel).map(|i| i.tipo) {
-        Some(Kind::Game {
-            warning: Some(a), ..
-        }) => {
+    match shown().nth(p.sel).map(|i| (i.system, i.tipo)) {
+        Some((
+            system,
+            Kind::Game {
+                warning: Some(a), ..
+            },
+        )) => {
             let mut b = [0u8; 48];
             warning(t, warning_text(system, a, tx, &mut b));
         }
@@ -384,6 +392,7 @@ pub fn warning_text<'b>(system: System, a: Warning, tx: &Texts, buf: &'b mut [u8
             let n = core::str::from_utf8(&num[k..]).unwrap_or("?");
             join(buf, &[tx.mapper, n, tx.not_supported])
         }
+        Warning::Chip(name) => join(buf, &[tx.chip, name, tx.not_supported]),
         Warning::Bios(arq) => join(buf, &[tx.needs, arq, tx.inside, system.folder(), "/bios"]),
         Warning::Invalid => join(buf, &[tx.invalid]),
     }

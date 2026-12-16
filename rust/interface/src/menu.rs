@@ -7,7 +7,7 @@
 
 use crate::background::Style;
 use crate::canvas::Canvas;
-use crate::catalog::{Item, Kind, ListPos, System};
+use crate::catalog::{Item, ListPos, System};
 use crate::lang::{Language, Texts};
 use crate::screens::{self, Folder, Home};
 use core::fmt::{self, Write};
@@ -35,8 +35,8 @@ pub mod button {
 
 use button::{A, B, DOWN, L, LEFT, R, RIGHT, SELECT, START, UP, Y};
 
-/// Quantos jogos a lista guarda; favoritos e recentes são posições nela.
-pub const MAX_GAMES: usize = 256;
+/// Quantos jogos a lista guarda, de todos os sistemas; favoritos e recentes são posições nela.
+pub const MAX_GAMES: usize = 512;
 /// recentes guardados
 const RECENT: usize = 10;
 /// itens visíveis numa lista: o passo do esquerda/direita
@@ -101,9 +101,21 @@ fn up_down(sel: usize, p: u16, n: usize) -> usize {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum View {
-    All,
+    /// a posição em `System::ALL`
+    System(usize),
     Favorites,
     Recent,
+}
+
+impl View {
+    /// a posição da lista em [`Menu::lists`], que é também a do item dela na tela inicial
+    fn slot(self) -> usize {
+        match self {
+            View::System(k) => k,
+            View::Favorites => System::ALL.len(),
+            View::Recent => System::ALL.len() + 1,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -133,8 +145,8 @@ pub struct Menu {
     /// para onde o B volta dos ajustes
     back: Screen,
     home: usize,
-    /// item marcado em cada lista (todos, favoritos, recentes)
-    lists: [ListPos; 3],
+    /// item marcado em cada lista (os sistemas, favoritos, recentes)
+    lists: [ListPos; HOME_ITEMS],
     setting: usize,
     favorite: [bool; MAX_GAMES],
     recent: [u16; RECENT],
@@ -158,7 +170,7 @@ impl Default for Menu {
             screen: Screen::Home,
             back: Screen::Home,
             home: 0,
-            lists: [ListPos::default(); 3],
+            lists: [ListPos::default(); HOME_ITEMS],
             setting: 0,
             favorite: [false; MAX_GAMES],
             recent: [0; RECENT],
@@ -168,54 +180,50 @@ impl Default for Menu {
     }
 }
 
-/// Uma lista montada: os itens na ordem da tela e a posição de cada um em `games`.
-struct List<'a> {
-    items: [Item<'a>; MAX_GAMES],
+/// Uma lista montada: a posição em `games` de cada item, na ordem da tela.
+struct List {
     index: [u16; MAX_GAMES],
     len: usize,
 }
 
-impl<'a> List<'a> {
-    const EMPTY: List<'a> = List {
-        items: [Item {
-            name: "",
-            tipo: Kind::Folder,
-        }; MAX_GAMES],
+impl List {
+    const EMPTY: List = List {
         index: [0; MAX_GAMES],
         len: 0,
     };
 
-    fn items(&self) -> &[Item<'a>] {
-        &self.items[..self.len]
+    fn order(&self) -> &[u16] {
+        &self.index[..self.len]
     }
 
-    fn push(&mut self, games: &[Item<'a>], i: usize) {
-        self.items[self.len] = games[i];
+    fn push(&mut self, i: usize) {
         self.index[self.len] = i as u16;
         self.len += 1;
     }
 }
 
 impl Menu {
-    /// A lista `v`: todos os jogos, os favoritos (na ordem do catálogo) ou os recentes (o último
-    /// primeiro). Enche a lista de quem chama: ela tem 3,5 KB, e devolvê-la por valor a copiava
-    /// na pilha, que na placa não tem lugar para as cópias.
-    fn list<'a>(&self, v: View, games: &[Item<'a>], l: &mut List<'a>) {
+    /// A lista `v`: os jogos de um sistema, os favoritos (na ordem do catálogo) ou os recentes (o
+    /// último primeiro). Enche a lista de quem chama: devolvê-la por valor a copiava na pilha,
+    /// que na placa é pequena.
+    fn list(&self, v: View, games: &[Item], l: &mut List) {
         let total = games.len().min(MAX_GAMES);
         match v {
             View::Recent => {
                 for &i in &self.recent[..self.recent_len] {
                     if usize::from(i) < total {
-                        l.push(games, usize::from(i));
+                        l.push(usize::from(i));
                     }
                 }
             }
-            View::All | View::Favorites => {
-                for (i, &favorite) in self.favorite[..total].iter().enumerate() {
-                    if v == View::All || favorite {
-                        l.push(games, i);
-                    }
-                }
+            View::System(k) => {
+                let of_system = |&i: &usize| games[i].system == System::ALL[k];
+                (0..total).filter(of_system).for_each(|i| l.push(i));
+            }
+            View::Favorites => {
+                (0..total)
+                    .filter(|&i| self.favorite[i])
+                    .for_each(|i| l.push(i));
             }
         }
     }
@@ -235,18 +243,18 @@ impl Menu {
                 if p & SELECT != 0 {
                     self.open_settings();
                 } else if p & (A | START) != 0 {
-                    match self.home.checked_sub(System::ALL.len()) {
-                        None => self.screen = Screen::List(View::All),
-                        Some(0) => self.screen = Screen::List(View::Favorites),
-                        Some(_) => self.screen = Screen::List(View::Recent),
-                    }
+                    self.screen = Screen::List(match self.home.checked_sub(System::ALL.len()) {
+                        None => View::System(self.home),
+                        Some(0) => View::Favorites,
+                        Some(_) => View::Recent,
+                    });
                 }
             }
             Screen::List(v) => {
                 let mut list = List::EMPTY;
                 self.list(v, games, &mut list);
                 let n = list.len;
-                let pos = &mut self.lists[v as usize];
+                let pos = &mut self.lists[v.slot()];
                 // a lista pode ter encolhido (favorito desmarcado)
                 pos.sel = pos.sel.min(n.saturating_sub(1));
                 if n > 0 {
@@ -263,10 +271,10 @@ impl Menu {
                         pos.page(1, n, PAGE);
                     }
                     if p & L != 0 {
-                        pos.jump_letter(list.items(), -1, PAGE);
+                        pos.jump_letter(games, list.order(), -1, PAGE);
                     }
                     if p & R != 0 {
-                        pos.jump_letter(list.items(), 1, PAGE);
+                        pos.jump_letter(games, list.order(), 1, PAGE);
                     }
                 }
                 let game = (n > 0).then(|| usize::from(list.index[pos.sel]));
@@ -355,6 +363,12 @@ impl Menu {
         }
     }
 
+    /// Liga o overclock, para quem abriu um jogo que só roda com ele.
+    pub fn set_overclock(&mut self) {
+        self.overclock = true;
+        self.dirty = true;
+    }
+
     /// Troca o nível das scanlines, para o menu do jogo.
     fn turn_scanlines(&mut self, dir: isize) {
         self.scanlines = turn(self.scanlines, dir, SCANLINES.len());
@@ -399,26 +413,27 @@ impl Menu {
             Screen::Home => {
                 let system = |s: System| Home::System {
                     system: s,
-                    games: Some(games.len()),
+                    games: Some(games.iter().filter(|g| g.system == s).count()),
                 };
-                let [nes] = System::ALL.map(system);
-                let items = [nes, Home::Fixed(tx.favorites), Home::Fixed(tx.recent)];
+                let [nes, snes] = System::ALL.map(system);
+                let items = [nes, snes, Home::Fixed(tx.favorites), Home::Fixed(tx.recent)];
                 screens::home(t, &self.style, &items, self.home, version, tx);
             }
             Screen::List(v) => {
                 let mut list = List::EMPTY;
                 self.list(v, games, &mut list);
-                let subfolder = match v {
-                    View::All => None,
-                    View::Favorites => Some(tx.favorites),
-                    View::Recent => Some(tx.recent),
+                let (system, subfolder) = match v {
+                    View::System(k) => (Some(System::ALL[k]), None),
+                    View::Favorites => (None, Some(tx.favorites)),
+                    View::Recent => (None, Some(tx.recent)),
                 };
                 let folder = Folder {
-                    system: System::Nes,
+                    system,
                     subfolder,
-                    items: list.items(),
-                    sel: self.lists[v as usize].sel.min(list.len.saturating_sub(1)),
-                    top: self.lists[v as usize].top,
+                    items: games,
+                    order: list.order(),
+                    sel: self.lists[v.slot()].sel.min(list.len.saturating_sub(1)),
+                    top: self.lists[v.slot()].top,
                     strip_tags: true,
                 };
                 let favorite = |i: &Item| self.is_favorite(games, i);
@@ -448,11 +463,10 @@ impl Menu {
         }
     }
 
-    /// Os itens das listas são cópias dos de `games`: o nome é o mesmo `&str`.
     fn is_favorite(&self, games: &[Item], item: &Item) -> bool {
         games
             .iter()
-            .position(|g| core::ptr::eq(g.name, item.name))
+            .position(|g| core::ptr::eq(g, item))
             .is_some_and(|k| k < MAX_GAMES && self.favorite[k])
     }
 
@@ -495,12 +509,12 @@ impl Menu {
         let overclock = if self.overclock { "yes" } else { "no" };
         writeln!(out, "overclock = {overclock}")?;
         for (game, _) in games.iter().zip(&self.favorite).filter(|(_, f)| **f) {
-            writeln!(out, "favorite = {}", game.name)?;
+            writeln!(out, "favorite = {}/{}", game.system.folder(), game.name)?;
         }
         // o mais antigo primeiro: é a ordem em que `load` os põe de volta
         for &i in self.recent[..self.recent_len].iter().rev() {
             if let Some(game) = games.get(usize::from(i)) {
-                writeln!(out, "recent = {}", game.name)?;
+                writeln!(out, "recent = {}/{}", game.system.folder(), game.name)?;
             }
         }
         Ok(())
@@ -514,7 +528,15 @@ impl Menu {
             };
             let value = value.trim();
             let is = |name: &str| name.eq_ignore_ascii_case(value);
-            let game = || games.iter().take(MAX_GAMES).position(|g| g.name == value);
+            // "snes/Nome"; sem a pasta, como era quando só havia NES, vale o primeiro com o nome
+            let game = || {
+                let named = |g: &Item| {
+                    let rest = value.strip_prefix(g.system.folder());
+                    let rest = rest.and_then(|r| r.strip_prefix('/'));
+                    rest.unwrap_or(value) == g.name
+                };
+                games.iter().take(MAX_GAMES).position(named)
+            };
             match key.trim() {
                 "language" if is("en") => self.lang = Language::En,
                 "language" if is("pt-br") => self.lang = Language::PtBr,
@@ -645,24 +667,29 @@ impl GameMenu {
         self.adjusting
     }
 
-    /// A faixa do ajuste sobre o quadro parado, nas cores do NES.
-    pub fn draw_preview(&self, fb: &mut [[u8; 256]; 240], menu: &Menu) {
+    /// A faixa do ajuste nas últimas linhas do quadro parado `fb`, com o preto e a cor do texto no
+    /// formato dele.
+    pub fn draw_preview<P: Copy>(&self, fb: &mut [[P; 256]], black: P, ink: P, menu: &Menu) {
         let tx = menu.lang.texts();
-        for row in &mut fb[208..224] {
-            // o preto do console (0x0F), e não o da interface
-            row[8..248].fill(0x0F);
+        let top = fb.len() - 32;
+        for row in &mut fb[top..top + 16] {
+            row[8..248].fill(black);
         }
-        canvas::nes_text(fb, 12, 212, tx.scanlines, 0x28);
-        canvas::nes_text(fb, 108, 212, "<", 0x28);
-        canvas::nes_text(fb, 120, 212, SCANLINES[menu.scanlines], 0x28);
-        canvas::nes_text(fb, 234, 212, ">", 0x28);
+        for (x, s) in [
+            (12, tx.scanlines),
+            (108, "<"),
+            (120, SCANLINES[menu.scanlines]),
+            (234, ">"),
+        ] {
+            canvas::game_text(fb, x, top + 4, s, ink);
+        }
     }
 
-    /// O quadro do jogo escurecido com o menu por cima, nas cores e no idioma de `menu`.
-    pub fn draw(&self, t: &mut Canvas, fb: &[[u8; 256]; 240], game: &str, menu: &Menu) {
+    /// O menu por cima do quadro do jogo, que quem chama já pôs em `t` ([`Canvas::nes_image`]),
+    /// escurecido, nas cores e no idioma de `menu`.
+    pub fn draw(&self, t: &mut Canvas, game: &str, menu: &Menu) {
         let tx = menu.lang.texts();
         theme::apply(&mut t.palette, &SCHEMES[menu.scheme % SCHEMES.len()]);
-        t.nes_image(fb);
         let options = GAME_OPTIONS.map(|a| match a {
             GameAction::Scanlines => (label(a, tx), SCANLINES[menu.scanlines]),
             _ => (label(a, tx), ""),
@@ -683,9 +710,11 @@ fn label(a: GameAction, tx: &Texts) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::Kind;
 
     fn game(name: &str) -> Item<'_> {
         Item {
+            system: System::Nes,
             name,
             tipo: Kind::Game {
                 size: 40976,
@@ -721,7 +750,7 @@ mod tests {
         assert_eq!(m.input(A, &games), None);
         assert_eq!(m.screen, Screen::Home);
         assert_eq!(tap(&mut m, &games, &[A]), None);
-        assert_eq!(m.screen, Screen::List(View::All));
+        assert_eq!(m.screen, Screen::List(View::System(0)));
         assert_eq!(tap(&mut m, &games, &[DOWN, A]), Some(1));
         // o B volta, e a lista inicial só tem o que abre: passar do último dá a volta
         tap(&mut m, &games, &[B]);
@@ -740,7 +769,7 @@ mod tests {
             &games,
             &[A, DOWN, DOWN, DOWN, DOWN, Y, UP, UP, UP, Y, B],
         );
-        tap(&mut m, &games, &[DOWN, A]);
+        tap(&mut m, &games, &[DOWN, DOWN, A]);
         assert_eq!(m.screen, Screen::List(View::Favorites));
         assert_eq!(tap(&mut m, &games, &[A]), Some(1));
         assert_eq!(tap(&mut m, &games, &[DOWN, A]), Some(4));
@@ -762,6 +791,36 @@ mod tests {
         assert_eq!(m.recent_len, RECENT);
         assert_eq!(m.recent[0], 14);
         assert_eq!(m.recent[RECENT - 1], 5);
+    }
+
+    /// cada sistema mostra só os jogos dele, e os favoritos juntam os dois
+    #[test]
+    fn each_system_has_its_list() {
+        extern crate std;
+        use std::string::String;
+        let mut games = NAMES.map(game);
+        for g in &mut games[4..] {
+            g.system = System::Snes;
+        }
+        // o mesmo nome nos dois sistemas
+        games[5].name = games[1].name;
+        let mut m = Menu::default();
+        tap(&mut m, &games, &[A, DOWN, Y, B, DOWN, A]);
+        assert_eq!(m.screen, Screen::List(View::System(1)));
+        assert_eq!(tap(&mut m, &games, &[A]), Some(4));
+        assert_eq!(tap(&mut m, &games, &[DOWN, Y, A]), Some(5));
+        assert_eq!(tap(&mut m, &games, &[DOWN, A]), Some(4));
+        assert_eq!(tap(&mut m, &games, &[B, DOWN, A, A]), Some(1));
+        assert_eq!(tap(&mut m, &games, &[DOWN, A]), Some(5));
+        let mut text = String::new();
+        m.save(&games, &mut text).unwrap();
+        let mut back = Menu::default();
+        back.load(&text, &games);
+        assert_eq!(back.favorite, m.favorite);
+        // o arquivo de quando só havia NES não tinha a pasta
+        let mut old = Menu::default();
+        old.load("favorite = Contra", &games);
+        assert!(old.favorite[1] && !old.favorite[5]);
     }
 
     #[test]
@@ -882,7 +941,7 @@ mod tests {
         assert_eq!(m.style, Style::Starry);
         assert_eq!(m.lang, Language::En);
         // o B volta para onde os ajustes foram abertos
-        assert_eq!(m.screen, Screen::List(View::All));
+        assert_eq!(m.screen, Screen::List(View::System(0)));
         // o ajuste marcado fica onde estava; para trás volta ao primeiro esquema
         tap(&mut m, &games, &[SELECT, UP, UP, LEFT]);
         assert_eq!(m.scheme, 0);
@@ -965,7 +1024,14 @@ mod tests {
     fn draws_every_screen() {
         let games = NAMES.map(game);
         let none: [Item; 0] = [];
-        let steps: [&[u16]; 5] = [&[], &[A], &[Y, B, DOWN, A], &[B, DOWN, A], &[SELECT]];
+        let steps: [&[u16]; 6] = [
+            &[],
+            &[A],
+            &[Y, B, DOWN, A],
+            &[B, DOWN, A],
+            &[B, DOWN, A],
+            &[SELECT],
+        ];
         for list in [&games[..], &none[..]] {
             let mut m = Menu::default();
             let mut t = Canvas::default();
@@ -977,8 +1043,10 @@ mod tests {
             }
         }
         let mut t = Canvas::default();
-        let fb = [[0x21u8; 256]; 240];
-        GameMenu::default().draw(&mut t, &fb, "Kirby", &Menu::default());
+        GameMenu::default().draw(&mut t, "Kirby", &Menu::default());
         assert_eq!(t.px[34][28], theme::BAR);
+        let mut fb = [[0x21u8; 256]; 240];
+        GameMenu::default().draw_preview(&mut fb, 0x0F, 0x28, &Menu::default());
+        assert_eq!((fb[207][8], fb[208][8], fb[224][8]), (0x21, 0x0F, 0x21));
     }
 }

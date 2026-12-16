@@ -8,13 +8,15 @@
 //! dela está escrito em Rust ([`Boot`]), e nenhum byte da Nintendo é preciso.
 
 use crate::bus::Ram;
-use crate::dsp::Dsp;
+use crate::dsp::{Dsp, OUT};
 
 /// amostras de som por segundo. O cristal do som é de 1,024 MHz (32000), mas os consoles de verdade
 /// ficam um pouco acima, e é esse o número do Mesen.
 pub const RATE: u64 = 32_040;
 /// ciclos do SPC700, 32 por amostra, por pulso do cristal do console, em 32 bits de fração
-const RATIO: u64 = (32 * RATE << 32) / 21_477_272;
+const RATIO: u64 = (32 * RATE << 32) / CRYSTAL;
+/// pulsos do cristal do console por segundo
+pub const CRYSTAL: u64 = 21_477_272;
 
 #[rustfmt::skip]
 static CYCLES: [u8; 256] = [
@@ -64,7 +66,7 @@ struct Timer {
 
 pub struct Spc<'a> {
     pub ram: Ram<'a, u8, 0x1_0000>,
-    pub dsp: Dsp,
+    pub dsp: Dsp<'a>,
     a: u8,
     x: u8,
     y: u8,
@@ -97,10 +99,10 @@ pub struct Spc<'a> {
 }
 
 impl<'a> Spc<'a> {
-    pub fn new(ram: &'a mut [u8; 0x1_0000]) -> Self {
+    pub fn new(ram: &'a mut [u8; 0x1_0000], out: &'a mut [[i16; 2]; OUT]) -> Self {
         Spc {
             ram: Ram::new(ram),
-            dsp: Dsp::new(),
+            dsp: Dsp::new(out),
             a: 0,
             x: 0,
             y: 0,
@@ -959,7 +961,7 @@ mod tests {
     fn machine(program: &[u8]) -> Spc<'static> {
         let ram = Box::leak(Box::new([0u8; 0x1_0000]));
         ram[0x200..0x200 + program.len()].copy_from_slice(program);
-        let mut spc = Spc::new(ram);
+        let mut spc = Spc::new(ram, Box::leak(Box::new([[0; 2]; OUT])));
         (spc.boot, spc.pc) = (Boot::Off, 0x200);
         spc
     }

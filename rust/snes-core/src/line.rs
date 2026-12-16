@@ -27,6 +27,12 @@ impl Screen {
     pub const BLACK: Screen = Screen { px: [[0; W]; H] };
 }
 
+/// Soma de verificação da imagem, para comparar a da placa com a do PC.
+pub fn digest(h: u32, screen: &Screen) -> u32 {
+    let mix = |h: u32, c: &u16| (h ^ u32::from(*c)).wrapping_mul(16_777_619);
+    screen.px.as_flattened().iter().fold(h, mix)
+}
+
 /// De onde a linha sai.
 pub struct Source<'a> {
     pub vram: &'a [u16; 0x8000],

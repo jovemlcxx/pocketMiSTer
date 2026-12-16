@@ -8,4 +8,6 @@ rustflags = [
     "-C", "target-cpu=cortex-m33",
     "-C", "link-arg=--nmagic",
     "-C", "link-arg=-Tlink.x",
+    # os dois consoles usam a mesma região da RAM, um de cada vez (memory.x)
+    "-C", "link-arg=--no-check-sections",
 ]
