@@ -6,13 +6,14 @@
 //! - [`cpu`]: o 65816, uma instrução de cada vez, com os ciclos de cada acesso à memória;
 //! - [`bus`]: o mapa de memória, os registradores, o DMA, o HDMA e o relógio da linha;
 //! - [`ppu`] e [`line`]: os registradores do vídeo e o desenho de uma linha inteira;
+//! - [`queue`]: as linhas à espera, para dois núcleos desenharem;
 //! - [`spc`] e [`dsp`]: o processador de som e o sintetizador de 8 vozes;
 //! - [`cart`]: o cabeçalho da ROM e que pedaço dela aparece em cada endereço.
 //!
 //! O comportamento segue o Mesen2 (ADR-010), com o `cargo xtask snes` comparando as imagens.
 //!
-//! O `unsafe` fica em dois lugares: a leitura e a escrita de memória por página ([`bus`]) e as
-//! contas de dois pontos por vez do desenho ([`line`]).
+//! O `unsafe` fica em três lugares: a leitura e a escrita de memória por página ([`bus`]), as
+//! contas de dois pontos por vez do desenho ([`line`]) e a fila dos dois núcleos ([`queue`]).
 #![no_std]
 #![expect(
     clippy::precedence,
@@ -25,6 +26,7 @@ pub mod cpu;
 pub mod dsp;
 pub mod line;
 pub mod ppu;
+pub mod queue;
 pub mod snes;
 pub mod spc;
 

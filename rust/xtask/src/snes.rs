@@ -12,9 +12,11 @@ use nes_core::trial;
 use snes_core::bus::PAGES;
 use snes_core::line::{H, Screen, W};
 use snes_core::ppu::Objects;
+use snes_core::queue::Painter;
 use snes_core::{Memory, Snes, cart};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const LUA: &str = include_str!("snes.lua");
 /// de quantos em quantos quadros a imagem inteira é guardada
@@ -89,23 +91,50 @@ fn buttons(f: u32) -> u16 {
 }
 
 fn ours(data: &[u8], frames: usize) -> Result<Run, String> {
+    with_console(data, |snes| play(snes, frames))
+}
+
+/// O mesmo com uma segunda linha de execução desenhando, como o núcleo 1 da placa.
+fn ours_shared(data: &[u8], frames: usize) -> Result<Run, String> {
+    struct Shared(*const snes_core::ppu::Ppu<'static>);
+    // SAFETY: `help_other` é feita para outro núcleo.
+    unsafe impl Sync for Shared {}
     with_console(data, |snes| {
-        let mut run = Run {
-            rows: Vec::new(),
-            shots: Vec::new(),
-        };
-        for f in 0..frames {
-            snes.bus.pads[0] = buttons(f as u32);
-            snes.run_frame();
-            snes.bus.spc.dsp.n = 0;
-            let px = &snes.bus.ppu.screen.px;
-            run.rows.push(px.iter().map(hash).collect());
-            if f % SHOT == 0 {
-                run.shots.push(px.to_vec());
-            }
-        }
-        run
+        snes.bus.ppu.queue.shared = true;
+        let ppu = Shared((&raw const snes.bus.ppu).cast());
+        let over = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let (ppu, mut painter) = (&ppu, Painter::NEW);
+                while !over.load(Ordering::Relaxed) {
+                    // SAFETY: o console vive até o fim do `scope`, e só a outra linha o usa.
+                    unsafe { snes_core::ppu::Ppu::help_other(ppu.0, &mut painter) };
+                }
+            });
+            let run = play(snes, frames);
+            over.store(true, Ordering::Relaxed);
+            run
+        })
     })
+}
+
+fn play(snes: &mut Snes, frames: usize) -> Run {
+    let mut run = Run {
+        rows: Vec::new(),
+        shots: Vec::new(),
+    };
+    for f in 0..frames {
+        snes.bus.pads[0] = buttons(f as u32);
+        snes.run_frame();
+        snes.bus.ppu.settle();
+        snes.bus.spc.dsp.n = 0;
+        let px = &snes.bus.ppu.screen.px;
+        run.rows.push(px.iter().map(hash).collect());
+        if f % SHOT == 0 {
+            run.shots.push(px.to_vec());
+        }
+    }
+    run
 }
 
 /// Sem o `DisableFrameSkipping` o Mesen só desenha um quadro a cada três ou quatro, quando roda o
@@ -306,6 +335,9 @@ pub fn snes(args: &[String]) -> Result<bool, String> {
                     s.spawn(move || {
                         let data = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
                         let a = ours(&data, frames)?;
+                        if ours_shared(&data, frames)?.rows != a.rows {
+                            return Err("a imagem muda com dois núcleos desenhando".into());
+                        }
                         let b = reference(dir, p, &data, frames, k)?;
                         let name = p.file_stem().unwrap_or_default().to_string_lossy();
                         sheet(&a, &b, &dir.join("snes").join(format!("{name}.png")))?;

@@ -3,7 +3,8 @@
 //! registradores ([`Regs`]).
 
 use crate::bus::Ram;
-use crate::line::{self, Screen};
+use crate::line::{Screen, Source};
+use crate::queue::{Painter, Queue};
 
 /// Os registradores que valem para uma linha.
 #[derive(Clone, Copy)]
@@ -157,7 +158,9 @@ pub struct Ppu<'a> {
     /// a memória dos sprites ou o tamanho deles mudou desde a última linha
     objects_old: bool,
     pub screen: &'a mut Screen,
-    target: line::Target,
+    /// as linhas à espera de um dos dois núcleos, e o pintor deste
+    pub queue: Queue,
+    painter: Painter,
     /// desenhar ou só emular (para pular quadros)
     pub drawing: bool,
     vblank: bool,
@@ -201,7 +204,8 @@ impl<'a> Ppu<'a> {
             objects,
             objects_old: true,
             screen,
-            target: line::Target::NEW,
+            queue: Queue::new(),
+            painter: Painter::NEW,
             drawing: true,
             vblank: false,
             vram_at: 0,
@@ -244,6 +248,7 @@ impl<'a> Ppu<'a> {
     pub fn start_frame(&mut self) {
         self.vblank = false;
         self.overflow = 0;
+        self.queue.take_overflow();
         self.odd_frame = !self.odd_frame;
     }
 
@@ -260,6 +265,7 @@ impl<'a> Ppu<'a> {
             return;
         }
         if self.objects_old {
+            self.settle();
             self.objects_old = false;
             self.objects.build(&self.oam, self.regs.obj >> 5);
         }
@@ -271,19 +277,66 @@ impl<'a> Ppu<'a> {
         } else {
             0
         };
-        let source = line::Source {
+        if self.queue.shared {
+            while self.queue.full() {
+                self.help();
+            }
+            self.queue.post(&self.regs, v as usize, first, &self.cgram);
+            return;
+        }
+        let source = Source {
             vram: self.vram.all(),
             cgram: &self.cgram,
             objects: self.objects,
             first,
         };
-        let out = &mut self.screen.px[v as usize - 1];
-        self.overflow |= line::draw(&self.regs, &source, v as usize, &mut self.target, out);
+        self.overflow |= self
+            .painter
+            .draw(&self.regs, &source, v as usize, self.screen);
     }
 
-    /// A imagem vai mudar: antes disto as linhas já pedidas têm que estar prontas.
+    /// Desenha uma linha da fila, se há uma que já possa sair.
+    #[inline(never)]
+    pub fn help(&mut self) {
+        // SAFETY: a memória de vídeo, os sprites e a imagem são deste console. Só ele muda os
+        // dois primeiros, e antes disso espera a fila esvaziar (`settle`).
+        let drew = unsafe {
+            self.queue.paint(
+                &mut self.painter,
+                self.vram.all(),
+                &raw const *self.objects,
+                &raw mut *self.screen,
+            )
+        };
+        if !drew {
+            core::hint::spin_loop();
+        }
+    }
+
+    /// O mesmo que [`Ppu::help`], para o outro núcleo, com o pintor dele.
+    ///
+    /// # Safety
+    /// `ppu` vale, e só o console mexe nele. Daqui só se leem os campos que não mudam enquanto há
+    /// linha na fila, um a um, e nunca o `Ppu` inteiro, que o outro núcleo está usando.
+    pub unsafe fn help_other(ppu: *const Ppu, painter: &mut Painter) -> bool {
+        // SAFETY: garantido por quem chama.
+        unsafe {
+            let queue = &(*ppu).queue;
+            let vram = (*ppu).vram.all();
+            let objects = (&raw const (*ppu).objects).cast::<*const Objects>().read();
+            let screen = (&raw const (*ppu).screen).cast::<*mut Screen>().read();
+            queue.paint(painter, vram, objects, screen)
+        }
+    }
+
+    /// Espera as linhas da fila ficarem prontas, desenhando também. É preciso antes de mudar a
+    /// memória de vídeo e os sprites, que elas ainda vão ler.
     #[inline(always)]
-    fn settle(&mut self) {}
+    pub fn settle(&mut self) {
+        while self.queue.busy() {
+            self.help();
+        }
+    }
 
     // ---- memória de vídeo
 
@@ -426,9 +479,13 @@ impl<'a> Ppu<'a> {
                 if self.cgram_at & 1 == 0 {
                     self.cgram_low = v;
                 } else {
-                    self.settle();
                     let at = usize::from(self.cgram_at >> 1 & 0xFF);
-                    self.cgram[at] = u16::from_le_bytes([self.cgram_low, v & 0x7F]);
+                    let c = u16::from_le_bytes([self.cgram_low, v & 0x7F]);
+                    self.cgram[at] = c;
+                    if !self.queue.set_color(at, c) {
+                        self.settle();
+                        self.queue.set_color(at, c);
+                    }
                 }
                 self.cgram_at = self.cgram_at.wrapping_add(1);
             }
@@ -460,11 +517,9 @@ impl<'a> Ppu<'a> {
             self.oam_low = v;
         }
         if at >= 512 {
-            self.settle();
             self.oam[512 + (at & 31)] = v;
             self.objects_old = true;
         } else if at & 1 != 0 {
-            self.settle();
             self.oam[at - 1] = self.oam_low;
             self.oam[at] = v;
             self.objects_old = true;
@@ -524,7 +579,10 @@ impl<'a> Ppu<'a> {
                 }
             }
             // versões dos dois chips de vídeo: 1 e 3, 60 Hz
-            0x3E => self.overflow | self.last[0] & 0x10 | 1,
+            0x3E => {
+                self.overflow |= self.queue.take_overflow();
+                self.overflow | self.last[0] & 0x10 | 1
+            }
             0x3F => {
                 self.counter_high = [false; 2];
                 let latched = core::mem::take(&mut self.latched);
