@@ -1,0 +1,9 @@
+[package]
+name = "snes-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+description = "Núcleo de SNES do pocketMiSTer: CPU, vídeo por linha e som, sem std, igual no PC e na RP2350"
+
+[dependencies]

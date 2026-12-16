@@ -8,6 +8,7 @@ description = "Firmware mínimo para medir o núcleo no Cortex-M33: o m33-bench 
 
 [dependencies]
 nes-core = { path = "../nes-core" }
+snes-core = { path = "../snes-core" }
 
 [profile.release]
 opt-level = 3

@@ -2,7 +2,7 @@
 //! CPU ARM (Unicorn) e conta, por quadro, as instruções executadas e as leituras na janela da
 //! PSRAM. Porte de `firmware/tools/m33_bench.py`.
 //!
-//! uso: m33-bench rom.nes [aquecer=700] [medir=10] [botao:quadro:dur ...] [--elf arquivo]
+//! uso: m33-bench rom.nes|rom.sfc [aquecer=700] [medir=10] [botao:quadro:dur ...] [--elf arquivo]
 //!
 //! O aquecimento roda sem contagem (rápido) até a parte jogável; depois mede quadro a quadro.
 //! Estimativa de ciclos: instruções + 1 por leitura (LDR leva 2 ciclos no M33) + 2 por desvio no
@@ -142,7 +142,7 @@ fn press(args: &[String]) -> Result<Vec<(u32, u32, u32)>, String> {
 }
 
 /// Compila o firmware de medição em Rust e devolve o ELF.
-fn build_fw() -> Result<PathBuf, String> {
+fn build_fw(bin: &str) -> Result<PathBuf, String> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../bench-m33-fw");
     let st = Command::new("cargo")
         .args(["build", "--release", "-q"])
@@ -152,7 +152,9 @@ fn build_fw() -> Result<PathBuf, String> {
     if !st.success() {
         return Err("o firmware de medição não compilou".into());
     }
-    Ok(dir.join("target/thumbv8m.main-none-eabihf/release/bench-m33-fw"))
+    Ok(dir
+        .join("target/thumbv8m.main-none-eabihf/release")
+        .join(bin))
 }
 
 #[derive(Default, Clone, Copy)]
@@ -198,7 +200,9 @@ fn run(args: &[String]) -> Result<(), String> {
     let rom = std::fs::read(rom_path).map_err(|e| format!("{rom_path}: {e}"))?;
     let elf_path = match elf_path {
         Some(p) => p,
-        None => build_fw()?,
+        // qual console, pela extensão da ROM
+        None if rom_path.ends_with(".nes") => build_fw("bench-m33-fw")?,
+        None => build_fw("snes")?,
     };
     let elf_bytes = std::fs::read(&elf_path).map_err(|e| format!("{}: {e}", elf_path.display()))?;
     let loader =

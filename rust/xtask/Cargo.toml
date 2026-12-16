@@ -8,6 +8,7 @@ description = "Ferramentas do pocketMiSTer no PC: testes (nestest, blargg, ident
 
 [dependencies]
 nes-core = { path = "../nes-core" }
+snes-core = { path = "../snes-core" }
 image = { version = "0.25", default-features = false, features = ["jpeg", "webp", "png"] }
 interface = { path = "../interface" }
 color_quant = "1"

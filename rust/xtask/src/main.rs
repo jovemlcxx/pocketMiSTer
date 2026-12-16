@@ -5,6 +5,7 @@
 //!   blargg [pasta]          placar das ROMs de teste do blargg (padrão: ../referencias/nes-test-roms)
 //!   identity [quadros]      console rápido contra a referência, quadro a quadro (imagem, RAM, som, ciclos)
 //!   mesen Mesen.exe [roms]  nes-core contra o Mesen2, linha a linha da imagem em cada quadro
+//!   snes [--frames N] roms  snes-core contra o Mesen2, com as imagens lado a lado
 //!   board                   autoteste da placa: todo jogo do cartão, com o tempo e a imagem conferidos
 //!                           (--games 3,17-20 escolhe os jogos; --clock 1 roda no overclock;
 //!                           --minutes 2 joga cada um por mais 2 minutos, com botões sorteados)
@@ -25,6 +26,7 @@ mod roms;
 mod schematic;
 mod signal;
 mod simulate;
+mod snes;
 mod uf2;
 
 use std::process::ExitCode;
@@ -37,6 +39,7 @@ fn main() -> ExitCode {
         Some("blargg") => checks::blargg(rest),
         Some("identity") => checks::identity(rest),
         Some("mesen") => mesen::mesen(rest),
+        Some("snes") => snes::snes(rest),
         Some("board") => board::board(rest),
         Some("signal") => signal::signal(rest),
         Some("clip") => clip::clip(rest),
@@ -48,7 +51,7 @@ fn main() -> ExitCode {
         Some("uf2") => uf2::uf2(rest),
         _ => {
             eprintln!(
-                "uso: cargo xtask <nestest|blargg|identity|mesen|board|signal|clip|schematic|pack|simulate|background|backgrounds|uf2> [args]"
+                "uso: cargo xtask <nestest|blargg|identity|mesen|snes|board|signal|clip|schematic|pack|simulate|background|backgrounds|uf2> [args]"
             );
             return ExitCode::from(2);
         }
