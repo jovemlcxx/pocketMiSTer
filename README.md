@@ -1,6 +1,6 @@
 # pocketMiSTer
 
-Console de baixo custo e código aberto para jogos de NES e Super Nintendo, feito com uma placa RP2350, cartão micro SD e controles de Super Nintendo.
+Console de baixo custo e código aberto que roda jogos de NES e de Super Nintendo, inclusive os de chip SA-1, feito com uma placa RP2350, cartão micro SD e controles de Super Nintendo.
 
 O pocketMiSTer usa poucas peças, liga em TV ou monitor com HDMI e tem o código, os esquemas e a documentação abertos,
 em português. A ideia é que mais gente possa ter um videogame e, se quiser, aprender como ele funciona.
@@ -15,6 +15,29 @@ Os dois emuladores, de NES e de Super Nintendo, foram escritos em Rust para este
 | Montado, com um controle sem fio | O menu na tela |
 |:---:|:---:|
 | <img src="docs/images/console.jpg" width="380" alt="A placa numa caixinha transparente, ligada por cinco fios coloridos a um conector de controle de Super Nintendo, com um receptor sem fio encaixado e um controle verde na frente"> | <img src="docs/images/menu-games.png" width="440" alt="Lista de jogos recentes no menu do pocketMiSTer, com os favoritos marcados"> |
+
+## Super Nintendo e SA-1
+
+O pocketMiSTer roda jogos de Super Nintendo na própria placa, com imagem e som pelo HDMI.
+
+O chip SA-1 também já funciona. Ele é um segundo processador que vem dentro do cartucho de alguns jogos, três vezes mais
+rápido que o do console, e é emulado junto com o resto.
+
+| Jogos | Estado | Exemplos |
+|---|---|---|
+| Sem chip extra | Rodam | Super Mario World, A Link to the Past, Chrono Trigger, Super Castlevania IV |
+| Com SA-1 | Rodam | Super Mario RPG, Kirby Super Star |
+| Convertidos por fãs para SA-1 | Rodam os testados | Super Mario World, Mega Man X, Super Mario Kart |
+| SuperFX, DSP, Cx4, S-DD1 e outros chips | Ainda não abrem | Yoshi's Island, Super Mario Kart original |
+
+O que saber antes:
+
+- Todo jogo de Super Nintendo exige o overclock. A placa oferece ligar ao abrir o primeiro.
+- Nem todo jogo mantém os 60 quadros o tempo todo. Os de SA-1 são os que mais podem atrasar quadros ou mostrar alguma
+  falha de imagem.
+- O som sai em mono. O do console original é estéreo.
+
+As medidas jogo a jogo estão em [desempenho](docs/performance-and-snes.md).
 
 ## Estado do projeto
 
@@ -40,7 +63,7 @@ O projeto ainda está em desenvolvimento. Antes de comprar as peças:
 | Parte | Estado |
 |---|---|
 | NES (Nintendinho) | Os cartuchos mais comuns |
-| Super Nintendo | Jogos sem chip extra no cartucho e os do chip SA-1, com o overclock ligado |
+| Super Nintendo | [Jogos sem chip extra e jogos com SA-1](#super-nintendo-e-sa-1), com o overclock ligado |
 | Imagem | HDMI, 640x480 a 60 Hz (960x480 no overclock), jogo em 4:3, com pixel perfeito e scanlines reguláveis |
 | Som | Pelo HDMI, com todos os canais dos dois consoles e os chips de som extras de alguns cartuchos de NES |
 | Jogos | No cartão micro SD (FAT32), até 256 de cada console |
