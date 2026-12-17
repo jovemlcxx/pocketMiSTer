@@ -7,7 +7,10 @@ em português. A ideia é que mais gente possa ter um videogame e, se quiser, ap
 
 Os dois emuladores, de NES e de Super Nintendo, foram escritos em Rust para este projeto.
 
-> O projeto está em alfa. Na placa já funcionam a imagem e o som pelo HDMI, o menu no estilo do MiSTer, os jogos
+> **Trabalho em andamento (WIP).** O projeto está em alfa e muda com frequência. O suporte a mais chips de cartucho vai
+> sendo acrescentado com o tempo.
+>
+> Na placa já funcionam a imagem e o som pelo HDMI, o menu no estilo do MiSTer, os jogos
 > do cartão SD, os saves, os controles de Super Nintendo e um controle USB. Os 215 jogos de NES da coleção de teste
 > rodam a 60 quadros por segundo. No Super Nintendo, adicionado recentemente, 32 dos 37 jogos testados abrem; os outros 5
 > usam um chip extra no cartucho que ainda não é emulado. Todo jogo de Super Nintendo exige o overclock.
@@ -29,6 +32,9 @@ rápido que o do console, e é emulado junto com o resto.
 | Com SA-1 | Rodam | Super Mario RPG, Kirby Super Star |
 | Convertidos por fãs para SA-1 | Rodam os testados | Super Mario World, Mega Man X, Super Mario Kart |
 | SuperFX, DSP, Cx4, S-DD1 e outros chips | Ainda não abrem | Yoshi's Island, Super Mario Kart original |
+
+O suporte ao Super Nintendo é um trabalho em andamento (WIP). A intenção é acrescentar os chips que faltam com o tempo,
+sem data prometida.
 
 O que saber antes:
 
